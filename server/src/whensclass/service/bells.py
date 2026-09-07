@@ -1,0 +1,42 @@
+"""Расписание звонков.
+
+В таблице колледжа времени нет — только номера пар. Держим сетку здесь, а не
+в приложении: поправить время на сервере можно за минуту, а обновление APK у
+всех одногруппников — история на неделю.
+
+Сетка ниже — с официальной картинки колледжа от 7 сентября 2026 года. Если
+её поменяют, достаточно поправить здесь и перезапустить службу либо положить
+JSON того же вида в файл из переменной WHENSCLASS_BELLS — пересобирать APK и
+раздавать его заново не придётся.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import pathlib
+
+log = logging.getLogger(__name__)
+
+# Номер пары -> ["начало", "конец"] в местном времени, 24 часа.
+BELLS: dict[str, list[str]] = {
+    "1": ["09:00", "10:30"],
+    "2": ["10:40", "12:10"],
+    "3": ["12:30", "14:00"],
+    "4": ["14:20", "15:50"],
+    "5": ["16:00", "17:30"],
+    "6": ["17:40", "19:10"],
+}
+
+
+def load_bells() -> dict[str, list[str]]:
+    path = os.environ.get("WHENSCLASS_BELLS")
+    if not path:
+        return dict(BELLS)
+    try:
+        data = json.loads(pathlib.Path(path).read_text("utf-8"))
+    except (OSError, ValueError) as exc:
+        log.error("не смог прочитать звонки из %s: %s", path, exc)
+        return dict(BELLS)
+    return {str(k): list(v) for k, v in data.items()}

@@ -1,0 +1,265 @@
+package ru.whensclass.ui
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.glance.appwidget.updateAll
+import kotlinx.coroutines.launch
+import ru.whensclass.AppContainer
+import ru.whensclass.data.GroupDto
+import ru.whensclass.data.ReleaseDto
+import ru.whensclass.notify.LessonAlarms
+import ru.whensclass.widget.NextLessonWidget
+import ru.whensclass.widget.ScheduleWidget
+import ru.whensclass.widget.ThemeChoice
+import ru.whensclass.work.SyncWorker
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        // Человек открыл приложение — самое время сходить за свежим расписанием.
+        SyncWorker.now(this)
+
+        // Виджет мог попросить открыть конкретный день.
+        val day = intent?.getStringExtra(EXTRA_DAY)
+        setContent { App(startDay = day) }
+    }
+
+    companion object {
+        const val EXTRA_DAY = "day"
+    }
+}
+
+// Приветствие показывается один раз. Поставить true, чтобы обкатать его текст,
+// не переустанавливая приложение.
+private const val ALWAYS_SHOW_WELCOME = false
+
+/** Экраны приложения. Их четыре, поэтому обходимся без библиотеки навигации. */
+// Порядок важен: по нему считается, куда «едет» экран при переходе.
+private enum class Screen { WELCOME, GROUPS, TODAY, SETTINGS }
+
+/** Красный колледжа — из его же логотипа. */
+private val BRAND = Color(0xFFD60403)
+private val BRAND_LIGHT = Color(0xFFFF6B70)
+
+/** Тёмная схема в тон виджету: чистый чёрный не светится на OLED. */
+private val DarkScheme = darkColorScheme(
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFF5F5F5),
+    surface = Color(0xFF141414),
+    onSurface = Color(0xFFF5F5F5),
+    surfaceVariant = Color(0xFF1F1F1F),
+    onSurfaceVariant = Color(0xFF9AA0A6),
+    primary = BRAND_LIGHT,
+    onPrimary = Color(0xFF000000),
+    error = BRAND_LIGHT,
+)
+
+private val LightScheme = lightColorScheme(
+    background = Color(0xFFFFFFFF),
+    onBackground = Color(0xFF16181B),
+    surface = Color(0xFFF7F8FA),
+    onSurface = Color(0xFF16181B),
+    surfaceVariant = Color(0xFFECEEF1),
+    onSurfaceVariant = Color(0xFF5C6672),
+    primary = BRAND,
+    onPrimary = Color(0xFFFFFFFF),
+    error = BRAND,
+)
+
+@Composable
+private fun App(startDay: String? = null) {
+    val context = LocalContext.current
+    val container = remember { AppContainer.get(context) }
+    val scope = rememberCoroutineScope()
+
+    val groupName by container.store.groupName.collectAsState(initial = null)
+    val schedule by container.repository.schedule.collectAsState(initial = null)
+    val fetchedAt by container.repository.fetchedAt.collectAsState(initial = 0L)
+    val storedTheme by container.store.theme.collectAsState(initial = "system")
+    val welcomeSeen by container.store.welcomeSeen.collectAsState(initial = true)
+    val notifyBefore by container.store.notifyBefore.collectAsState(initial = 0)
+    val notifyChanges by container.store.notifyChanges.collectAsState(initial = true)
+    val pinnedTeachers by container.store.pinnedTeachers.collectAsState(initial = emptyList())
+    val theme = ThemeChoice.from(storedTheme)
+
+    var screen by remember { mutableStateOf(Screen.TODAY) }
+    var update by remember { mutableStateOf<ReleaseDto?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateChecked by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
+    var installing by remember { mutableStateOf(false) }
+    var focusUpdate by remember { mutableStateOf(false) }
+
+    val refreshNow: () -> Unit = {
+        scope.launch {
+            refreshing = true
+            // Напрямую, без WorkManager: он вправе отложить задачу на минуты,
+            // а человек только что нажал кнопку и ждёт ответа сейчас.
+            container.repository.refresh(force = true)
+            refreshing = false
+        }
+    }
+
+    // Проверяем обновление один раз при запуске: чаще незачем, сборки выходят
+    // не по расписанию.
+    LaunchedEffect(Unit) { update = container.updates.check() }
+    var welcomeDone by remember { mutableStateOf(false) }
+    val current = when {
+        ALWAYS_SHOW_WELCOME && !welcomeDone -> Screen.WELCOME
+        !welcomeSeen -> Screen.WELCOME
+        groupName == null -> Screen.GROUPS
+        else -> screen
+    }
+
+    val dark = when (theme) {
+        ThemeChoice.DARK -> true
+        ThemeChoice.LIGHT -> false
+        ThemeChoice.SYSTEM -> isSystemInDarkTheme()
+    }
+
+    MaterialTheme(colorScheme = if (dark) DarkScheme else LightScheme) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            // Экраны сменяются со сдвигом: вглубь — справа налево, назад —
+            // наоборот. Резкая подмена читалась как подвисание.
+            AnimatedContent(
+                targetState = current,
+                transitionSpec = {
+                    val forward = targetState.ordinal > initialState.ordinal
+                    val shift = if (forward) 1 else -1
+                    (slideInHorizontally(tween(220)) { (it * shift) / 6 } + fadeIn(tween(180)))
+                        .togetherWith(
+                            slideOutHorizontally(tween(220)) { (-it * shift) / 6 } +
+                                fadeOut(tween(140))
+                        )
+                },
+                label = "screen",
+            ) { target ->
+                when (target) {
+                    Screen.WELCOME -> WelcomeScreen(
+                        onContinue = {
+                            welcomeDone = true
+                            scope.launch { container.store.markWelcomeSeen() }
+                        },
+                    )
+
+                    Screen.GROUPS -> GroupPickerScreen(
+                        loadGroups = { container.repository.groups() },
+                        canGoBack = groupName != null,
+                        onBack = { screen = Screen.SETTINGS },
+                        onPick = { group: GroupDto ->
+                            scope.launch {
+                                container.repository.selectGroup(group)
+                                screen = Screen.TODAY
+                            }
+                        },
+                    )
+
+                    Screen.SETTINGS -> SettingsScreen(
+                        groupName = groupName,
+                        theme = theme,
+                        update = update,
+                        installing = installing,
+                        notifyBefore = notifyBefore,
+                        notifyChanges = notifyChanges,
+                        onNotifyBefore = { minutes ->
+                            scope.launch {
+                                container.store.setNotifyBefore(minutes)
+                                LessonAlarms.reschedule(context)
+                            }
+                        },
+                        onNotifyChanges = { on ->
+                            scope.launch { container.store.setNotifyChanges(on) }
+                        },
+                        focusUpdate = focusUpdate,
+                        checkingUpdate = checkingUpdate,
+                        updateChecked = updateChecked,
+                        onCheckUpdate = {
+                            scope.launch {
+                                checkingUpdate = true
+                                update = container.updates.check()
+                                checkingUpdate = false
+                                updateChecked = true
+                            }
+                        },
+                        onUpdate = {
+                            val release = update
+                            if (release != null) {
+                                scope.launch {
+                                    installing = true
+                                    container.updates.downloadAndInstall(release)
+                                    installing = false
+                                }
+                            }
+                        },
+                        onTheme = { choice ->
+                            scope.launch {
+                                container.store.setTheme(ThemeChoice.toStored(choice))
+                                // Виджет обязан перекраситься сразу, а не через
+                                // час при очередном обновлении.
+                                ScheduleWidget().updateAll(context)
+                                NextLessonWidget().updateAll(context)
+                            }
+                        },
+                        onChangeGroup = { screen = Screen.GROUPS },
+                        onRefresh = refreshNow,
+                        onBack = { screen = Screen.TODAY },
+                    )
+
+                    Screen.TODAY -> TodayScreen(
+                        startDay = startDay,
+                        groupName = groupName.orEmpty(),
+                        loadTeachers = { container.repository.teachers() },
+                        loadTeacherSchedule = { container.repository.teacherSchedule(it) },
+                        pinnedTeachers = pinnedTeachers,
+                        onTogglePinnedTeacher = { id ->
+                            scope.launch { container.store.togglePinnedTeacher(id) }
+                        },
+                        schedule = schedule,
+                        fetchedAt = fetchedAt,
+                        hasUpdate = update != null,
+                        refreshing = refreshing,
+                        onSettings = {
+                            focusUpdate = false
+                            screen = Screen.SETTINGS
+                        },
+                        onUpdateBadge = {
+                            focusUpdate = true
+                            screen = Screen.SETTINGS
+                        },
+                        onRefresh = refreshNow,
+                    )
+                }
+            }
+        }
+    }
+}

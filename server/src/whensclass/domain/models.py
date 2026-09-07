@@ -1,0 +1,86 @@
+"""Доменные модели расписания.
+
+Держим их отдельно от формата таблицы и от формата API: таблицу колледжа
+переделывают, JSON версионируется, а смысл «пара у группы в такой-то день»
+не меняется.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date
+
+
+class SourceFormatChanged(Exception):
+    """Таблица перестала соответствовать разобранному формату.
+
+    Бросается вместо того, чтобы угадывать. Вызывающий обязан оставить
+    предыдущий снимок в силе и позвать людей: показать пустое или чужое
+    расписание хуже, чем показать вчерашнее.
+    """
+
+
+@dataclass(frozen=True)
+class GroupRef:
+    """Группа и колонка таблицы, в которой лежат её пары."""
+
+    name: str
+    id: str
+    column: int
+
+
+@dataclass(frozen=True)
+class Lesson:
+    number: int
+    subject: str
+    kind: str | None = None          # Лек, Пр, ... — как в таблице
+    teachers: tuple[str, ...] = ()   # список с самого начала: их бывает двое
+    room: str | None = None
+    url: str | None = None           # вебинар вместо аудитории
+    cancelled: bool = False
+    note: str | None = None          # приписка из таблицы: «преподаватель заболел»
+
+
+@dataclass
+class Snapshot:
+    """Разобранный лист целиком."""
+
+    sheet_title: str
+    groups: list[GroupRef] = field(default_factory=list)
+    # id группы -> дата -> пары, отсортированные по номеру
+    schedule: dict[str, dict[date, list[Lesson]]] = field(default_factory=dict)
+    dates: list[date] = field(default_factory=list)
+
+    @property
+    def coverage(self) -> tuple[date, date] | None:
+        return (self.dates[0], self.dates[-1]) if self.dates else None
+
+    def merged_with(self, other: "Snapshot") -> "Snapshot":
+        """Приклеивает соседний лист.
+
+        Листы колледжа идут подряд и не пересекаются по датам, а состав групп
+        в них один и тот же. Если группа встречается в обоих, берём её пары из
+        обоих листов; даты, которые есть в первом, вторым не переписываем —
+        текущий лист главнее, он свежее правится.
+        """
+        combined = Snapshot(
+            sheet_title=f"{self.sheet_title} + {other.sheet_title}",
+            groups=list(self.groups),
+        )
+        known = {g.id for g in self.groups}
+        combined.groups += [g for g in other.groups if g.id not in known]
+
+        for gid in {g.id for g in combined.groups}:
+            by_date = dict(other.schedule.get(gid, {}))
+            by_date.update(self.schedule.get(gid, {}))
+            combined.schedule[gid] = by_date
+
+        combined.dates = sorted(set(self.dates) | set(other.dates))
+        return combined
+
+    def total_lessons(self) -> int:
+        return sum(
+            len(lessons)
+            for by_date in self.schedule.values()
+            for lessons in by_date.values()
+        )

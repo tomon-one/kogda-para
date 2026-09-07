@@ -1,0 +1,114 @@
+"""Обновление расписания из таблицы.
+
+Главное правило: неудачное обновление не должно делать пользователей слепыми.
+Если таблица не читается или перестала соответствовать формату, прежний снимок
+остаётся в силе, а сервис уходит в состояние stale — показать вчерашнее лучше,
+чем показать пустоту.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import pathlib
+
+from ..config import settings
+from ..domain.models import SourceFormatChanged
+from ..parser.csv_schedule import parse_csv
+from ..sources import gsheets, sheet_index
+from . import alerts
+from ..storage.snapshot_store import SnapshotStore
+
+log = logging.getLogger(__name__)
+
+
+class Refresher:
+    def __init__(self, store: SnapshotStore, state_dir: pathlib.Path):
+        self.store = store
+        self.state_dir = state_dir
+        self.status = "empty"          # empty | ok | stale
+        self.checked_at: dt.datetime | None = None
+        self.last_error: str | None = None
+        self._source_etags: dict[str, str | None] = {}
+        self._sheets: list[tuple[str, str | None]] | None = None
+
+    def refresh(self, today: dt.date | None = None, force: bool = False) -> bool:
+        """Перечитывает таблицу. True, если снимок обновился."""
+        today = today or dt.date.today()
+        self.checked_at = dt.datetime.now(dt.timezone.utc)
+        try:
+            if self._sheets is None or force:
+                self._sheets = sheet_index.resolve_window(
+                    today, settings.window_days, self.state_dir, deep=force
+                )
+
+            snapshot = None
+            unchanged = 0
+            for title, gid in self._sheets:
+                text, etag = gsheets.fetch_sheet_csv(
+                    gid=gid,
+                    title=title or None,
+                    etag=None if force else self._source_etags.get(title),
+                )
+                if text is None:
+                    # Google ответил 304: этот лист не менялся.
+                    unchanged += 1
+                    continue
+                self._source_etags[title] = etag
+                current = parse_csv(text, title or f"gid {gid}")
+                snapshot = current if snapshot is None else snapshot.merged_with(current)
+
+            if snapshot is None:
+                # Не изменился ни один лист — перерисовывать нечего.
+                self.status = "ok"
+                return False
+        except SourceFormatChanged as exc:
+            # Самый опасный случай: таблицу переделали. Держим прежнее.
+            self._fail(f"формат таблицы изменился: {exc}", kind="format")
+            return False
+        except LookupError as exc:
+            self._fail(f"не нашёл лист на {today}: {exc}", kind="sheet")
+            return False
+        except Exception as exc:
+            self._fail(f"таблица не прочиталась: {exc}", kind="fetch")
+            return False
+
+        coverage = snapshot.coverage
+        if coverage and not (coverage[0] <= today <= coverage[1]):
+            # Сегодняшний день вышел за край листа — набор листов пора
+            # пересобрать. То, что окно шире листа, поводом не считаем:
+            # следующий лист ищется ночью, чтобы не выгружать книгу впустую.
+            log.info(
+                "лист %r больше не покрывает %s — пересоберу набор",
+                snapshot.sheet_title, today,
+            )
+            self._sheets = None
+
+        self.store.put(snapshot, dt.datetime.now(dt.timezone.utc))
+        self.status = "ok"
+        self.last_error = None
+        log.info(
+            "снимок обновлён: лист %r, %d групп, %d пар",
+            snapshot.sheet_title, len(snapshot.groups), snapshot.total_lessons(),
+        )
+        return True
+
+    def _fail(self, message: str, kind: str = "error") -> None:
+        self.last_error = message
+        self.status = "stale" if self.store.snapshot else "empty"
+        self._sheets = None
+        log.error("%s (состояние: %s)", message, self.status)
+        alerts.notify(
+            kind,
+            f"Когда пара?: {message}. "
+            f"Состояние службы: {self.status}. "
+            + (
+                "Отдаётся прежнее расписание."
+                if self.status == "stale"
+                else "Расписание отдавать нечего."
+            ),
+        )
+
+
+def state_dir() -> pathlib.Path:
+    return pathlib.Path(settings.state_dir).resolve()

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Когда пара?</string>
+    <string name="widget_description">Пары вашей группы на сегодня</string>
+    <string name="widget_small_description">Одна пара: та, что идёт, или ближайшая</string>
+</resources>
