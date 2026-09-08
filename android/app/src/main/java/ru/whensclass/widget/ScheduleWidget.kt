@@ -2,6 +2,7 @@ package ru.whensclass.widget
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
@@ -31,14 +32,29 @@ class ScheduleWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val state = AppContainer.get(context).store.widgetState()
-        val schedule = parse(state.scheduleJson)
-        val colors = WidgetColors.resolve(context, ThemeChoice.from(state.theme))
+        // Если хранилище не открылось (бывает при обновлении приложения),
+        // виджет должен сказать об этом, а не остаться пустым.
+        val state = runCatching { AppContainer.get(context).store.widgetState() }.getOrNull()
+        val schedule = parse(state?.scheduleJson)
+        val colors = WidgetColors.resolve(
+            context, ThemeChoice.from(state?.theme),
+        )
 
         provideContent {
             // Палитра своя (см. WidgetColors), а не системная: оболочки на
             // телефонах слишком по-разному понимают динамические цвета.
-            Content(schedule, state.groupName, state.fetchedAt, colors, offset = currentOffset())
+            Content(
+                schedule,
+                state?.groupName,
+                state?.fetchedAt ?: 0L,
+                colors,
+                offset = currentOffset(),
+                busy = currentState(KEY_BUSY) == true,
+                done = currentState(KEY_DONE) == true,
+                failed = currentState(KEY_FAILED) == true,
+                serverBroken = state?.serverBroken == true,
+                sourceUrl = state?.sourceUrl,
+            )
         }
     }
 
@@ -52,11 +68,21 @@ class ScheduleWidget : GlanceAppWidget() {
         fetchedAt: Long,
         colors: Palette,
         offset: Int,
+        busy: Boolean,
+        done: Boolean,
+        failed: Boolean,
+        serverBroken: Boolean,
+        sourceUrl: String?,
     ) {
         ScheduleWidgetContent(
             schedule = schedule,
             groupName = groupName,
             fetchedAt = fetchedAt,
+            busy = busy,
+            done = done,
+            failed = failed,
+            serverBroken = serverBroken,
+            sourceUrl = sourceUrl,
             colors = colors,
             day = LocalDate.now().plusDays(offset.toLong()),
             offset = offset,
@@ -65,6 +91,21 @@ class ScheduleWidget : GlanceAppWidget() {
     }
 
     /** Утром виджет обязан показывать сегодня, а не вчерашнее «завтра». */
+    /**
+     * Сменились ли сутки с прошлой проверки.
+     *
+     * Дата последней перерисовки лежит в общем хранилище, а не привязана к часу
+     * срабатывания будильника: он неточный, телефон ночью спит, а после
+     * перезагрузки будильник и вовсе не переживает выключение.
+     */
+    suspend fun newDay(context: Context): Boolean {
+        val store = AppContainer.get(context).store
+        val today = java.time.LocalDate.now().toString()
+        if (store.lastWidgetDay() == today) return false
+        store.setLastWidgetDay(today)
+        return true
+    }
+
     suspend fun resetDayOffset(context: Context) {
         val manager = GlanceAppWidgetManager(context)
         manager.getGlanceIds(ScheduleWidget::class.java).forEach { id ->
@@ -77,6 +118,11 @@ class ScheduleWidget : GlanceAppWidget() {
 
     companion object {
         val KEY_DAY_OFFSET = intPreferencesKey("day_offset")
+
+        /** Идёт ли сейчас обновление: нажатие должно отзываться сразу. */
+        val KEY_BUSY = booleanPreferencesKey("busy")
+        val KEY_DONE = booleanPreferencesKey("done")
+        val KEY_FAILED = booleanPreferencesKey("failed")
 
         /** Дальше недели листать нечего: ровно столько храним на телефоне. */
         const val MAX_OFFSET = 6

@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ru.whensclass.R
 import ru.whensclass.data.GroupDto
+import ru.whensclass.widget.plural
 
 /** Сообщение о неудачной загрузке — со ссылкой, куда написать. */
 @Composable
@@ -84,6 +86,7 @@ fun GroupPickerScreen(
     onPick: (GroupDto) -> Unit,
     canGoBack: Boolean = false,
     onBack: () -> Unit = {},
+    onTeacherMode: (() -> Unit)? = null,
 ) {
     var groups by remember { mutableStateOf<List<GroupDto>?>(null) }
     var query by remember { mutableStateOf("") }
@@ -123,6 +126,17 @@ fun GroupPickerScreen(
                         .height(40.dp)
                         .padding(start = 16.dp, bottom = 4.dp),
                 )
+            }
+
+            onTeacherMode?.let { switchRole ->
+                // Приложением пользуются и преподаватели: им нужна не группа,
+                // а собственное расписание.
+                TextButton(
+                    onClick = switchRole,
+                    modifier = Modifier.padding(start = 8.dp),
+                ) {
+                    Text("Я преподаватель")
+                }
             }
 
             OutlinedTextField(
@@ -183,6 +197,17 @@ fun GroupPickerScreen(
                                         .heightIn(min = 48.dp)
                                         .clickable { onPick(group) }
                                         .padding(horizontal = 16.dp, vertical = 14.dp),
+                                )
+                            }
+                        }
+                        // Дно списка. Видит только тот, кто долистал до
+                        // конца вместо того, чтобы искать поиском.
+                        if (query.isBlank()) {
+                            item(key = "конец") {
+                                ListEnd(
+                                    "Всё. " +
+                                        plural(list.size, "группа", "группы", "групп") +
+                                        ", и ни одной лишней.",
                                 )
                             }
                         }

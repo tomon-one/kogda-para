@@ -2,6 +2,7 @@ package ru.whensclass.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -11,6 +12,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore("whensclass")
+
+/** За сколько минут напоминать о паре, пока человек не выбрал своё время. */
+const val DEFAULT_NOTIFY_BEFORE = 20
 
 /**
  * Всё, что приложение помнит между запусками: выбранная группа и последний
@@ -22,6 +26,14 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore("w
  */
 class ScheduleStore(private val context: Context) {
 
+    /**
+     * Прочитаны ли настройки с диска.
+     *
+     * Пока не прочитаны, показывать нечего: иначе приложение на первых кадрах
+     * рисует экран выбора группы поверх уже выбранной, и окна «скачут».
+     */
+    val loaded: Flow<Boolean> = context.dataStore.data.map { true }
+
     val groupId: Flow<String?> = context.dataStore.data.map { it[KEY_GROUP_ID] }
     val groupName: Flow<String?> = context.dataStore.data.map { it[KEY_GROUP_NAME] }
     val scheduleJson: Flow<String?> = context.dataStore.data.map { it[KEY_SCHEDULE] }
@@ -29,15 +41,85 @@ class ScheduleStore(private val context: Context) {
     val fetchedAt: Flow<Long> = context.dataStore.data.map { it[KEY_FETCHED_AT]?.toLongOrNull() ?: 0L }
     val generatedAt: Flow<String?> = context.dataStore.data.map { it[KEY_GENERATED_AT] }
 
-    /** За сколько минут напоминать о паре. 0 — не напоминать вовсе. */
-    val notifyBefore: Flow<Int> = context.dataStore.data.map {
-        it[KEY_NOTIFY_BEFORE]?.toIntOrNull() ?: 0
+    /**
+     * Что сервер сказал о себе в последний раз: `ok`, `stale` или `empty`.
+     *
+     * Хранится, а не спрашивается на месте: без сети спросить некого, а
+     * последнее известное состояние — всё же знание. Оно же и устаревает:
+     * сервер мог починиться, пока телефон был вне сети.
+     */
+    val serverStatus: Flow<String> = context.dataStore.data.map { it[KEY_SERVER_STATUS] ?: "ok" }
+
+    /** Адрес таблицы колледжа, как его назвал сервер. */
+    val sourceUrl: Flow<String?> = context.dataStore.data.map { it[KEY_SOURCE_URL] }
+
+    suspend fun putServerState(status: String, sourceUrl: String?) {
+        context.dataStore.edit {
+            it[KEY_SERVER_STATUS] = status
+            sourceUrl?.let { url -> it[KEY_SOURCE_URL] = url }
+        }
     }
 
-    suspend fun notifyBeforeMinutes(): Int = notifyBefore.first()
+    /**
+     * За сколько минут напоминать о паре.
+     *
+     * Выбранное время и выключатель — разные вещи. Раньше выключение писало
+     * ноль в то же поле, и время приходилось выбирать заново при каждом
+     * включении; роль тут ни при чём, настройка общая для студента и
+     * преподавателя.
+     */
+    val notifyBefore: Flow<Int> = context.dataStore.data.map(::rememberedMinutes)
+
+    /** Включены ли напоминания. */
+    val notifyEnabled: Flow<Boolean> = context.dataStore.data.map(::notifyOn)
+
+    suspend fun notifyBeforeMinutes(): Int = context.dataStore.data.first().let {
+        if (notifyOn(it)) rememberedMinutes(it) else 0
+    }
 
     suspend fun setNotifyBefore(minutes: Int) {
-        context.dataStore.edit { it[KEY_NOTIFY_BEFORE] = minutes.toString() }
+        context.dataStore.edit {
+            it[KEY_NOTIFY_BEFORE] = minutes.toString()
+            it[KEY_NOTIFY_ON] = "1"
+        }
+    }
+
+    suspend fun setNotifyEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[KEY_NOTIFY_ON] = if (enabled) "1" else "0" }
+    }
+
+    private fun rememberedMinutes(prefs: Preferences): Int =
+        prefs[KEY_NOTIFY_BEFORE]?.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_NOTIFY_BEFORE
+
+    // У тех, кто обновился с прежней сборки, выключателя в хранилище нет:
+    // тогда о нём судим по старому полю, где ноль означал «выключено».
+    private fun notifyOn(prefs: Preferences): Boolean =
+        prefs[KEY_NOTIFY_ON]?.let { it == "1" }
+            ?: ((prefs[KEY_NOTIFY_BEFORE]?.toIntOrNull() ?: 0) > 0)
+
+    /**
+     * Сообщать ли о новой версии приложения.
+     *
+     * Магазина нет, обновление никто не принесёт: если о нём не сказать,
+     * человек останется со сборкой, в которой ошибка, уже починенная неделю
+     * назад.
+     */
+    val notifyUpdates: Flow<Boolean> = context.dataStore.data.map {
+        it[KEY_NOTIFY_UPDATES] != "0"
+    }
+
+    suspend fun notifyUpdatesEnabled(): Boolean = notifyUpdates.first()
+
+    suspend fun setNotifyUpdates(enabled: Boolean) {
+        context.dataStore.edit { it[KEY_NOTIFY_UPDATES] = if (enabled) "1" else "0" }
+    }
+
+    /** Про какую сборку уже сказали — чтобы не повторяться каждый час. */
+    suspend fun announcedVersion(): Int =
+        context.dataStore.data.first()[KEY_UPDATE_ANNOUNCED]?.toIntOrNull() ?: 0
+
+    suspend fun setAnnouncedVersion(code: Int) {
+        context.dataStore.edit { it[KEY_UPDATE_ANNOUNCED] = code.toString() }
     }
 
     /** Сообщать ли об изменениях в расписании. */
@@ -62,12 +144,56 @@ class ScheduleStore(private val context: Context) {
         it[KEY_PINNED_TEACHERS]?.split("\n")?.filter(String::isNotBlank).orEmpty()
     }
 
+    /** Закреплённые группы — для тех, кто смотрит чужие расписания. */
+    val pinnedGroups: Flow<List<String>> = context.dataStore.data.map {
+        it[KEY_PINNED_GROUPS]?.split("\n")?.filter(String::isNotBlank).orEmpty()
+    }
+
+    suspend fun togglePinnedGroup(id: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[KEY_PINNED_GROUPS]?.split("\n")?.filter(String::isNotBlank)
+                .orEmpty()
+            val next = if (id in current) current - id else current + id
+            prefs[KEY_PINNED_GROUPS] = next.joinToString("\n")
+        }
+    }
+
     suspend fun togglePinnedTeacher(id: String) {
         context.dataStore.edit { prefs ->
             val current = prefs[KEY_PINNED_TEACHERS]?.split("\n")?.filter(String::isNotBlank)
                 .orEmpty()
             val next = if (id in current) current - id else current + id
             prefs[KEY_PINNED_TEACHERS] = next.joinToString("\n")
+        }
+    }
+
+    /**
+     * Кто пользуется приложением: студент или преподаватель.
+     *
+     * От этого зависит, чьё расписание качается и показывается везде — на
+     * экране, в виджетах и в напоминаниях. Преподавателю нужны его пары, а не
+     * пары какой-то группы.
+     */
+    val isTeacher: Flow<Boolean> = context.dataStore.data.map { it[KEY_ROLE] == "teacher" }
+
+    suspend fun teacherMode(): Boolean = isTeacher.first()
+
+    suspend fun setTeacherMode(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_ROLE] = if (enabled) "teacher" else "student"
+        }
+    }
+
+    /** Выбранный преподаватель — для роли преподавателя. */
+    val teacherId: Flow<String?> = context.dataStore.data.map { it[KEY_TEACHER_ID] }
+    val teacherName: Flow<String?> = context.dataStore.data.map { it[KEY_TEACHER_NAME] }
+
+    suspend fun selectTeacher(id: String, name: String) {
+        context.dataStore.edit {
+            it[KEY_TEACHER_ID] = id
+            it[KEY_TEACHER_NAME] = name
+            it.remove(KEY_SCHEDULE)
+            it.remove(KEY_GENERATED_AT)
         }
     }
 
@@ -97,9 +223,13 @@ class ScheduleStore(private val context: Context) {
      */
     suspend fun widgetState(): WidgetState {
         val prefs = context.dataStore.data.first()
+        val teacher = prefs[KEY_ROLE] == "teacher"
         return WidgetState(
-            groupName = prefs[KEY_GROUP_NAME],
+            // Виджету всё равно, чьё расписание, — он рисует то, что лежит.
+            groupName = if (teacher) prefs[KEY_TEACHER_NAME] else prefs[KEY_GROUP_NAME],
             scheduleJson = prefs[KEY_SCHEDULE],
+            serverBroken = (prefs[KEY_SERVER_STATUS] ?: "ok") != "ok",
+            sourceUrl = prefs[KEY_SOURCE_URL],
             fetchedAt = prefs[KEY_FETCHED_AT]?.toLongOrNull() ?: 0L,
             theme = prefs[KEY_THEME] ?: "system",
         )
@@ -112,7 +242,58 @@ class ScheduleStore(private val context: Context) {
             // Расписание прошлой группы показывать нельзя ни секунды.
             it.remove(KEY_SCHEDULE)
             it.remove(KEY_GENERATED_AT)
+            // Соседняя подгруппа была парой к прежней группе, к новой она
+            // отношения не имеет.
+            it.remove(KEY_GROUP2_ID)
+            it.remove(KEY_GROUP2_NAME)
         }
+    }
+
+    /**
+     * Вторая подгруппа.
+     *
+     * В таблице колледжа подгруппы стоят разными колонками, и общая пара
+     * нередко записана только в одной из них. Кто смотрит только свою
+     * колонку, такую пару пропускает — поэтому соседнюю можно добавить.
+     */
+    val secondGroupId: Flow<String?> = context.dataStore.data.map { it[KEY_GROUP2_ID] }
+    val secondGroupName: Flow<String?> = context.dataStore.data.map { it[KEY_GROUP2_NAME] }
+
+    suspend fun currentSecondGroupId(): String? = secondGroupId.first()
+
+    suspend fun selectSecondGroup(id: String, name: String) {
+        context.dataStore.edit {
+            it[KEY_GROUP2_ID] = id
+            it[KEY_GROUP2_NAME] = name
+            dropSchedule(it)
+        }
+    }
+
+    suspend fun clearSecondGroup() {
+        context.dataStore.edit {
+            it.remove(KEY_GROUP2_ID)
+            it.remove(KEY_GROUP2_NAME)
+            dropSchedule(it)
+        }
+    }
+
+    /**
+     * Забыть сохранённое расписание.
+     *
+     * Состав пар поменялся не в колледже, а у нас: показывать прежнее нельзя,
+     * и сообщать «убрали пару» — тем более. Сравнивать будет не с чем, и
+     * уведомление об изменениях промолчит.
+     */
+    private fun dropSchedule(prefs: MutablePreferences) {
+        prefs.remove(KEY_SCHEDULE)
+        prefs.remove(KEY_GENERATED_AT)
+    }
+
+    /** Дата последней перерисовки виджетов: по ней узнаём смену суток. */
+    suspend fun lastWidgetDay(): String? = context.dataStore.data.first()[KEY_WIDGET_DAY]
+
+    suspend fun setLastWidgetDay(day: String) {
+        context.dataStore.edit { it[KEY_WIDGET_DAY] = day }
     }
 
     suspend fun putSchedule(body: String, generatedAt: String) {
@@ -139,9 +320,46 @@ class ScheduleStore(private val context: Context) {
         context.dataStore.edit { it[KEY_TEACHERS] = body }
     }
 
+    /**
+     * Сколько раз приложение ответило вместо таблицы колледжа.
+     *
+     * Два счётчика, а не один: приложение человек открывает сам, а
+     * виджет отвечает и без него. Сложить их в одно число значило бы
+     * выдать одно за другое.
+     */
+    suspend fun countOpen() = bump(KEY_TALLY_OPENS)
+
+    suspend fun countWidgetDraw() = bump(KEY_TALLY_DRAWS)
+
+    suspend fun tally(): Tally = context.dataStore.data.first().let {
+        Tally(
+            opens = it[KEY_TALLY_OPENS]?.toLongOrNull() ?: 0L,
+            draws = it[KEY_TALLY_DRAWS]?.toLongOrNull() ?: 0L,
+            since = it[KEY_TALLY_SINCE]?.toLongOrNull() ?: 0L,
+        )
+    }
+
+    private suspend fun bump(key: Preferences.Key<String>) {
+        context.dataStore.edit { prefs ->
+            prefs[key] = ((prefs[key]?.toLongOrNull() ?: 0L) + 1).toString()
+            // Дату первого счёта запоминаем один раз: без неё число
+            // ни о чём не говорит — за неделю оно значит одно, за год другое.
+            if (prefs[KEY_TALLY_SINCE] == null) {
+                prefs[KEY_TALLY_SINCE] = System.currentTimeMillis().toString()
+            }
+        }
+    }
+
+    /** Счёт ответов: открытия приложения, перерисовки виджетов и с какого дня. */
+    data class Tally(val opens: Long, val draws: Long, val since: Long)
+
     data class WidgetState(
         val groupName: String?,
         val scheduleJson: String?,
+        /** Сервер сам признал, что расписание у него не обновилось. */
+        val serverBroken: Boolean = false,
+        /** Адрес таблицы колледжа: куда уйти, когда дня у нас нет. */
+        val sourceUrl: String? = null,
         val fetchedAt: Long,
         val theme: String,
     )
@@ -155,9 +373,24 @@ class ScheduleStore(private val context: Context) {
         val KEY_FETCHED_AT = stringPreferencesKey("fetched_at")
         val KEY_GENERATED_AT = stringPreferencesKey("generated_at")
         val KEY_THEME = stringPreferencesKey("theme")
+        val KEY_WIDGET_DAY = stringPreferencesKey("widget_day")
         val KEY_WELCOME = stringPreferencesKey("welcome_seen")
+        val KEY_GROUP2_ID = stringPreferencesKey("group2_id")
+        val KEY_GROUP2_NAME = stringPreferencesKey("group2_name")
+        val KEY_NOTIFY_UPDATES = stringPreferencesKey("notify_updates")
+        val KEY_UPDATE_ANNOUNCED = stringPreferencesKey("update_announced")
         val KEY_NOTIFY_BEFORE = stringPreferencesKey("notify_before")
+        val KEY_NOTIFY_ON = stringPreferencesKey("notify_on")
         val KEY_NOTIFY_CHANGES = stringPreferencesKey("notify_changes")
         val KEY_PINNED_TEACHERS = stringPreferencesKey("pinned_teachers")
+        val KEY_PINNED_GROUPS = stringPreferencesKey("pinned_groups")
+        val KEY_ROLE = stringPreferencesKey("role")
+        val KEY_TEACHER_ID = stringPreferencesKey("teacher_id")
+        val KEY_TEACHER_NAME = stringPreferencesKey("teacher_name")
+        val KEY_TALLY_OPENS = stringPreferencesKey("tally_opens")
+        val KEY_TALLY_DRAWS = stringPreferencesKey("tally_draws")
+        val KEY_TALLY_SINCE = stringPreferencesKey("tally_since")
+        val KEY_SERVER_STATUS = stringPreferencesKey("server_status")
+        val KEY_SOURCE_URL = stringPreferencesKey("source_url")
     }
 }

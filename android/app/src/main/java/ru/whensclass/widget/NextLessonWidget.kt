@@ -40,9 +40,11 @@ class NextLessonWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val state = AppContainer.store(context).widgetState()
-        val schedule = ScheduleWidget.parse(state.scheduleJson)
-        val colors = WidgetColors.resolve(context, ThemeChoice.from(state.theme))
+        // Как и у двух других виджетов: чтение хранилища может не удаться, и
+        // ронять из-за этого перерисовку незачем — лучше показать подсказку.
+        val state = runCatching { AppContainer.store(context).widgetState() }.getOrNull()
+        val schedule = ScheduleWidget.parse(state?.scheduleJson)
+        val colors = WidgetColors.resolve(context, ThemeChoice.from(state?.theme))
 
         provideContent {
             val today = LocalDate.now()
@@ -72,7 +74,7 @@ class NextLessonWidget : GlanceAppWidget() {
                         style = TextStyle(fontSize = 13.sp, color = colors.textDim),
                     )
                     Text(
-                        formatFetchedShort(state.fetchedAt) + " ⟳",
+                        formatFetchedShort(state?.fetchedAt ?: 0L) + " ⟳",
                         style = TextStyle(fontSize = 11.sp, color = colors.textDim),
                         modifier = GlanceModifier.clickable(actionRunCallback<RefreshAction>()),
                     )
@@ -85,13 +87,13 @@ class NextLessonWidget : GlanceAppWidget() {
                 // Про завтрашнюю пару тоже говорим: «пар больше нет» слишком
                 // легко прочесть как «пар нет вообще» и расслабиться.
                 val when_ = when {
-                    now -> "сейчас"
-                    next.day == today -> "далее"
+                    now -> "идёт сейчас"
+                    next.day == today -> "сегодня"
                     next.day == today.plusDays(1) -> "завтра"
                     else -> formatDayTitleShort(next.day)
                 }
                 Text(
-                    "$when_ · $time",
+                    lesson.groups?.let { "$when_ · $time · $it" } ?: "$when_ · $time",
                     maxLines = 1,
                     style = TextStyle(
                         fontSize = 11.sp,
@@ -116,7 +118,7 @@ class NextLessonWidget : GlanceAppWidget() {
                     style = TextStyle(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (lesson.url != null) colors.accent else colors.text,
+                        color = if (lesson.isOnline) colors.accent else colors.text,
                     ),
                     modifier = lesson.url?.let { url ->
                         val context = LocalContext.current
@@ -162,13 +164,13 @@ fun nextLesson(schedule: ScheduleDto?, today: LocalDate): NextLesson? {
 
 private fun place(lesson: LessonDto): String = buildString {
     kindName(lesson.kind)?.let { append(it) }
-    if (lesson.url != null) {
+    if (lesson.isOnline) {
         if (isNotEmpty()) append(" · ")
-        append("онлайн  ⧉")
+        // Значок обещает, что по нажатию скопируется ссылка. Пары без
+        // ссылки помечены тем же словом, но нажимать там нечего.
+        append(if (lesson.url != null) "онлайн  ⧉" else "онлайн")
     } else {
-        roomLabel(lesson.room)?.let {
-            if (isNotEmpty()) append(" · ")
-            append(it)
-        }
+        if (isNotEmpty()) append(" · ")
+        append(roomLabel(lesson.room) ?: "не указано")
     }
 }

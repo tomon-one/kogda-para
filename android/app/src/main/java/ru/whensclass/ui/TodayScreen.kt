@@ -1,13 +1,14 @@
 package ru.whensclass.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.os.Build
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.offset
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -41,14 +43,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -62,26 +67,34 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ru.whensclass.data.DayDto
 import ru.whensclass.data.GroupDto
 import ru.whensclass.data.LessonDto
 import ru.whensclass.data.ScheduleDto
+import ru.whensclass.data.ScheduleStore
 import ru.whensclass.widget.currentLessonNumber
 import ru.whensclass.widget.formatDayTitle
+import ru.whensclass.widget.formatDurationLong
 import ru.whensclass.widget.formatFetchedAt
 import ru.whensclass.widget.kindName
 import ru.whensclass.widget.roomLabel
 import ru.whensclass.widget.lessonTime
+import ru.whensclass.widget.plural
 import ru.whensclass.widget.shortenName
 
 /** Ширина колонки времени: «09:00–10:30» должно помещаться в одну строку. */
@@ -100,7 +113,7 @@ private val TIME_COLUMN = 92.dp
 fun TodayScreen(
     startDay: String? = null,
     groupName: String,
-    loadTeachers: suspend () -> List<GroupDto>,
+    teachers: List<GroupDto>?,
     loadTeacherSchedule: suspend (String) -> ScheduleDto?,
     pinnedTeachers: List<String> = emptyList(),
     onTogglePinnedTeacher: (String) -> Unit = {},
@@ -108,26 +121,56 @@ fun TodayScreen(
     fetchedAt: Long,
     hasUpdate: Boolean,
     refreshing: Boolean,
+    teacherMode: Boolean = false,
+    reloadKey: Int = 0,
+    groups: List<GroupDto>? = null,
+    loadGroupSchedule: suspend (String) -> ScheduleDto? = { null },
+    pinnedGroups: List<String> = emptyList(),
+    onTogglePinnedGroup: (String) -> Unit = {},
+    selfTeacherId: String? = null,
     onSettings: () -> Unit,
     onUpdateBadge: () -> Unit,
     onRefresh: () -> Unit,
+    refreshError: String? = null,
+    onErrorShown: () -> Unit = {},
+    loadTally: suspend () -> ScheduleStore.Tally = { ScheduleStore.Tally(0, 0, 0) },
+    serverBroken: Boolean = false,
+    sourceUrl: String? = null,
 ) {
     val today = remember { LocalDate.now() }
     val listState = rememberLazyListState()
 
-    // Открываемся на сегодняшнем дне — или на том, который попросил виджет.
-    LaunchedEffect(schedule, startDay) {
-        val target = startDay ?: today.toString()
-        val index = schedule?.days?.indexOfFirst { it.date >= target } ?: -1
-        if (index > 0) listState.scrollToItem(index)
+    // Преподаватель открывает приложение на своём разделе.
+    var tab by remember(teacherMode) {
+        mutableStateOf(if (teacherMode) Tab.TEACHERS else Tab.STUDENTS)
     }
-
-    var tab by remember { mutableStateOf(Tab.STUDENTS) }
     val snackbar = remember { SnackbarHostState() }
+    // Неудачу показываем плашкой: галочка «Расписание обновлено» загоралась и
+    // тогда, когда связи не было, и человек уходил уверенным в свежих данных.
+    LaunchedEffect(refreshError) {
+        refreshError?.let {
+            snackbar.showSnackbar(it)
+            onErrorShown()
+        }
+    }
     val scope = rememberCoroutineScope()
 
+    var showTally by remember { mutableStateOf(false) }
+    if (showTally) {
+        TallyDialog(loadTally = loadTally, onDismiss = { showTally = false })
+    }
+
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = {
+            SnackbarHost(snackbar) { data ->
+                // Своя плашка: у Material по умолчанию она светлая в любой теме.
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        },
         topBar = {
             TopAppBar(
                 title = {
@@ -136,6 +179,12 @@ fun TodayScreen(
                             groupName,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
+                            // Долгое нажатие по названию группы — счёт ответов.
+                            // Ничего не подсказывает, что он здесь: на то и
+                            // расчёт. Обычное нажатие не занято, но и не нужно.
+                            modifier = Modifier.pointerInput(Unit) {
+                                detectTapGestures(onLongPress = { showTally = true })
+                            },
                         )
                         Text(
                             formatFetchedAt(fetchedAt),
@@ -178,47 +227,95 @@ fun TodayScreen(
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (serverBroken) ServerBroken(sourceUrl)
             ScheduleTabs(
                 current = tab,
+                teacherMode = teacherMode,
                 onPick = { picked ->
                     if (picked.ready) {
                         tab = picked
                     } else {
-                        // Листы с пересдачами и экзаменами колледж публикует
-                        // в свой срок; вкладки стоят, чтобы их ждали здесь.
-                        scope.launch {
-                            snackbar.showSnackbar("${picked.title}: скоро")
-                        }
+                        // Раздел откроется, когда колледж опубликует эти листы.
+                        scope.launch { snackbar.showSnackbar(picked.emptyMessage) }
                     }
                 },
             )
 
+            Spacer(Modifier.height(8.dp))
+
             when (tab) {
-                Tab.TEACHERS -> {
+                Tab.STUDENTS -> if (teacherMode) {
+                    // У преподавателя своей группы нет: раздел студентов —
+                    // это список групп, чьё расписание можно посмотреть.
                     TeacherScreen(
-                        loadTeachers = loadTeachers,
-                        loadSchedule = loadTeacherSchedule,
-                        pinned = pinnedTeachers,
-                        onTogglePin = onTogglePinnedTeacher,
+                        teachers = groups,
+                        loadSchedule = loadGroupSchedule,
+                        pinned = pinnedGroups,
+                        onTogglePin = onTogglePinnedGroup,
+                        reloadKey = reloadKey,
+                        searchLabel = "Поиск по названию группы",
+                        showGroups = false,
+                        othersTitle = "Другие группы",
+                        endNote = { n ->
+                            "Всё. " +
+                                plural(n, "группа", "группы", "групп") +
+                                ", и ни одной лишней."
+                        },
                     )
                     return@Column
                 }
+
+                Tab.TEACHERS -> {
+                    TeacherScreen(
+                        teachers = teachers,
+                        loadSchedule = loadTeacherSchedule,
+                        pinned = pinnedTeachers,
+                        onTogglePin = onTogglePinnedTeacher,
+                        reloadKey = reloadKey,
+                        // В роли преподавателя своё расписание уже загружено.
+                        ownSchedule = if (teacherMode) schedule else null,
+                        // День, на который нажали в виджете, терялся: вкладка
+                        // преподавателя открывалась всегда на сегодня.
+                        startDay = if (teacherMode) startDay else null,
+                        // Себя отмечаем, только когда человек и правда
+                        // преподаватель: у студента это просто чужая фамилия.
+                        selfId = if (teacherMode) selfTeacherId else null,
+                    )
+                    return@Column
+                }
+
                 else -> Unit
             }
 
         if (schedule == null) {
-            Column(modifier = Modifier.padding(padding).padding(24.dp)) {
-                Text("Расписание ещё не загружено", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    "Проверьте интернет или напишите @toomonn",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            return@Scaffold
+            Explanation(
+                title = "Расписание ещё не загружено",
+                text = "Проверьте интернет и нажмите обновление вверху. " +
+                    "Если не помогает, напишите @toomonn.",
+            )
+            return@Column
         }
 
-        ScheduleDays(schedule = schedule, today = today, listState = listState)
+        if (schedule.days.isEmpty()) {
+            // Сервер ответил, но дней в ответе нет: так бывает в воскресенье,
+            // когда следующий лист ещё не выложен. Раньше проверка была только
+            // на «расписания нет вовсе», и экран оставался пустым без слов.
+            Explanation(
+                title = "На эти дни расписания нет",
+                text = "Колледж выкладывает его на неделю-полторы вперёд. " +
+                    "Но если пары сегодня идут, значит расписание застряло " +
+                    "у нас — тогда смотрите первоисточник.",
+                sourceUrl = sourceUrl,
+            )
+            return@Column
+        }
+
+        ScheduleDays(
+            schedule = schedule,
+            today = today,
+            listState = listState,
+            startDay = startDay,
+        )
         }
     }
 }
@@ -235,70 +332,159 @@ fun TodayScreen(
 private fun RefreshButton(refreshing: Boolean, onRefresh: () -> Unit) {
     val angle = remember { Animatable(0f) }
     var done by remember { mutableStateOf(false) }
+    var spinning by remember { mutableStateOf(false) }
     val busy by rememberUpdatedState(refreshing)
 
     LaunchedEffect(refreshing) {
-        if (!refreshing) return@LaunchedEffect
+        if (refreshing) spinning = true
+    }
+
+    // Ключ — «крутимся», а не «идёт запрос»: иначе окончание запроса отменяло
+    // бы эту же корутину, и значок замирал бы, едва тронувшись.
+    LaunchedEffect(spinning) {
+        if (!spinning) return@LaunchedEffect
         done = false
         do {
-            angle.animateTo(angle.value + 360f, tween(700, easing = LinearEasing))
+            angle.animateTo(angle.value + 360f, tween(450, easing = LinearEasing))
         } while (busy)
         angle.snapTo(0f)
         done = true
-        delay(1200)
+        delay(900)
         done = false
+        spinning = false
     }
 
     IconButton(onClick = onRefresh, enabled = !refreshing) {
-        Crossfade(targetState = done, label = "refresh") { showDone ->
-            if (showDone) {
-                Icon(Icons.Default.Check, contentDescription = "Расписание обновлено")
-            } else {
-                Icon(
-                    Icons.Default.Refresh,
-                    contentDescription = "Обновить расписание",
-                    modifier = Modifier.rotate(angle.value),
-                )
-            }
+        // Без Crossfade: он держит в дереве оба значка и заводит вторую анимацию
+        // поверх первой. На первых запусках, пока код ещё не прогрет, это и
+        // давало рывки у самой заметной анимации приложения.
+        if (done) {
+            Icon(Icons.Default.Check, contentDescription = "Расписание обновлено")
+        } else {
+            Icon(
+                Icons.Default.Refresh,
+                contentDescription = "Обновить расписание",
+                // Поворот в фазе отрисовки. Через Modifier.rotate(angle.value)
+                // значение читалось при сборке дерева, и каждый кадр пересобирал
+                // экран целиком.
+                modifier = Modifier.graphicsLayer { rotationZ = angle.value },
+            )
         }
     }
 }
 
 /** Разделы расписания. Пересдачи и экзамены колледж публикует отдельными листами. */
-enum class Tab(val title: String, val ready: Boolean) {
+enum class Tab(val title: String, val ready: Boolean, val emptyMessage: String = "") {
     STUDENTS("Студентам", true),
     TEACHERS("Преподавателям", true),
-    RETAKES("Пересдачи", false),
-    EXAMS("Экзамены", false),
+    RETAKES("Пересдачи", false, "Сейчас пересдач нет"),
+    EXAMS("Экзамены", false, "Сейчас экзаменов нет"),
 }
 
+/**
+ * Порядок вкладок в верхнем ряду.
+ *
+ * Преподавателю первым нужен раздел преподавателей: он открывает приложение
+ * ради своих пар, а не чужих.
+ */
+private fun topTabs(teacherMode: Boolean): List<Tab> =
+    if (teacherMode) listOf(Tab.TEACHERS, Tab.STUDENTS) else listOf(Tab.STUDENTS, Tab.TEACHERS)
+
 @Composable
-private fun ScheduleTabs(current: Tab, onPick: (Tab) -> Unit) {
-    TabRow(
-        selectedTabIndex = current.ordinal,
-        containerColor = MaterialTheme.colorScheme.background,
-        divider = {},
-    ) {
-        Tab.entries.forEach { tab ->
-            Tab(
-                selected = tab == current,
-                onClick = { onPick(tab) },
-                text = {
-                    Text(
-                        tab.title,
-                        // «Преподавателям» — длинное слово, а вкладок четыре:
-                        // шрифт мельче, перенос запрещён.
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false,
-                        // Неготовые разделы видно, но они приглушены.
-                        color = if (tab.ready) MaterialTheme.colorScheme.onSurface
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+private fun ScheduleTabs(current: Tab, teacherMode: Boolean, onPick: (Tab) -> Unit) {
+    val top = topTabs(teacherMode)
+    Column {
+        // Полоска рисуется только в том ряду, где выбранная вкладка: иначе
+        // подчёркнутыми оказываются сразу две.
+        TabRow(
+            selectedTabIndex = top.indexOf(current).coerceAtLeast(0),
+            containerColor = MaterialTheme.colorScheme.background,
+            divider = {},
+            indicator = { positions ->
+                val index = top.indexOf(current)
+                if (index >= 0) {
+                    TabRowDefaults.SecondaryIndicator(
+                        Modifier.tabIndicatorOffset(positions[index]),
                     )
-                },
+                }
+            },
+        ) {
+            top.forEach { TabButton(it, current, onPick) }
+        }
+        TabRow(
+            selectedTabIndex = (current.ordinal - 2).coerceIn(0, 1),
+            containerColor = MaterialTheme.colorScheme.background,
+            divider = {},
+            indicator = { positions ->
+                // Полоску под нижним рядом рисуем, только когда там и правда
+                // выбран раздел: иначе она подчёркивает пустое место.
+                if (current.ordinal >= 2) {
+                    TabRowDefaults.SecondaryIndicator(
+                        Modifier.tabIndicatorOffset(positions[current.ordinal - 2]),
+                    )
+                }
+            },
+        ) {
+            TabButton(Tab.RETAKES, current, onPick)
+            TabButton(Tab.EXAMS, current, onPick)
+        }
+    }
+}
+
+/**
+ * Объяснение вместо пустого экрана.
+ *
+ * Пустой раздел без единого слова читается как поломка, поэтому везде, где
+ * показывать нечего, приложение говорит почему.
+ */
+@Composable
+private fun Explanation(title: String, text: String, sourceUrl: String? = null) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        // Кто виноват — колледж не выложил или мы не нашли лист — отсюда
+        // не видно. Зато видно, где лежит ответ.
+        sourceUrl?.let { url ->
+            ActionButton(
+                label = "Открыть таблицу колледжа",
+                onClick = { openLink(context, url) },
             )
         }
     }
+}
+
+@Composable
+private fun TabButton(tab: Tab, current: Tab, onPick: (Tab) -> Unit) {
+    Tab(
+        selected = tab == current,
+        onClick = { onPick(tab) },
+        text = {
+            Text(
+                tab.title,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                softWrap = false,
+                // Неготовые разделы видно, но они приглушены.
+                color = if (tab.ready) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+    )
 }
 
 /**
@@ -311,8 +497,16 @@ fun ScheduleDays(
     today: LocalDate,
     modifier: Modifier = Modifier,
     listState: LazyListState = rememberLazyListState(),
-    showGroups: Boolean = false,
+    startDay: String? = null,
 ) {
+    // Открываемся на сегодняшнем дне: неделя показывается с понедельника,
+    // и без этого расписание начинается с прожитых дней.
+    LaunchedEffect(schedule, startDay) {
+        val target = startDay ?: today.toString()
+        val index = schedule.days.indexOfFirst { it.date >= target }
+        if (index > 0) listState.scrollToItem(index)
+    }
+
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
@@ -320,7 +514,7 @@ fun ScheduleDays(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(schedule.days, key = { it.date }) { day ->
-            DayCard(day, schedule.bells, today, showGroups)
+            DayCard(day, schedule.bells, today)
         }
     }
 }
@@ -330,10 +524,10 @@ private fun DayCard(
     day: DayDto,
     bells: Map<String, List<String>>,
     today: LocalDate,
-    showGroups: Boolean = false,
 ) {
     val date = remember(day.date) { runCatching { LocalDate.parse(day.date) }.getOrNull() }
     val isToday = date == today
+    val past = date != null && date.isBefore(today)
     val current = if (isToday) currentLessonNumber(bells, today) else null
 
     Surface(
@@ -341,7 +535,9 @@ private fun DayCard(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
     ) {
-        Column {
+        // Прошедший день не выбрасываем — иногда нужно вспомнить, что было
+        // в начале недели, — но приглушаем, чтобы он не спорил с сегодняшним.
+        Column(modifier = if (past) Modifier.alpha(0.45f) else Modifier) {
             DayHeader(date?.let(::formatDayTitle) ?: day.date, isToday)
 
             if (day.lessons.isEmpty()) {
@@ -355,7 +551,7 @@ private fun DayCard(
                 day.lessons.forEachIndexed { index, lesson ->
                     // Линия во всю ширину карточки — расписание, а не плитки.
                     if (index > 0) HorizontalDivider()
-                    LessonRow(lesson, bells, isNow = lesson.number == current, showGroups)
+                    LessonRow(lesson, bells, isNow = lesson.number == current)
                 }
             }
         }
@@ -403,7 +599,6 @@ private fun LessonRow(
     lesson: LessonDto,
     bells: Map<String, List<String>>,
     isNow: Boolean,
-    showGroups: Boolean = false,
 ) {
     Row(
         modifier = Modifier
@@ -459,10 +654,13 @@ private fun LessonRow(
             // поэтому они идут сразу под названием и заметно, а не подписью
             // мелким шрифтом.
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (lesson.url != null) {
+                if (lesson.isOnline) {
                     Place("Онлайн")
                 } else {
-                    roomLabel(lesson.room)?.let { Place(it) }
+                    // Ни кабинета, ни ссылки — так и говорим: пустая строка
+                    // читается как «не загрузилось», хотя в таблице там пусто.
+                    val room = roomLabel(lesson.room)
+                    Place(room ?: "Не указано", muted = room == null)
                 }
                 kindName(lesson.kind)?.let {
                     Text(
@@ -475,16 +673,16 @@ private fun LessonRow(
 
             lesson.url?.let { OnlineLink(it) }
 
-            // В расписании преподавателя его имя очевидно, зато важно, каким
-            // группам читается пара.
-            if (showGroups) {
-                lesson.groups?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            // Подпись группы стоит вместо преподавателя: у преподавателя в
+            // своём расписании важно, кому читается пара, а у пары из второй
+            // подгруппы — чья она. В остальных случаях там преподаватель.
+            val group = lesson.groups
+            if (group != null) {
+                Text(
+                    group,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             } else {
                 lesson.teachers.forEach {
                     Text(
@@ -515,11 +713,13 @@ private fun LessonRow(
  * выбивались из спокойного вида остальных строк.
  */
 @Composable
-private fun Place(text: String) {
+private fun Place(text: String, muted: Boolean = false) {
     Text(
         text,
         style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.primary,
+        // Отсутствие места — не то, что нужно подсвечивать цветом.
+        color = if (muted) MaterialTheme.colorScheme.onSurfaceVariant
+        else MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.SemiBold,
         maxLines = 1,
         modifier = Modifier.padding(end = 8.dp),
@@ -528,30 +728,193 @@ private fun Place(text: String) {
 
 
 /**
- * Ссылка на онлайн-занятие под названием предмета.
+ * Плашка «расписание застряло у нас».
  *
- * Показываем её целиком: так видно, куда она ведёт, и понятно, что именно
- * скопируется. Нажатие кладёт ссылку в буфер обмена.
+ * Без неё наш сбой выглядел ровно как «колледж ещё не выложил»: те же
+ * слова, и человек спокойно ждал расписания, которого мы уже не принесём.
+ * Поэтому здесь прямо сказано, чья это беда, и дана дорога в обход — та
+ * самая таблица, ради которой всё и затевалось.
+ *
+ * Цвета берём из своих: `errorContainer` в схеме не задан, и Material
+ * подставил бы туда чужой розовый.
+ */
+@Composable
+private fun ServerBroken(sourceUrl: String?) {
+    val context = LocalContext.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(
+                "Расписание застряло",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Text(
+                "Сбой у нас, а не у колледжа: сервер не смог прочитать таблицу и " +
+                    "показывает последнее, что успел забрать. Пары могли поменяться.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            sourceUrl?.let { url ->
+                ActionButton(
+                    label = "Открыть таблицу колледжа",
+                    onClick = { openLink(context, url) },
+                )
+            }
+        }
+    }
+}
+
+/** За сколько грузится таблица колледжа. Перемерено 8 сентября 2026 года. */
+private const val SHEET_SECONDS = 8
+
+/**
+ * Счёт ответов: сколько раз таблицу открывать не пришлось.
+ *
+ * Ровно то, ради чего всё затевалось, только числом. Прячется под долгим
+ * нажатием на название группы: ничто на неё не указывает, и не должно.
+ *
+ * Два счётчика показаны отдельно, а не сложены в одно красивое число:
+ * приложение человек открывает сам, а виджет отвечает и без него. Выдать
+ * второе за первое было бы враньём ради красоты.
+ */
+@Composable
+private fun TallyDialog(loadTally: suspend () -> ScheduleStore.Tally, onDismiss: () -> Unit) {
+    var tally by remember { mutableStateOf<ScheduleStore.Tally?>(null) }
+    LaunchedEffect(Unit) { tally = loadTally() }
+    // Пока считается — не показываем ничего: окно, мигнувшее нулями и
+    // тут же переписавшее себя, выглядит поломкой.
+    val counted = tally ?: return
+
+    val total = counted.opens + counted.draws
+    val seconds = total * SHEET_SECONDS
+    val spent = if (seconds < 60) {
+        plural(seconds.toInt(), "секунду", "секунды", "секунд")
+    } else {
+        formatDurationLong((seconds / 60).toInt())
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Таблицу вы не открывали") },
+        text = {
+            Column {
+                Text(
+                    plural(total.toInt(), "раз", "раза", "раз"),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "${counted.opens} раз ответило приложение, " +
+                        "${counted.draws} — виджеты. Каждый раз это было вместо " +
+                        "таблицы колледжа.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Она грузится $SHEET_SECONDS секунд. Считайте, что $spent " +
+                        "вы потратили на что-то другое.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (counted.since > 0L) {
+                    Spacer(Modifier.height(8.dp))
+                    val day = Instant.ofEpochMilli(counted.since)
+                        .atZone(ZoneId.systemDefault())
+                        .toLocalDate()
+                    Text(
+                        "Счёт идёт с ${formatDayTitle(day)}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Ладно") } },
+    )
+}
+
+/**
+ * Ссылка на онлайн-занятие: две кнопки и ничего больше.
+ *
+ * Сама ссылка строкой не показывается. Она всё равно не влезала и обрывалась
+ * после домена, а строка и ряд кнопок под ней делали идущую пару выше соседних
+ * почти в полтора раза. Что занятие онлайн, сказано строкой выше.
+ *
+ * Открыть нужно чаще, чем скопировать, поэтому «Открыть» стоит первой. Но обе
+ * на виду: ссылку иногда надо переслать, а не открыть.
  */
 @Composable
 private fun OnlineLink(url: String) {
     val context = LocalContext.current
-    Text(
-        url,
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.primary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
-            .clickable {
-                context.getSystemService(ClipboardManager::class.java)
-                    ?.setPrimaryClip(ClipData.newPlainText("Ссылка на занятие", url))
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                    Toast.makeText(context, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .padding(vertical = 3.dp),
-    )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // Куда ведёт кнопка. Полный адрес занимал строку и всё равно обрывался
+        // после домена, но совсем без него проверить ссылку нечем: она приходит
+        // из таблицы, которую заполняют руками.
+        Text(
+            linkTail(url),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        // Волосок между кнопками: вплотную их рамки сливались в одну рамку с
+        // перегородкой, а зазор пошире разносил пару в две разные кнопки.
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            LinkButton("Открыть") { openLink(context, url) }
+            LinkButton("Копировать") { copyLink(context, url) }
+        }
+    }
 }
+
+/**
+ * «https://my.mts-link.ru/j/100000001/20000000019» -> «…/20000000019».
+ *
+ * Показываем хвост, а не домен. Домен у всех вебинаров колледжа один, и по
+ * нему не отличить три пары подряд в одной комнате от трёх разных: расходятся
+ * ровно последние цифры. Их и показываем.
+ */
+private fun linkTail(url: String): String {
+    val segment = runCatching { Uri.parse(url).pathSegments }
+        .getOrNull()
+        ?.lastOrNull { it.isNotBlank() }
+        ?: return host(url)
+    return "…/" + segment.takeLast(24)
+}
+
+/** «https://my.mts-link.ru/j/144...» -> «my.mts-link.ru»: запасной вид без пути. */
+private fun host(url: String): String =
+    runCatching { Uri.parse(url).host }.getOrNull()?.removePrefix("www.") ?: url
+
+@Composable
+private fun LinkButton(label: String, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        // Кнопки идут парой внутри карточки, поэтому и поля, и высота у них
+        // меньше обычных: иначе пара с вебинаром распухает.
+        modifier = Modifier.height(34.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+        // Тонкая рамка: без неё текст кнопки неотличим от подписи рядом, и
+        // непонятно, куда именно нажимать.
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+private fun openLink(context: android.content.Context, url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }.onFailure {
+        Toast.makeText(context, "Нечем открыть ссылку", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun copyLink(context: android.content.Context, url: String) =
+    copyToClipboard(context, "Ссылка на занятие", url, "Ссылка скопирована")

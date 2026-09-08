@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 
+from ..config import settings
 from ..domain.models import Lesson, Snapshot
 from ..domain.teachers import TeacherIndex
 
@@ -25,6 +26,10 @@ def _lesson(lesson: Lesson) -> dict:
         out["r"] = lesson.room
     if lesson.url:
         out["u"] = lesson.url
+    if lesson.online or lesson.url:
+        # Онлайн без ссылки — обычное дело: ссылку дают позже. Поэтому
+        # признак отдельный, а не выводится из наличия «u».
+        out["o"] = 1
     if lesson.cancelled:
         out["x"] = 1
     if lesson.note:
@@ -153,6 +158,12 @@ def meta_payload(
         "src": snapshot.sheet_title,
         "groups": len(snapshot.groups),
         "status": status,
+        # Куда идти, когда мы подвели. Адрес отсюда, а не из APK:
+        # переедет таблица — переживём правкой настроек, а не сборкой.
+        "src_url": (
+            "https://docs.google.com/spreadsheets/d/"
+            f"{settings.spreadsheet_id}/edit"
+        ),
     }
     coverage = snapshot.coverage
     if coverage:

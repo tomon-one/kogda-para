@@ -9,12 +9,17 @@ venv/
 
 # Android
 android/.gradle/
+android/.kotlin/
 android/build/
 android/**/build/
 android/local.properties
 android/.idea/
 *.apk
 *.aab
+
+# Ключ подписи и пароли лежат вне репозитория, в C:/WhensClass-keys.
+# Здесь — на случай, если их когда-нибудь положат внутрь: потеря ключа
+# означает, что обновить приложение у одногруппников уже нельзя.
 *.keystore
 *.jks
 keystore.properties
@@ -28,7 +33,9 @@ server/var/
 Thumbs.db
 *.swp
 
-# Ключ подписи и пароли лежат вне репозитория (C:/dev/whensclass-keys),
-# но на случай, если их положат сюда:
-keystore.properties
-*.jks
+# Рабочие файлы: правила для Клода, состояние системы, текущий заход.
+# Живут на диске рядом с кодом, но в репозиторий не идут — это леса,
+# а не здание. Репозиторий показывает приложение, а не то, как его делают.
+CLAUDE.md
+handoff.md
+current.md

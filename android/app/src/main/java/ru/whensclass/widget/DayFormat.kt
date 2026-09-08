@@ -19,16 +19,43 @@ fun formatDayTitleShort(day: LocalDate): String {
     return when (day) {
         today -> "сегодня, " + day.format(SHORT_DAY)
         today.plusDays(1) -> "завтра, " + day.format(SHORT_DAY)
+        // Виджет листается и назад, к прожитым дням недели.
+        today.minusDays(1) -> "вчера, " + day.format(SHORT_DAY)
         else -> day.format(DateTimeFormatter.ofPattern("EEE, d MMMM", RU))
+    }
+}
+
+/** Подпись дня в недельном виджете: «пн, 8 сент.». */
+fun formatWeekDay(day: LocalDate): String =
+    day.format(DateTimeFormatter.ofPattern("EEE, d MMM", RU))
+
+/**
+ * Заголовок недельного виджета: «Неделя 7–12 сент.».
+ *
+ * Одного слова «Неделя» мало: на экране видны не все её дни, и какая именно это
+ * неделя — по ним не всегда понятно. Месяц пишем один раз, если неделя его не
+ * пересекает.
+ */
+fun formatWeekRange(from: LocalDate, to: LocalDate): String {
+    val month = DateTimeFormatter.ofPattern("MMM", RU)
+    // В субботу и в последний день листа виден один день, и «12–12 сент.»
+    // читается как опечатка.
+    if (from == to) return "Неделя, ${from.dayOfMonth} ${from.format(month)}"
+    return if (from.month == to.month) {
+        "Неделя ${from.dayOfMonth}–${to.dayOfMonth} ${to.format(month)}"
+    } else {
+        "Неделя ${from.dayOfMonth} ${from.format(month)} – ${to.dayOfMonth} ${to.format(month)}"
     }
 }
 
 fun formatDayTitle(day: LocalDate): String {
     val today = LocalDate.now()
+    // «Послезавтра» человек и так посчитает по дате, а вот «вчера» помогает:
+    // прошедшие дни остаются в списке, и их надо отличать с одного взгляда.
     val prefix = when (day) {
         today -> "сегодня"
         today.plusDays(1) -> "завтра"
-        today.plusDays(2) -> "послезавтра"
+        today.minusDays(1) -> "вчера"
         else -> null
     }
     val date = day.format(DAY_FORMAT)
@@ -132,6 +159,15 @@ fun roomLabel(room: String?): String? {
     return if (looksLikeNumber) "каб. $text" else text
 }
 
+/**
+ * «Трухачев Даниил Дмитриевич» -> «Трухачев»: для строки, где место на исходе.
+ *
+ * Инициалы в виджете не помогают: однофамильцев в колледже нет, а «Старостина
+ * Е. А.» обрывалась на «Старост…» — это хуже, чем короткая, но целая фамилия.
+ */
+fun surnameOnly(fullName: String): String =
+    fullName.trim().split(" ").firstOrNull()?.takeIf { it.isNotEmpty() } ?: fullName
+
 /** «Трухачев Даниил Дмитриевич» -> «Трухачев Д. Д.»: иначе не влезает в строку. */
 fun shortenName(fullName: String): String {
     val parts = fullName.trim().split(" ").filter { it.isNotEmpty() }
@@ -139,3 +175,47 @@ fun shortenName(fullName: String): String {
     val initials = parts.drop(1).joinToString(" ") { "${it.first()}." }
     return "${parts.first()} $initials"
 }
+
+/** «3 ч 5 мин» — там, где место дорого: подписи кнопок и виджеты. */
+fun formatDurationShort(minutes: Int): String = when {
+    minutes < 60 -> "$minutes мин"
+    minutes % 60 == 0 -> "${minutes / 60} ч"
+    else -> "${minutes / 60} ч ${minutes % 60} мин"
+}
+
+/**
+ * «20 минут», «час», «3 часа 5 минут» — там, где место есть: уведомления.
+ *
+ * Сокращения экономят место, которого в уведомлении не жалко, зато заставляют
+ * человека делить в уме: «185 мин» — это сколько?
+ */
+fun formatDurationLong(minutes: Int): String {
+    val hours = minutes / 60
+    val rest = minutes % 60
+    val h = if (hours == 1) "час" else plural(hours, "час", "часа", "часов")
+    // «минуту» без числа звучит естественно только само по себе: «через минуту».
+    // Рядом с часами число нужно — «час 1 минуту».
+    val m = if (hours == 0 && rest == 1) "минуту" else plural(rest, "минуту", "минуты", "минут")
+    return when {
+        hours == 0 -> m
+        rest == 0 -> h
+        else -> "$h $m"
+    }
+}
+
+/** Русский счёт: 1 минута, 2 минуты, 5 минут, 11 минут. */
+fun plural(n: Int, one: String, few: String, many: String): String {
+    val word = when {
+        n % 100 in 11..14 -> many
+        n % 10 == 1 -> one
+        n % 10 in 2..4 -> few
+        else -> many
+    }
+    return "$n $word"
+}
+
+/** «6 пар», «2 пары», «1 пара» — счёт занятий по-русски. */
+fun pairsCount(count: Int): String = plural(count, "пара", "пары", "пар")
+
+/** «ещё 2 пары» — строка вместо тех занятий, что не поместились в виджет. */
+fun morePairs(count: Int): String = "ещё " + plural(count, "пара", "пары", "пар")

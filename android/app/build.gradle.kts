@@ -19,16 +19,20 @@ android {
         applicationId = "ru.whensclass"
         minSdk = 26
         targetSdk = 37
-        versionCode = 17
-        versionName = "0.17"
+        // Правила имени — в docs/versions.md. versionCode просто растёт:
+        // по нему приложение узнаёт о новой сборке на сервере.
+        versionCode = 63
+        versionName = "b-Пар.0.8.1"
     }
 
     signingConfigs {
         create("release") {
-            // Ключ и пароли лежат вне репозитория: C:/dev/whensclass-keys.
+            // Ключ и пароли лежат вне репозитория: C:/WhensClass-keys.
+            // Потеря ключа означает, что обновить приложение у одногруппников
+            // уже нельзя, — папку не удалять и держать в копии.
             // Потерять его нельзя — с другим ключом обновление не встанет
             // поверх уже установленного приложения.
-            val props = gradleLocalProperties(File("C:/dev/whensclass-keys"), "keystore.properties")
+            val props = gradleLocalProperties(File("C:/WhensClass-keys"), "keystore.properties")
             val store = props.getProperty("storeFile")
             if (store != null) {
                 storeFile = File(store)
