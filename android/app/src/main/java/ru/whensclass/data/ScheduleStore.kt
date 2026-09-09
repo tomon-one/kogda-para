@@ -207,8 +207,6 @@ class ScheduleStore(private val context: Context) {
     /** «system», «light» или «dark». По умолчанию — как в системе. */
     val theme: Flow<String> = context.dataStore.data.map { it[KEY_THEME] ?: "system" }
 
-    suspend fun currentTheme(): String = theme.first()
-
     suspend fun setTheme(value: String) {
         context.dataStore.edit { it[KEY_THEME] = value }
     }
@@ -221,8 +219,19 @@ class ScheduleStore(private val context: Context) {
      * Раньше он спрашивал хранилище по разу на каждое поле — четыре обращения
      * к диску на каждую перерисовку, и переключение дня заметно подтормаживало.
      */
-    suspend fun widgetState(): WidgetState {
-        val prefs = context.dataStore.data.first()
+    suspend fun widgetState(): WidgetState = widgetStates.first()
+
+    /**
+     * То же самое потоком — за ним следит сама разметка виджета.
+     *
+     * Разовое чтение годится только на создание сессии: код до
+     * `provideContent` больше не выполняется, сколько ни зови `updateAll`.
+     * Смена роли меняла хранилище, перерисовка происходила — а виджет
+     * рисовал то, что прочитал при создании сессии, то есть чужую роль.
+     */
+    val widgetStates: Flow<WidgetState> = context.dataStore.data.map(::toWidgetState)
+
+    private fun toWidgetState(prefs: Preferences): WidgetState {
         val teacher = prefs[KEY_ROLE] == "teacher"
         return WidgetState(
             // Виджету всё равно, чьё расписание, — он рисует то, что лежит.
@@ -235,10 +244,19 @@ class ScheduleStore(private val context: Context) {
         )
     }
 
-    suspend fun selectGroup(id: String, name: String) {
+    /**
+     * Запомнить выбранную группу.
+     *
+     * [unchanged] — человек выбрал ту же группу, в которой уже был, и роль при
+     * этом не менялась. Тогда трогать нечего: он ничего не выбрал заново, а
+     * терял при этом подгруппу, которую сам поставил. Список групп ту, что уже
+     * выбрана, никак не выделяет, так что промахнуться легко.
+     */
+    suspend fun selectGroup(id: String, name: String, unchanged: Boolean = false) {
         context.dataStore.edit {
             it[KEY_GROUP_ID] = id
             it[KEY_GROUP_NAME] = name
+            if (unchanged) return@edit
             // Расписание прошлой группы показывать нельзя ни секунды.
             it.remove(KEY_SCHEDULE)
             it.remove(KEY_GENERATED_AT)

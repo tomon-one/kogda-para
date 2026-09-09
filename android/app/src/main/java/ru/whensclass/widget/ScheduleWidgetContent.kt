@@ -61,6 +61,7 @@ fun ScheduleWidgetContent(
     sourceUrl: String? = null,
     modifier: GlanceModifier = GlanceModifier,
 ) {
+    val context = LocalContext.current
     val size = LocalSize.current
     // Оболочки вроде Nova дают сжать виджет ниже объявленного минимума. Ругаться
     // на это некому — просто убираем то, без чего можно, начиная с логотипа.
@@ -69,6 +70,10 @@ fun ScheduleWidgetContent(
     Column(
         modifier = modifier
             .fillMaxSize()
+            // Нажатие по пустому месту открывает приложение. Стрелки,
+            // обновление и копирование ссылки перехватывают своё сами:
+            // у Glance ближний обработчик выигрывает у дальнего.
+            .clickable(actionStartActivity(openDay(context, day)))
             .background(colors.background)
             .cornerRadius(16.dp)
             .padding(horizontal = if (fit.narrow) 6.dp else 10.dp)
@@ -84,6 +89,7 @@ fun ScheduleWidgetContent(
             busy,
             done,
             failed,
+            serverBroken,
             fit,
             colors,
         )
@@ -147,6 +153,7 @@ private fun Header(
     busy: Boolean,
     done: Boolean,
     failed: Boolean,
+    serverBroken: Boolean,
     fit: Fit,
     colors: Palette,
 ) {
@@ -204,13 +211,19 @@ private fun Header(
                         busy -> " · обновляю…"
                         failed -> " · не вышло"
                         done -> " · обновлено"
+                        // Сбой на сервере надо показывать и тогда, когда пары
+                        // на экране есть: снимок в этот момент прежний, а не
+                        // сегодняшний. Раньше про сбой говорила только надпись
+                        // вместо дня — то есть лишь на краю листа, а в середине
+                        // недели виджет молчал, пока экран уже говорил.
+                        serverBroken -> " · сбой у нас"
                         else -> " · " + formatFetchedShort(fetchedAt)
                     },
                     maxLines = 1,
                     style = TextStyle(
                         fontSize = 11.sp,
                         color = when {
-                            failed || isStale(fetchedAt) -> colors.error
+                            failed || serverBroken || isStale(fetchedAt) -> colors.error
                             busy || done -> colors.accent
                             else -> colors.textDim
                         },
@@ -293,15 +306,31 @@ private fun Lessons(
     // Обычный список, не ленивый. Ленивый прокручивался пальцем, но жил только
     // пока жив процесс приложения: система выгружала его — и виджет чернел
     // насовсем, не оживая ни обновлением, ни запуском приложения.
-    val rowHeight = if (fit.dense) 46.dp else 52.dp
+    // Высоты перемерены по снимку экрана 9 сентября (TECNO LF7n, плотность 480):
+    // шаг между плашками пар — 44,3 dp, от верха карточки до первой плашки —
+    // 47,7 dp. Прежние 52 и 58+16 были сняты на глаз и завышены: на виджете
+    // в 200 dp они съедали целую строку.
+    //
+    // Округлено вверх намеренно: ошибиться в меньшую сторону значит обрезать
+    // последнюю пару корпусом виджета, а прокрутки внутри виджета нет.
+    val rowHeight = (if (fit.dense) 41.dp else 45.dp) * fontScale()
     // Шапка с группой и стрелками плюс строка «ещё N»: их место списку не
     // достаётся. Раньше «ещё» отнимало строку у пары, и вместо двух занятий
     // виджет показывал одно — хуже, чем не показать остаток вовсе.
-    val free = LocalSize.current.height - (if (fit.dense) 48.dp else 58.dp) - 16.dp
-    val fits = (free / rowHeight).toInt().coerceAtLeast(2).coerceAtMost(lessons.size)
+    val free = LocalSize.current.height - (if (fit.dense) 42.dp else 50.dp) * fontScale()
+    // Обычно показываем не меньше двух пар: одна пара на весь виджет
+    // выглядит как поломка. Но если оболочка ужала виджет ниже собственного
+    // минимума — а Nova это умеет, — вторая строка не влезет и обрежется
+    // корпусом. Тогда честнее показать одну целиком.
+    val room = (free / rowHeight).toInt()
+    val fits = (if (free < rowHeight) 1 else room.coerceAtLeast(2))
+        .coerceAtMost(lessons.size)
     val start = windowStart(lessons, bells, day, fits)
     val shown = lessons.subList(start, minOf(lessons.size, start + fits))
-    val rest = lessons.size - start - shown.size
+    // Считаем всё, что не поместилось, а не только хвост. Вечером окно
+    // стоит в конце дня, и прошедшие пары оказывались выше него — виджет
+    // молчал о них вовсе, будто их и не было.
+    val rest = lessons.size - shown.size
 
     Column(modifier = modifier) {
         shown.forEach { lesson ->
@@ -401,7 +430,10 @@ private data class Fit(val narrow: Boolean, val dense: Boolean)
 internal fun openDay(context: android.content.Context, day: LocalDate): Intent =
     Intent(context, MainActivity::class.java)
         .putExtra(MainActivity.EXTRA_DAY, day.toString())
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // CLEAR_TOP, а не один NEW_TASK: без него каждое нажатие на виджет
+        // клало в стек ещё одну копию экрана, и «назад» пришлось бы жать
+        // столько раз, сколько раз человек за день заглянул в виджет.
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
 @Composable
 private fun LessonRow(
@@ -486,7 +518,10 @@ private fun Details(lesson: LessonDto, colors: Palette) {
 
     val line = GlanceModifier.fillMaxWidth()
     Text(
-        if (lesson.url != null) parts.joinToString(" · ") + "  ⧉" else parts.joinToString(" · "),
+        // Значок впереди строки, а не в хвосте: строка одна и обрезается
+        // справа, так что длинная фамилия преподавателя утаскивала за край
+        // единственную кнопку, ради которой на пару и нажимают.
+        if (lesson.url != null) "⧉  " + parts.joinToString(" · ") else parts.joinToString(" · "),
         maxLines = 1,
         style = TextStyle(
             fontSize = 11.sp,
@@ -534,6 +569,21 @@ private fun Hint(text: String, colors: Palette, sourceUrl: String? = null) {
         }
     }
 }
+
+/**
+ * Во сколько раз система увеличила шрифт.
+ *
+ * Бюджет «сколько строк влезет» считается в dp, а текст в этих строках задан в
+ * sp и растёт вместе с системным размером шрифта. Считая по неизменным
+ * константам, виджет полагал, что помещается больше, чем помещалось на самом
+ * деле, — и нижние строки обрезались корпусом. Прокрутки в виджете нет,
+ * обрезанное просто пропадает.
+ *
+ * Снизу единица: уменьшенный шрифт лишних строк не даёт, зато пустоты добавит.
+ */
+@Composable
+internal fun fontScale(): Float =
+    LocalContext.current.resources.configuration.fontScale.coerceAtLeast(1f)
 
 /** Таблица колледжа в браузере: первоисточник, когда дня у нас нет. */
 private fun openSource(url: String): Intent =

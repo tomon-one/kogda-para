@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import pathlib
+import threading
 import zoneinfo
 
 from ..config import settings
@@ -39,13 +40,23 @@ class Refresher:
         self.state_dir = state_dir
         self.status = "empty"          # empty | ok | stale
         self.checked_at: dt.datetime | None = None
-        self.last_error: str | None = None
         self._source_etags: dict[str, str | None] = {}
         self._sheets: list[tuple[str, str | None]] | None = None
+        # Имена листов, которые мы уже видели в книге. None — ещё не смотрели.
+        self._seen_titles: set[str] | None = None
+        # Задачи планировщика идут в разных потоках и в начале каждого часа
+        # совпадают: обновление раз в 20 минут и проверка книги раз в 30.
+        # Без замка они переписывали друг другу status и набор листов —
+        # неудачный заход мог объявить stale поверх только что удавшегося.
+        # Замок повторный: слежка за книгой сама зовёт refresh.
+        self._lock = threading.RLock()
 
     def refresh(self, today: dt.date | None = None, force: bool = False) -> bool:
         """Перечитывает таблицу. True, если снимок обновился."""
-        today = today or _today()
+        with self._lock:
+            return self._refresh(today or _today(), force)
+
+    def _refresh(self, today: dt.date, force: bool) -> bool:
         self.checked_at = dt.datetime.now(dt.timezone.utc)
         try:
             if self._sheets is None or force:
@@ -54,7 +65,6 @@ class Refresher:
                 )
 
             snapshot = None
-            unchanged = 0
             for title, gid in self._sheets:
                 text, etag = gsheets.fetch_sheet_csv(
                     gid=gid,
@@ -68,7 +78,6 @@ class Refresher:
                     # схлопнулось бы на одну неделю, а сегодняшний день пропал.
                     # Поэтому перечитываем его без условного запроса.
                     text, etag = gsheets.fetch_sheet_csv(gid=gid, title=title or None)
-                    unchanged += 1
                     if text is None:
                         continue
                 self._source_etags[title] = etag
@@ -103,15 +112,55 @@ class Refresher:
 
         self.store.put(snapshot, dt.datetime.now(dt.timezone.utc))
         self.status = "ok"
-        self.last_error = None
         log.info(
             "снимок обновлён: лист %r, %d групп, %d пар",
             snapshot.sheet_title, len(snapshot.groups), snapshot.total_lessons(),
         )
         return True
 
+    def look_for_new_sheet(self) -> bool:
+        """Не появился ли в книге лист, которого мы ещё не видели.
+
+        Проверка дешёвая: один маленький запрос к Sheets API. Нужна ради
+        перехода между листами — самого опасного места в службе. Раньше новый
+        лист искался только ночью, и о неделе, выложенной в пятницу днём, мы
+        узнавали в субботу. Три дня форы на починку стоят одного запроса
+        в полчаса.
+
+        Без ключа не работает и не должна: там список листов — это выгрузка
+        книги на два десятка мегабайт.
+        """
+        if not settings.sheets_api_key:
+            return False
+        with self._lock:
+            return self._look()
+
+    def _look(self) -> bool:
+        try:
+            titles = {
+                sheet.title
+                for sheet in sheet_index.candidates(sheet_index.list_sheets(), _today())
+            }
+        except Exception as exc:
+            # Не дозвонились — не беда: ночной поиск никуда не делся.
+            log.warning("список листов не посмотрелся: %s", exc)
+            return False
+
+        if self._seen_titles is None:
+            # Первый заход после запуска: запоминаем, с чем сравнивать. Гнать
+            # поиск прямо сейчас незачем — служба и так обновилась на старте.
+            self._seen_titles = titles
+            return False
+
+        fresh = titles - self._seen_titles
+        self._seen_titles = titles
+        if not fresh:
+            return False
+
+        log.info("в книге появился лист: %s — ищу заново", ", ".join(sorted(fresh)))
+        return self.refresh(force=True)
+
     def _fail(self, message: str, kind: str = "error") -> None:
-        self.last_error = message
         self.status = "stale" if self.store.snapshot else "empty"
         self._sheets = None
         log.error("%s (состояние: %s)", message, self.status)

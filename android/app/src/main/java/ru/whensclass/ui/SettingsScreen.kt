@@ -47,7 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ru.whensclass.BuildConfig
@@ -98,8 +97,6 @@ fun SettingsScreen(
     onBack: () -> Unit,
 ) {
     var askOwnTime by remember { mutableStateOf(false) }
-    var showReport by remember { mutableStateOf(false) }
-    if (showReport) ReportDialog(loadDiagnostics) { showReport = false }
     if (askOwnTime) {
         OwnTimeDialog(
             current = notifyBefore,
@@ -181,15 +178,19 @@ fun SettingsScreen(
 
         Section("Уведомления") {
             NotificationsDenied(notifications)
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Напоминать о паре", style = MaterialTheme.typography.bodyLarge)
-                MinimalSwitch(checked = notifyEnabled, onCheckedChange = onNotifyEnabled)
-            }
+            SwitchRow("Напоминать о паре", notifyEnabled, onNotifyEnabled)
             if (notifyEnabled) {
+                // Обещание должно совпадать с поведением: напоминаем не о
+                // каждой паре, и человек вправе знать об этом до того, как
+                // решит, что напоминания сломались.
+                Text(
+                    "О первой паре дня — всегда. О следующих — только если " +
+                        "напоминание успевает прийти после звонка с предыдущей: " +
+                        "посреди пары писать о следующей незачем, вы уже здесь.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
                 Text(
                     "За сколько предупредить",
                     style = MaterialTheme.typography.bodySmall,
@@ -217,28 +218,14 @@ fun SettingsScreen(
                 ExactAlarms(exactAlarms)
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Сообщать об изменениях", style = MaterialTheme.typography.bodyLarge)
-                MinimalSwitch(checked = notifyChanges, onCheckedChange = onNotifyChanges)
-            }
+            SwitchRow("Сообщать об изменениях", notifyChanges, onNotifyChanges)
             Text(
                 "Отмены и замены на сегодня и завтра.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Сообщать о новых версиях", style = MaterialTheme.typography.bodyLarge)
-                MinimalSwitch(checked = notifyUpdates, onCheckedChange = onNotifyUpdates)
-            }
+            SwitchRow("Сообщать о новых версиях", notifyUpdates, onNotifyUpdates)
             Text(
                 // Магазина нет, обновление никто не принесёт.
                 "Приложение проверяет это раз в час вместе с расписанием.",
@@ -249,10 +236,9 @@ fun SettingsScreen(
 
         Section("Расписание") {
             Text(
-                "Приложение забирает расписание каждый час и при каждом открытии. " +
-                    "Сервер перечитывает таблицу колледжа каждые 20 минут с 6 утра " +
-                    "до 10 вечера и ещё раз " +
-                    "перед каждой парой.",
+                // Четыре срока и две машины, из которых человеку нечего выбрать:
+                // в разделе настроек это рассказ мимо дела.
+                "Обновляется примерно раз в час, а перед парой чаще.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -267,13 +253,15 @@ fun SettingsScreen(
                     "колледжа. Больше ничего: " +
                         "ни номера, ни местоположения. Учётной записи нет, " +
                         "аналитики и рекламы нет. Когда смотрите чужое расписание, " +
-                        "серверу уходит, чьё именно: иначе его неоткуда взять."
+                        "серверу уходит, чьё именно: иначе его неоткуда взять. " +
+                        "Всё для вашего удобства."
                 } else {
                     "На сервер уходит только название вашей группы — и подгруппы, " +
                         "если вы её выбрали. Больше ничего: ни имени, " +
                         "ни номера, ни местоположения. Учётной записи нет, " +
                         "аналитики и рекламы нет. Когда смотрите чужое расписание, " +
-                        "серверу уходит, чьё именно: иначе его неоткуда взять."
+                        "серверу уходит, чьё именно: иначе его неоткуда взять. " +
+                        "Всё для вашего удобства."
                 },
                 // Тем же приглушённым, что и остальные пояснения: белый текст
                 // в одном блоке из шести читался как что-то важнее прочего.
@@ -372,16 +360,7 @@ fun SettingsScreen(
             )
 
             Link("Нашли ошибку? Напишите мне в Telegram", "https://t.me/toomonn")
-            Text(
-                "Сведения для отчёта",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showReport = true }
-                    .padding(top = 10.dp, bottom = 2.dp),
-            )
+            ReportLink(loadDiagnostics, modifier = Modifier.fillMaxWidth())
             Link("GitHub автора", "https://github.com/tomon-one")
             Text(
                 if (teacherMode) "Я студент" else "Я преподаватель",
@@ -405,67 +384,6 @@ fun SettingsScreen(
 }
 
 /** Строка-ссылка: открывает адрес в браузере или в приложении Telegram. */
-/**
- * Отчёт об ошибке готовым текстом.
- *
- * Скриншот показывает, что человек видит, но не показывает, какая у него
- * сборка и что она в последний раз получила от сервера. Отсюда это уезжает
- * одной кнопкой — и разговор начинается не с десяти вопросов.
- */
-@Composable
-private fun ReportDialog(load: suspend () -> String, onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    var report by remember { mutableStateOf<String?>(null) }
-    // Сведения нужны ровно тогда, когда что-то не так. Уронить
-    // приложение на сборе сведений о поломке было бы издевательством.
-    LaunchedEffect(Unit) {
-        report = runCatching { load() }
-            .getOrElse { "Собрать не вышло: ${it.javaClass.simpleName}" }
-    }
-    val text = report
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Сведения для отчёта") },
-        text = {
-            // Список короткий, но на маленьком экране вместе с заголовком и
-            // кнопками он всё же упирается в край.
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    "Пришлите это вместе с жалобой. Личного здесь нет: " +
-                        "версия, группа и то, что приложению ответил сервер.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                ) {
-                    Text(
-                        text ?: "Собираю…",
-                        style = MaterialTheme.typography.bodySmall,
-                        // Ровными столбцами: так видно, что это выписка, а не
-                        // рассказ, и её надо переслать целиком.
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(10.dp),
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    text?.let { copyToClipboard(context, "Отчёт «Когда пара?»", it) }
-                    onDismiss()
-                },
-                enabled = text != null,
-            ) { Text("Скопировать") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
-    )
-}
-
 @Composable
 private fun Link(text: String, url: String) {
     val context = LocalContext.current

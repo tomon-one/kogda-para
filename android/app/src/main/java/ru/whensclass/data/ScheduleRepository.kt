@@ -5,7 +5,9 @@ import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.updateAll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -14,23 +16,43 @@ import ru.whensclass.notify.Notifications
 import ru.whensclass.widget.NextLessonWidget
 import ru.whensclass.widget.ScheduleWidget
 import ru.whensclass.widget.WeekWidget
-
-/** Сколько дней держим на телефоне: неделя целиком. */
-const val DAYS = 7
+import ru.whensclass.work.MidnightUpdater
 
 /**
- * С какого дня показывать расписание.
+ * Сколько дней держим на телефоне: неделя целиком и следующий понедельник.
  *
- * Обычно — с понедельника текущей недели: прошедшие пары никуда не деваются,
- * иногда нужно вспомнить, что было в начале недели. В воскресенье неделя уже
- * прожита, поэтому показываем следующую.
+ * Восьмой день — не про запас: в воскресенье и в субботу вечером человек
+ * смотрит именно на завтрашний понедельник.
+ */
+const val DAYS = 8
+
+/**
+ * С какого дня показывать расписание — с понедельника текущей недели.
+ *
+ * Прошедшие пары никуда не деваются: иногда нужно вспомнить, что было в начале
+ * недели, и в приложении это обещано прямо.
+ *
+ * Раньше в воскресенье окно сдвигалось на следующий понедельник — и любое
+ * обновление в этот день затирало прожитую неделю данными следующей. Понедельник
+ * с субботой исчезали и с экрана, и из виджета, хотя приложение обещает
+ * обратное. Теперь воскресенье такой же день недели, как остальные, а завтрашний
+ * понедельник виден за счёт восьмого дня.
  */
 fun weekStart(today: java.time.LocalDate = java.time.LocalDate.now()): java.time.LocalDate =
-    if (today.dayOfWeek == java.time.DayOfWeek.SUNDAY) {
-        today.plusDays(1)
-    } else {
-        today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
-    }
+    today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
+
+/**
+ * Кому принадлежит расписание, за которым мы пошли.
+ *
+ * Сравнивается целиком: сменилось любое из трёх — ответ уже не тот, о котором
+ * просили. Отдельным типом, а не тремя переменными, чтобы добавить четвёртую
+ * настройку и забыть её в сравнении было негде.
+ */
+internal data class Subject(
+    val teacher: Boolean,
+    val id: String?,
+    val second: String?,
+)
 
 /** Что случилось при обновлении — приложению есть что показать, виджету нет. */
 sealed interface RefreshResult {
@@ -47,12 +69,39 @@ class ScheduleRepository(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    val schedule: Flow<ScheduleDto?> = store.scheduleJson.map { body ->
-        body?.let { runCatching { json.decodeFromString<ScheduleDto>(it) }.getOrNull() }
-    }
+    // Разбор уводим с главного потока: collectAsState собирает поток там же,
+    // где идёт отрисовка. Заминку на запуске это не убрало — мерили 9 сентября,
+    // разница внутри разброса, — но разбирать недельный JSON в потоке отрисовки
+    // неправильно и без неё: телефоны бывают медленнее нашего, а лист длиннее.
+    val schedule: Flow<ScheduleDto?> = store.scheduleJson
+        // Хранилище общее: любая запись в него — счётчик ответов, тема,
+        // время проверки — будила этот поток, и недельный JSON разбирался
+        // заново, хотя сам не менялся.
+        .distinctUntilChanged()
+        .map { body ->
+            body?.let { runCatching { json.decodeFromString<ScheduleDto>(it) }.getOrNull() }
+        }
+        .flowOn(Dispatchers.Default)
 
     val fetchedAt: Flow<Long> = store.fetchedAt
     val groupName: Flow<String?> = store.groupName
+
+    /**
+     * Чьё расписание мы сейчас просим: роль, выбранный и соседняя подгруппа.
+     *
+     * Запрос идёт по сети секунды, и за это время человек успевает сменить
+     * группу или роль. Пришедший ответ тогда чужой, и записывать его нельзя —
+     * однажды он молча возвращал на экран прежние пары поверх только что
+     * выбранных. Поэтому перед записью спрашиваем ещё раз и сверяем целиком.
+     */
+    private suspend fun subject(): Subject {
+        val teacher = store.teacherMode()
+        return Subject(
+            teacher = teacher,
+            id = if (teacher) store.teacherId.first() else store.currentGroupId(),
+            second = store.currentSecondGroupId(),
+        )
+    }
 
     /** Есть ли сегодняшний день в том, что лежит на телефоне. */
     private fun coversToday(saved: ScheduleDto?): Boolean {
@@ -82,7 +131,8 @@ class ScheduleRepository(
     }
 
     /** Сведения для отчёта об ошибке — см. [collectDiagnostics]. */
-    suspend fun diagnostics(): String = collectDiagnostics(store, schedule.first())
+    suspend fun diagnostics(): String =
+        collectDiagnostics(context, store, schedule.first())
 
     /** Перерисовать виджеты по тому, что уже лежит на телефоне. */
     suspend fun redrawWidgets() = updateWidgets()
@@ -167,8 +217,11 @@ class ScheduleRepository(
 
     /** Студент выбрал группу — заодно это и означает, что он студент. */
     suspend fun selectGroup(group: GroupDto) {
+        // Смотрим до смены роли: после неё «та же группа» уже не значит
+        // «ничего не изменилось» — у преподавателя лежит чужое расписание.
+        val unchanged = !store.teacherMode() && store.currentGroupId() == group.id
         store.setTeacherMode(false)
-        store.selectGroup(group.id, group.name)
+        store.selectGroup(group.id, group.name, unchanged)
         // Перерисовать сразу, не дожидаясь сети: смена роли стирает расписание,
         // и до конца запроса виджет иначе показывает чужое — то, что осталось от
         // прошлой роли. Если запрос не дойдёт, честнее «ещё не загружено».
@@ -198,9 +251,10 @@ class ScheduleRepository(
      * ошибке вместо пар.
      */
     suspend fun refresh(force: Boolean = false): RefreshResult = withContext(Dispatchers.IO) {
-        val teacherMode = store.teacherMode()
-        val subject = if (teacherMode) store.teacherId.first() else store.currentGroupId()
-        val second = store.currentSecondGroupId()
+        val asked = subject()
+        val teacherMode = asked.teacher
+        val subject = asked.id
+        val second = asked.second
         if (subject == null) return@withContext RefreshResult.NoGroup
         try {
             // Сохранённые дни начинаются с даты загрузки, поэтому со временем
@@ -234,16 +288,10 @@ class ScheduleRepository(
             // Пока шёл запрос, человек мог сменить группу, роль или подгруппу.
             // Тогда пришедшее расписание — чужое, и записывать его нельзя: оно
             // молча возвращало на экран прежние пары поверх только что выбранных.
-            val nowTeacher = store.teacherMode()
-            val nowSubject = if (nowTeacher) store.teacherId.first() else store.currentGroupId()
-            // Подгруппу проверяем тоже: запрос, начатый до её смены, приносил
-            // склейку с прежней соседкой и записывал её поверх новой.
-            if (nowTeacher != teacherMode ||
-                nowSubject != subject ||
-                store.currentSecondGroupId() != second
-            ) {
-                return@withContext RefreshResult.AlreadyFresh
-            }
+            // Подгруппа входит в сравнение наравне с ролью и группой: запрос,
+            // начатый до её смены, приносил склейку с прежней соседкой и
+            // записывал её поверх новой.
+            if (subject() != asked) return@withContext RefreshResult.AlreadyFresh
 
             val previous = schedule.first()
             store.putSchedule(json.encodeToString(full), full.generatedAt)
@@ -252,6 +300,11 @@ class ScheduleRepository(
             // соседней подгруппы отличается от прежнего так же, как отмена.
             if (merged.whole) announceChanges(previous, full)
             LessonAlarms.reschedule(context)
+            // И будильник к звонку: он считается по сетке из снимка, а при
+            // первом запуске её ещё нет. Взведённый в WhensClassApp по пустой
+            // сетке, он не ставился вовсе — и подсветка «идёт сейчас» до
+            // следующего запуска процесса сама не появлялась.
+            MidnightUpdater.schedule(context)
             RefreshResult.Updated
         } catch (error: Exception) {
             RefreshResult.Failed(error)

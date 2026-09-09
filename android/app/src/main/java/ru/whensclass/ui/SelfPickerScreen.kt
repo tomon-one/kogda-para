@@ -51,6 +51,7 @@ fun SelfPickerScreen(
     canGoBack: Boolean = false,
     onBack: () -> Unit = {},
     onStudentMode: () -> Unit = {},
+    loadDiagnostics: (suspend () -> String)? = null,
 ) {
     var query by remember { mutableStateOf("") }
 
@@ -99,16 +100,29 @@ fun SelfPickerScreen(
                     CircularProgressIndicator()
                 }
 
-                teachers.isEmpty() -> Text(
-                    "Список преподавателей не загрузился. Проверьте интернет.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(16.dp),
-                )
+                teachers.isEmpty() -> Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        "Список преподавателей не загрузился. Проверьте интернет.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    // До настроек отсюда не дойти: себя ещё не выбрали.
+                    loadDiagnostics?.let { ReportLink(it) }
+                }
 
                 else -> {
                     val filtered = remember(teachers, query) {
                         if (query.isBlank()) teachers
                         else teachers.filter { it.name.contains(query.trim(), ignoreCase = true) }
+                    }
+                    if (filtered.isEmpty()) {
+                        // Тот же ответ, что и в списке групп: пустой экран после
+                        // поиска читается как поломка, а не как «не нашлось».
+                        Text(
+                            "Ничего не нашлось",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
                     }
                     LazyColumn(
                         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
@@ -142,7 +156,7 @@ fun SelfPickerScreen(
                                             "преподавателя",
                                             "преподавателей",
                                         ) +
-                                        ", и вы среди них.",
+                                        ".",
                                 )
                             }
                         }

@@ -56,12 +56,14 @@ fun TeacherScreen(
     startDay: String? = null,
     ownScheduleTitle: String = "Посмотреть других преподавателей",
     othersTitle: String = "Другие преподаватели",
-    // Дно списка. Для преподавателей говорим то, чего про них не знают:
-    // своего листа в таблице колледжа у них нет вовсе.
+    // Дно списка. Говорим, откуда взялся список, а не откуда не взялся:
+    // до 9 сентября здесь стояло «своего листа у преподавателей нет вовсе»,
+    // и это оказалось неправдой — листы в книге есть, просто скрытые и с
+    // именами длиннее 31 символа, так что мы их не видели. Читать мы их всё
+    // равно пока не умеем, но утверждать про колледж лишнего не будем.
     endNote: (Int) -> String = { n ->
         "Всё. " +
-            plural(n, "преподаватель", "преподавателя", "преподавателей") +
-            ". Своего листа в таблице колледжа у них нет — этот список собран из колонок групп."
+            plural(n, "преподаватель", "преподавателя", "преподавателей") + "."
     },
 ) {
     // В роли преподавателя его собственное расписание уже лежит на телефоне:
@@ -71,7 +73,7 @@ fun TeacherScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             ScheduleDays(
                 schedule = ownSchedule,
-                today = remember { LocalDate.now() },
+                today = rememberToday(),
                 modifier = Modifier.weight(1f),
                 startDay = startDay,
             )
@@ -190,6 +192,18 @@ fun TeacherScreen(
                             )
                         }
                     }
+                    if (found.isEmpty()) {
+                        // Тот же ответ, что и в списке групп: пустой экран после
+                        // поиска читается как поломка, а не как «не нашлось».
+                        item(key = "пусто") {
+                            Text(
+                                "Ничего не нашлось",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
+                    }
                     if (others.isNotEmpty() && (self != null || favourites.isNotEmpty())) {
                         item(key = "others") { SectionTitle(othersTitle) }
                     }
@@ -229,7 +243,7 @@ private fun ChosenTeacher(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onBack) { Text("Другой") }
+            TextButton(onClick = onBack) { Text("К списку") }
         }
 
         when {
@@ -239,7 +253,7 @@ private fun ChosenTeacher(
             }
             else -> ScheduleDays(
                 schedule = schedule,
-                today = remember { LocalDate.now() },
+                today = rememberToday(),
             )
         }
     }

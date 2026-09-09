@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -77,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -137,8 +137,7 @@ fun TodayScreen(
     serverBroken: Boolean = false,
     sourceUrl: String? = null,
 ) {
-    val today = remember { LocalDate.now() }
-    val listState = rememberLazyListState()
+    val today = rememberToday()
 
     // Преподаватель открывает приложение на своём разделе.
     var tab by remember(teacherMode) {
@@ -179,6 +178,14 @@ fun TodayScreen(
                             groupName,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
+                            // Единственное место, где в шапку попадает
+                            // произвольно длинный текст: у преподавателя
+                            // тут фамилия, имя и отчество целиком, до
+                            // тридцати семи знаков. Без ограничения оно
+                            // расползалось на три строки и наезжало на
+                            // время обновления под собой.
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             // Долгое нажатие по названию группы — счёт ответов.
                             // Ничего не подсказывает, что он здесь: на то и
                             // расчёт. Обычное нажатие не занято, но и не нужно.
@@ -259,7 +266,7 @@ fun TodayScreen(
                         endNote = { n ->
                             "Всё. " +
                                 plural(n, "группа", "группы", "групп") +
-                                ", и ни одной лишней."
+                                "."
                         },
                     )
                     return@Column
@@ -313,7 +320,6 @@ fun TodayScreen(
         ScheduleDays(
             schedule = schedule,
             today = today,
-            listState = listState,
             startDay = startDay,
         )
         }
@@ -377,8 +383,12 @@ private fun RefreshButton(refreshing: Boolean, onRefresh: () -> Unit) {
 enum class Tab(val title: String, val ready: Boolean, val emptyMessage: String = "") {
     STUDENTS("Студентам", true),
     TEACHERS("Преподавателям", true),
-    RETAKES("Пересдачи", false, "Сейчас пересдач нет"),
-    EXAMS("Экзамены", false, "Сейчас экзаменов нет"),
+    // Говорим, когда появится, а не «пока пусто»: пустая вкладка без срока
+    // читается как недоделка, со сроком — как план. Про пересдачи важно
+    // сказать сразу, что личных не будет: в листе колледжа нет колонки
+    // группы, и собрать их оттуда нельзя ни при каком разборе.
+    RETAKES("Пересдачи", false, "Будут списком по предметам: в листе не написано, чьи они"),
+    EXAMS("Экзамены", false, "Появятся к сессии — колледж выкладывает их в декабре"),
 }
 
 /**
@@ -479,6 +489,9 @@ private fun TabButton(tab: Tab, current: Tab, onPick: (Tab) -> Unit) {
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
                 softWrap = false,
+                // На разделённом экране «Преподавателям» в свою колонку не
+                // влезает, и без многоточия непонятно, что подпись урезана.
+                overflow = TextOverflow.Ellipsis,
                 // Неготовые разделы видно, но они приглушены.
                 color = if (tab.ready) MaterialTheme.colorScheme.onSurface
                 else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -496,15 +509,29 @@ fun ScheduleDays(
     schedule: ScheduleDto,
     today: LocalDate,
     modifier: Modifier = Modifier,
-    listState: LazyListState = rememberLazyListState(),
     startDay: String? = null,
 ) {
-    // Открываемся на сегодняшнем дне: неделя показывается с понедельника,
-    // и без этого расписание начинается с прожитых дней.
-    LaunchedEffect(schedule, startDay) {
-        val target = startDay ?: today.toString()
-        val index = schedule.days.indexOfFirst { it.date >= target }
-        if (index > 0) listState.scrollToItem(index)
+    val days = remember(schedule) { daysWithGaps(schedule) }
+
+    // Открываемся на сегодняшнем дне: неделя показывается с понедельника, и без
+    // этого расписание начинается с прожитых дней.
+    //
+    // Позиция задаётся при создании списка, а не прокруткой после первого кадра.
+    // Прокрутка успевала показать понедельник и уехать с него на глазах — тем
+    // заметнее, чем медленнее запуск, а самый медленный он как раз первый.
+    val target = startDay ?: today.toString()
+    val opening = remember(days, target) {
+        days.indexOfFirst { it.date >= target }.coerceAtLeast(0)
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = opening)
+
+    // День, открытый из виджета, приходит и позже: приложение уже на экране,
+    // человек нажал на другой день. Тогда прокрутка — единственный способ.
+    LaunchedEffect(startDay) {
+        if (startDay != null) {
+            val index = days.indexOfFirst { it.date >= startDay }
+            if (index > 0) listState.scrollToItem(index)
+        }
     }
 
     LazyColumn(
@@ -513,10 +540,51 @@ fun ScheduleDays(
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(schedule.days, key = { it.date }) { day ->
+        items(days, key = { it.date }) { day ->
             DayCard(day, schedule.bells, today)
         }
     }
+}
+
+/**
+ * Дни, которых в ответе нет, а по листу колледжа они есть.
+ *
+ * Воскресений в листе не бывает вовсе, поэтому сервер такой день не присылает —
+ * и суббота в списке сменялась понедельником без единого слова. Для воскресенья
+ * это ещё можно было угадать, но так же молча пропал бы любой другой день,
+ * которого в данных не оказалось.
+ *
+ * Дневной виджет это различает с первого аудита: он сверяет дату с `cov` и
+ * говорит «выходной». Здесь то же самое, только пустой карточкой — она уже
+ * умеет говорить, что пар нет.
+ *
+ * Дыры заполняются только между первым и последним пришедшим днём и только
+ * внутри `cov`: выдумывать дни за краем листа мы не вправе, там расписания
+ * может и не быть.
+ */
+internal fun daysWithGaps(schedule: ScheduleDto): List<DayDto> {
+    val present = schedule.days
+    if (present.size < 2) return present
+    val cover = schedule.coverage
+        .mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }
+        .takeIf { it.size == 2 } ?: return present
+    val known = present.mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }
+    val from = known.minOrNull() ?: return present
+    val to = known.maxOrNull() ?: return present
+
+    val have = present.associateBy { it.date }
+    val out = mutableListOf<DayDto>()
+    var day = from
+    while (!day.isAfter(to)) {
+        val date = day.toString()
+        val existing = have[date]
+        when {
+            existing != null -> out += existing
+            !day.isBefore(cover[0]) && !day.isAfter(cover[1]) -> out += DayDto(date = date)
+        }
+        day = day.plusDays(1)
+    }
+    return out
 }
 
 @Composable
@@ -542,7 +610,7 @@ private fun DayCard(
 
             if (day.lessons.isEmpty()) {
                 Text(
-                    "Пар нет",
+                    freeDay(day.date),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
@@ -553,10 +621,47 @@ private fun DayCard(
                     if (index > 0) HorizontalDivider()
                     LessonRow(lesson, bells, isNow = lesson.number == current)
                 }
+                // День, в котором отменили всё до единой пары. Случай редкий
+                // и по-своему счастливый: пары показать надо, а сказать о нём
+                // больше нечего.
+                if (day.lessons.all { it.isCancelled }) {
+                    Text(
+                        "Всё отменили. Завидую",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
             }
         }
     }
 }
+
+/**
+ * Что написать в свободный день.
+ *
+ * Единственное место в приложении, где новость хорошая, — грех говорить о ней
+ * теми же двумя словами, что и об отсутствии данных. Строка выбирается по дате,
+ * поэтому у одного и того же дня она всегда одна: подмигнуть — не то же самое,
+ * что мельтешить.
+ */
+private fun freeDay(date: String): String {
+    val day = runCatching { LocalDate.parse(date) }.getOrNull()
+        ?: return "Пар нет"
+    // Заголовок карточки день уже назвал, поэтому повторять его тут нечем.
+    // В воскресенье пар не бывает никогда — радоваться нечему, это просто
+    // так устроено, и слово выбрано соответствующее.
+    return if (day.dayOfWeek == DayOfWeek.SUNDAY) "Выходной"
+    else FREE[day.dayOfYear % FREE.size]
+}
+
+/** Про будни, у которых пар не оказалось. Редкая новость, и хорошая. */
+private val FREE = listOf(
+    "Пар нет. Повезло",
+    "Пар нет. Это не ошибка",
+    "Пар нет. Совсем",
+    "Пусто. Так тоже бывает",
+)
 
 @Composable
 private fun DayHeader(title: String, isToday: Boolean) {
@@ -626,6 +731,11 @@ private fun LessonRow(
                     color = if (isNow) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
+                    // Колонка времени шириной ровно под «09:00–10:30» при
+                    // обычном шрифте. С крупным системным диапазон перестаёт
+                    // помещаться, и обрыв без многоточия читается как другое
+                    // время.
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (isNow) {
@@ -654,13 +764,17 @@ private fun LessonRow(
             // поэтому они идут сразу под названием и заметно, а не подписью
             // мелким шрифтом.
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // Аудитория ужимается, тип занятия — нет: «Лекция» короче
+                // и важнее, а длинное текстовое название места иначе съедало
+                // строку целиком.
+                val shrink = Modifier.weight(1f, fill = false)
                 if (lesson.isOnline) {
-                    Place("Онлайн")
+                    Place("Онлайн", modifier = shrink)
                 } else {
                     // Ни кабинета, ни ссылки — так и говорим: пустая строка
                     // читается как «не загрузилось», хотя в таблице там пусто.
                     val room = roomLabel(lesson.room)
-                    Place(room ?: "Не указано", muted = room == null)
+                    Place(room ?: "Не указано", muted = room == null, modifier = shrink)
                 }
                 kindName(lesson.kind)?.let {
                     Text(
@@ -713,7 +827,7 @@ private fun LessonRow(
  * выбивались из спокойного вида остальных строк.
  */
 @Composable
-private fun Place(text: String, muted: Boolean = false) {
+private fun Place(text: String, muted: Boolean = false, modifier: Modifier = Modifier) {
     Text(
         text,
         style = MaterialTheme.typography.bodySmall,
@@ -722,7 +836,12 @@ private fun Place(text: String, muted: Boolean = false) {
         else MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.SemiBold,
         maxLines = 1,
-        modifier = Modifier.padding(end = 8.dp),
+        // Аудитория бывает и текстом: «Спортзал Б.Хмельницкого 2». Без
+        // многоточия обрыв читался как самостоятельное короткое название,
+        // а без weight эта строка отбирала место у типа занятия рядом,
+        // и «Лекция» пропадала за краем.
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.padding(end = 8.dp),
     )
 }
 
@@ -874,7 +993,7 @@ private fun OnlineLink(url: String) {
 }
 
 /**
- * «https://my.mts-link.ru/j/100000001/20000000019» -> «…/20000000019».
+ * «https://my.mts-link.ru/j/100000001/20000000020» -> «…/20000000020».
  *
  * Показываем хвост, а не домен. Домен у всех вебинаров колледжа один, и по
  * нему не отличить три пары подряд в одной комнате от трёх разных: расходятся
@@ -897,14 +1016,16 @@ private fun LinkButton(label: String, onClick: () -> Unit) {
     TextButton(
         onClick = onClick,
         // Кнопки идут парой внутри карточки, поэтому и поля, и высота у них
-        // меньше обычных: иначе пара с вебинаром распухает.
-        modifier = Modifier.height(34.dp),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+        // меньше обычных: иначе пара с вебинаром распухает. Область нажатия
+        // от этого не страдает — Compose держит её не меньше 48 dp сам,
+        // добирая невидимыми полями вокруг.
+        modifier = Modifier.height(28.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
         // Тонкая рамка: без неё текст кнопки неотличим от подписи рядом, и
         // непонятно, куда именно нажимать.
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall)
+        Text(label, style = MaterialTheme.typography.labelMedium)
     }
 }
 

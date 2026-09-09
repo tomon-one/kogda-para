@@ -52,6 +52,10 @@ async def lifespan(app: FastAPI):
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # httpx пишет каждый запрос целиком, вместе со строкой параметров, а в
+    # обращении к Sheets API туда входит ключ. Журнал службы лежит на общей
+    # машине и уезжает в journald надолго. Оставляем от httpx предупреждения.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     directory = state_dir()
     directory.mkdir(parents=True, exist_ok=True)
 
@@ -80,6 +84,20 @@ async def lifespan(app: FastAPI):
         CronTrigger(hour=3, minute=30),
         id="reindex",
     )
+
+    # И между делом поглядываем, не появился ли лист новее. Ночного поиска
+    # мало: неделю выкладывают среди дня, а узнать об этом лучше в тот же
+    # час — переход между листами это самое опасное место в службе.
+    # С ключом такая проверка стоит одного маленького запроса, без него —
+    # выгрузки всей книги, поэтому и заводится только с ключом.
+    if settings.sheets_api_key:
+        scheduler.add_job(
+            refresher.look_for_new_sheet,
+            CronTrigger(hour=f"{first}-{last}", minute="*/30"),
+            id="watch-sheets",
+            max_instances=1,
+            coalesce=True,
+        )
 
     # Отдельный заход перед каждой парой: расписание правят и за десять минут
     # до звонка, а как раз в этот момент в него и смотрят.
