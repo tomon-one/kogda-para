@@ -97,16 +97,26 @@ fun parseTime(value: String?): LocalTime? =
     value?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
 
 /**
- * Номер пары, которая идёт прямо сейчас, — по сетке звонков с сервера.
+ * Номер пары, которая идёт в момент `now`, — по сетке звонков с сервера.
  * Пока сетка неизвестна, подсвечивать нечего.
+ *
+ * Момент передаётся снаружи, а не берётся из часов здесь. В виджетах это
+ * зовётся из функций, которые Compose пропускает, пока не изменились их
+ * параметры, — и часы внутри такой функции стоят: 14 сентября 2026 недельный
+ * виджет пять часов подсвечивал кончившуюся пару. Время должно входить в
+ * параметры, тогда пропускать нечего.
  */
-fun currentLessonNumber(bells: Map<String, List<String>>, day: LocalDate): Int? {
-    if (bells.isEmpty() || day != LocalDate.now()) return null
-    val now = LocalTime.now()
+fun currentLessonNumber(
+    bells: Map<String, List<String>>,
+    day: LocalDate,
+    now: LocalDateTime,
+): Int? {
+    if (bells.isEmpty() || day != now.toLocalDate()) return null
+    val time = now.toLocalTime()
     return bells.entries.firstNotNullOfOrNull { (number, range) ->
         val start = parseTime(range.getOrNull(0))
         val end = parseTime(range.getOrNull(1))
-        if (start != null && end != null && now >= start && now <= end) {
+        if (start != null && end != null && time >= start && time <= end) {
             number.toIntOrNull()
         } else {
             null
@@ -225,6 +235,26 @@ fun plural(n: Int, one: String, few: String, many: String): String {
     return "$n $word"
 }
 
+/**
+ * «11 сентября, 11:00 — уже 2 дня»: с какого момента сервер лежит.
+ *
+ * Двое суток сбоя не должны выглядеть как минута: рядом с «сбой у нас»
+ * стояло честное «обновлено 5 минут назад», и по нему выходило, что всё
+ * свежее. Время сервера приходит в UTC, показываем по телефону.
+ */
+fun formatSince(iso: String, now: Instant = Instant.now()): String {
+    val since = runCatching { Instant.parse(iso) }.getOrNull() ?: return iso
+    val local = LocalDateTime.ofInstant(since, ZoneId.systemDefault())
+    val when_ = local.format(DateTimeFormatter.ofPattern("d MMMM, HH:mm", Locale("ru")))
+    val minutes = Duration.between(since, now).toMinutes().coerceAtLeast(0)
+    val ago = when {
+        minutes < 60 -> plural(minutes.toInt().coerceAtLeast(1), "минуту", "минуты", "минут")
+        minutes < 48 * 60 -> plural((minutes / 60).toInt(), "час", "часа", "часов")
+        else -> plural((minutes / 60 / 24).toInt(), "день", "дня", "дней")
+    }
+    return "$when_ — уже $ago"
+}
+
 /** «6 пар», «2 пары», «1 пара» — счёт занятий по-русски. */
 fun pairsCount(count: Int): String = plural(count, "пара", "пары", "пар")
 
@@ -233,9 +263,20 @@ fun pairsCount(count: Int): String = plural(count, "пара", "пары", "па
 fun morePairs(count: Int): String = "ещё " + plural(count, "пара", "пары", "пар")
 
 /**
- * «Прошло 2 пары» — о том, что не поместилось выше списка.
+ * «Прошла 1 пара», «прошли 2 пары», «прошло 5 пар» — о том, что не
+ * поместилось выше списка.
  *
  * Отдельная строка, а не общий счёт вместе с предстоящими: «ещё две пары» над
- * списком обещало бы пары впереди, а речь о тех, что уже кончились.
+ * списком обещало бы пары впереди, а речь о тех, что уже кончились. Глагол
+ * согласуется с числом, как и существительное: «прошло 1 пара» читалось
+ * как ошибка — ею и было.
  */
-fun passedPairs(count: Int): String = "прошло " + plural(count, "пара", "пары", "пар")
+fun passedPairs(count: Int): String {
+    val verb = when {
+        count % 100 in 11..14 -> "прошло"
+        count % 10 == 1 -> "прошла"
+        count % 10 in 2..4 -> "прошли"
+        else -> "прошло"
+    }
+    return "$verb " + plural(count, "пара", "пары", "пар")
+}

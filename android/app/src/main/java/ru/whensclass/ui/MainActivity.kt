@@ -40,6 +40,7 @@ import androidx.glance.appwidget.updateAll
 import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
 import ru.whensclass.AppContainer
+import ru.whensclass.data.sheetLink
 import ru.whensclass.data.AppUpdate
 import ru.whensclass.data.DEFAULT_NOTIFY_BEFORE
 import ru.whensclass.data.GroupDto
@@ -204,6 +205,8 @@ private fun App(
     val teacherMode by container.store.isTeacher.collectAsState(initial = false)
     val serverStatus by container.store.serverStatus.collectAsState(initial = "ok")
     val tableUrl by container.store.sourceUrl.collectAsState(initial = null)
+    val serverSince by container.store.serverSince.collectAsState(initial = null)
+    val gone by container.store.gone.collectAsState(initial = false)
     val teacherName by container.store.teacherName.collectAsState(initial = null)
     val teacherId by container.store.teacherId.collectAsState(initial = null)
     val pinnedGroups by container.store.pinnedGroups.collectAsState(initial = emptyList())
@@ -439,6 +442,7 @@ private fun App(
                         updateFailed = updateFailed,
                         updateError = updateError,
                         loadDiagnostics = { container.repository.diagnostics() },
+                        sheetUrl = { sheetLink(schedule, java.time.LocalDate.now(), tableUrl) },
                         onCheckUpdate = {
                             scope.launch {
                                 checkingUpdate = true
@@ -528,6 +532,13 @@ private fun App(
                         loadTally = { container.store.tally() },
                         serverBroken = serverStatus != "ok",
                         sourceUrl = tableUrl,
+                        serverSince = serverSince,
+                        gone = gone,
+                        onRepick = {
+                            pickTeacher = teacherMode
+                            pickSecond = false
+                            screen = Screen.GROUPS
+                        },
                         reloadKey = reloadKey,
                         onSettings = {
                             focusUpdate = false

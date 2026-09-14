@@ -59,6 +59,12 @@ async def lifespan(app: FastAPI):
     directory = state_dir()
     directory.mkdir(parents=True, exist_ok=True)
 
+    if settings.sheet_title and not settings.sheet_gid:
+        log.error(
+            "WHENSCLASS_SHEET_TITLE задан без WHENSCLASS_SHEET_GID: с 14 сентября 2026 "
+            "лист читается только по gid, по имени служба его не найдёт"
+        )
+
     store = SnapshotStore(directory)
     refresher = Refresher(store, directory)
     app.state.store = store
@@ -66,7 +72,8 @@ async def lifespan(app: FastAPI):
 
     if store.load():
         log.info("поднял снимок с диска: лист %r", store.snapshot.sheet_title)
-        refresher.status = "ok"
+        # Лежали до перезапуска — лежим и после: снимок тот же прежний.
+        refresher.status = "stale" if refresher.failing_since else "ok"
 
     zone = zoneinfo.ZoneInfo(settings.timezone)
     scheduler = BackgroundScheduler(timezone=zone)

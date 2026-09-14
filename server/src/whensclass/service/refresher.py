@@ -9,15 +9,20 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 import logging
 import pathlib
 import threading
 import zoneinfo
 
+import httpx
+
 from ..config import settings
-from ..domain.models import SheetPlace, SourceFormatChanged
-from ..parser.csv_schedule import date_rows, parse_csv
+from ..domain.models import SourceFormatChanged
+from ..parser.csv_schedule import Limits, _check_shift, parse_export, shift_seed
 from ..sources import gsheets, sheet_index
+from ..storage import history
 from . import alerts
 from .renames import RenameBook
 from ..storage.snapshot_store import SnapshotStore
@@ -43,7 +48,17 @@ class Refresher:
         self.checked_at: dt.datetime | None = None
         # Кого как переименовали: по старому id отвечаем расписанием нового.
         self.renames = RenameBook(state_dir)
-        self._source_etags: dict[str, str | None] = {}
+        # С какого момента и почему не обновляемся. Лежит на диске: службу
+        # перезапускают при каждой выкладке, а «лежим с четверга» должно
+        # пережить перезапуск, иначе двое суток выглядят как минута.
+        self._failing_path = state_dir / "failing.json"
+        self.failing_since: dt.datetime | None = None
+        self.last_error: str | None = None
+        self._alerted = False
+        self._load_failing()
+        # Хеш текста каждого листа с прошлого удачного разбора: экспорт не
+        # отдаёт ETag, «не изменилось» узнаём сами.
+        self._source_hashes: dict[str, str] = {}
         self._sheets: list[tuple[str, str | None]] | None = None
         # Имена листов, которые мы уже видели в книге. None — ещё не смотрели.
         self._seen_titles: set[str] | None = None
@@ -59,48 +74,77 @@ class Refresher:
         with self._lock:
             return self._refresh(today or _today(), force)
 
-    def _refresh(self, today: dt.date, force: bool) -> bool:
+    def _refresh(self, today: dt.date, force: bool, retried: bool = False) -> bool:
         self.checked_at = dt.datetime.now(dt.timezone.utc)
+        texts: list[tuple[str, str | None, str, str]] = []
         try:
             if self._sheets is None or force:
                 self._sheets = sheet_index.resolve_window(
                     today, settings.window_days, self.state_dir, deep=force
                 )
 
-            snapshot = None
             for title, gid in self._sheets:
-                text, etag = gsheets.fetch_sheet_csv(
-                    gid=gid,
-                    title=title or None,
-                    etag=None if force else self._source_etags.get(title),
-                )
-                if text is None:
-                    # Google ответил 304: этот лист не менялся. Но снимок
-                    # собирается из всех листов окна, и без прежнего содержимого
-                    # он получился бы только из изменившегося: покрытие
-                    # схлопнулось бы на одну неделю, а сегодняшний день пропал.
-                    # Поэтому перечитываем его без условного запроса.
-                    text, etag = gsheets.fetch_sheet_csv(gid=gid, title=title or None)
-                    if text is None:
-                        continue
-                self._source_etags[title] = etag
-                current = parse_csv(text, title or f"gid {gid}")
-                current.places = self._places(title, gid)
-                snapshot = current if snapshot is None else snapshot.merged_with(current)
+                try:
+                    text = gsheets.fetch_sheet_csv(gid=gid, title=title or None)
+                except httpx.HTTPStatusError as exc:
+                    # 400 — мёртвый gid (проверено curl), 404 — на всякий
+                    # случай. Остальные 4xx (429, 403) — Google на минуту,
+                    # это обычный сетевой сбой: индекс цел, тревога подождёт.
+                    if exc.response.status_code in (400, 404) and not retried:
+                        # Лист удалили или пересоздали: gid из памяти мёртв.
+                        # Забываем его и ищем заново в том же заходе — иначе
+                        # stale держался бы до конца запомненного покрытия.
+                        log.warning(
+                            "лист %r по gid %s не отдаётся (%s) — забываю и ищу заново",
+                            title, gid, exc.response.status_code,
+                        )
+                        sheet_index.SheetIndex(self.state_dir).forget(title)
+                        self._sheets = None
+                        return self._refresh(today, force=True, retried=True)
+                    raise
+                texts.append((title, gid, text, hashlib.sha256(text.encode("utf-8")).hexdigest()))
 
-            if snapshot is None:
-                # Не изменился ни один лист — перерисовывать нечего.
+            if not force and all(self._source_hashes.get(t) == h for t, _, _, h in texts):
+                # Не изменился ни один лист — перерисовывать нечего. Но если
+                # сегодня уже за краем прежнего снимка, набор листов пора
+                # пересобрать — как и при разборе ниже.
+                coverage = self.store.snapshot.coverage if self.store.snapshot else None
+                if coverage and not (coverage[0] <= today <= coverage[1]):
+                    self._sheets = None
                 self.status = "ok"
+                self._recovered()
                 return False
+
+            snapshot = None
+            for title, gid, text, _ in texts:
+                current = parse_export(
+                    text, title or f"gid {gid}", gid, limits=_limits(), around=today
+                )
+                snapshot = current if snapshot is None else snapshot.merged_with(current)
+            if snapshot is None:
+                self._fail(f"не нашёл лист на {today}: набор листов пуст", kind="sheet")
+                return False
+            _check_group_drop(self.store.snapshot, snapshot)
+            _check_shift(snapshot, seed=shift_seed(self.store.snapshot, snapshot))
+            _check_today_kept(self.store.snapshot, snapshot, today)
         except SourceFormatChanged as exc:
-            # Самый опасный случай: таблицу переделали. Держим прежнее.
+            # Самый опасный случай: таблицу переделали. Держим прежнее —
+            # а отвергнутый лист кладём в архив вместе с причиной: разбирать
+            # инцидент по листу, который колледж уже переправил, нельзя.
+            for _, gid, text, digest in texts:
+                history.archive(self.state_dir, gid, text, digest, rejected=str(exc))
             self._fail(f"формат таблицы изменился: {exc}", kind="format")
             return False
         except LookupError as exc:
             self._fail(f"не нашёл лист на {today}: {exc}", kind="sheet")
             return False
         except Exception as exc:
-            self._fail(f"таблица не прочиталась: {exc}", kind="fetch")
+            # Наружу — только тип: в тексте httpx приводит адрес запроса с
+            # параметрами, а /v1/meta открыт всем.
+            self._fail(
+                f"таблица не прочиталась: {exc}", kind="fetch",
+                public=f"таблица не прочиталась: {type(exc).__name__}",
+            )
             return False
 
         coverage = snapshot.coverage
@@ -116,8 +160,26 @@ class Refresher:
 
         previous = self.store.snapshot
         previous_teachers = self.store.teachers
-        self.store.put(snapshot, dt.datetime.now(dt.timezone.utc))
+        try:
+            self.store.put(snapshot, dt.datetime.now(dt.timezone.utc))
+        except OSError as exc:
+            # Диск: в памяти снимок уже свежий, телефоны его получат, но
+            # перезапуск поднимет прежний. Хеши не запоминаем — следующий
+            # заход попробует записать снова. Сказать человеку — сразу.
+            log.error("снимок не записался на диск: %s", exc)
+            alerts.notify(
+                "disk",
+                f"Снимок не записался на диск: {type(exc).__name__}. В памяти свежее "
+                "расписание, после перезапуска поднимется прежнее.",
+                force=True,
+            )
+            self.status = "ok"
+            return True
+        self._source_hashes = {title: digest for title, _, _, digest in texts}
+        for _, gid, text, digest in texts:
+            history.archive(self.state_dir, gid, text, digest)
         self.status = "ok"
+        self._recovered()
         if previous is not None and previous_teachers is not None:
             try:
                 self.renames.record(previous, snapshot, previous_teachers, self.store.teachers)
@@ -130,24 +192,6 @@ class Refresher:
             snapshot.sheet_title, len(snapshot.groups), snapshot.total_lessons(),
         )
         return True
-
-    def _places(self, title: str, gid: str | None) -> dict[dt.date, SheetPlace]:
-        """Где в листе лежит каждый день — для ссылки «открыть таблицу».
-
-        Номера строк есть только у Sheets API (см. `date_rows`); без ключа или
-        без ответа ссылка откроет лист и колонку, но не подведёт к дню. Это
-        удобство, а не расписание: ронять из-за него обновление нельзя.
-        """
-        if not settings.sheets_api_key or not title or gid is None:
-            return {}
-        try:
-            column = gsheets.fetch_first_column_via_api(settings.sheets_api_key, title)
-        except Exception as exc:
-            log.warning(
-                "строки дней листа %r не прочитались: %s", title, sheet_index._hide_key(exc)
-            )
-            return {}
-        return {day: SheetPlace(gid=gid, row=row) for day, row in date_rows(column).items()}
 
     def look_for_new_sheet(self) -> bool:
         """Не появился ли в книге лист, которого мы ещё не видели.
@@ -191,20 +235,135 @@ class Refresher:
         log.info("в книге появился лист: %s — ищу заново", ", ".join(sorted(fresh)))
         return self.refresh(force=True)
 
-    def _fail(self, message: str, kind: str = "error") -> None:
+    def _fail(self, message: str, kind: str = "error", public: str | None = None) -> None:
         self.status = "stale" if self.store.snapshot else "empty"
         self._sheets = None
         log.error("%s (состояние: %s)", message, self.status)
-        alerts.notify(
-            kind,
-            f"Когда пара?: {message}. "
-            f"Состояние службы: {self.status}. "
-            + (
-                "Отдаётся прежнее расписание."
-                if self.status == "stale"
-                else "Расписание отдавать нечего."
-            ),
+
+        now = dt.datetime.now(dt.timezone.utc)
+        first = self.failing_since is None
+        if first:
+            self.failing_since = now
+            self._alerted = False
+        self.last_error = public or message
+
+        # Формат и поиск листа сами не чинятся — говорить сразу. Сеть и
+        # Google чинятся к следующему заходу: о них — только если лежим
+        # дольше получаса, иначе каждый чих Google будит человека дважды.
+        lying = (now - self.failing_since).total_seconds()
+        if kind != "fetch" or lying >= 30 * 60:
+            sent = alerts.notify(
+                kind,
+                f"{message}. Состояние: {self.status}, "
+                + ("отдаётся прежнее расписание." if self.status == "stale"
+                   else "отдавать нечего.")
+                + ("" if first else
+                   f" Лежим с {self.failing_since.astimezone(_zone()):%d.%m %H:%M}."),
+                force=not self._alerted,
+            )
+            self._alerted = self._alerted or sent
+        self._save_failing(kind)
+
+    def _recovered(self) -> None:
+        """Обновление удалось после сбоя: сказать, что и сколько лежало."""
+        since = self.failing_since
+        if since is None:
+            return
+        lying = dt.datetime.now(dt.timezone.utc) - since
+        if self._alerted:
+            alerts.notify(
+                "recovered",
+                f"Расписание снова обновляется. Лежало {_lying(lying)}, "
+                f"с {since.astimezone(_zone()):%d.%m %H:%M}.",
+                force=True, good=True,
+            )
+        for kind in ("format", "sheet", "fetch", "error"):
+            alerts.forget(kind)
+        self.failing_since, self.last_error, self._alerted = None, None, False
+        self._save_failing(None)
+
+    def _save_failing(self, kind: str | None) -> None:
+        try:
+            if self.failing_since is None:
+                self._failing_path.unlink(missing_ok=True)
+                return
+            tmp = self._failing_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({
+                "since": self.failing_since.isoformat(),
+                "error": self.last_error,
+                "kind": kind,
+                "alerted": self._alerted,
+            }, ensure_ascii=False), "utf-8")
+            tmp.replace(self._failing_path)
+        except OSError as exc:
+            log.warning("состояние сбоя не записалось: %s", exc)
+
+    def _load_failing(self) -> None:
+        try:
+            data = json.loads(self._failing_path.read_text("utf-8"))
+            self.failing_since = dt.datetime.fromisoformat(data["since"])
+            self.last_error = data.get("error")
+            self._alerted = bool(data.get("alerted"))
+        except (OSError, ValueError, KeyError, TypeError):
+            self.failing_since, self.last_error, self._alerted = None, None, False
+
+
+# Набор групп упал больше чем на треть между двумя снимками одного и того же
+# листа — это не «колледж убрал группы», а сломанный заголовок: 105 из 187
+# групп проходят порог в сто, и 80 групп молча получают 404. Самая крупная
+# когорта (-926) — 28 % от всех, уход целого курса под отказ не попадает.
+MAX_GROUP_DROP = 0.3
+
+
+def _check_group_drop(previous, current) -> None:
+    """Отказ, если группы пропали толпой при тех же датах."""
+    if previous is None or not previous.groups:
+        return
+    if not (set(previous.dates) & set(current.dates)):
+        # Новый лист, новый состав — сравнивать не с чем.
+        return
+    kept = {g.id for g in current.groups}
+    lost = [g.name for g in previous.groups if g.id not in kept]
+    if len(lost) > MAX_GROUP_DROP * len(previous.groups):
+        raise SourceFormatChanged(
+            f"пропало {len(lost)} групп из {len(previous.groups)}: "
+            + ", ".join(lost[:10]) + ("…" if len(lost) > 10 else "")
         )
+
+
+def _check_today_kept(previous, current, today: dt.date) -> None:
+    """Прежний снимок знал сегодняшний день, новый — нет: это не обновление.
+
+    Так выглядит подмена рабочего листа соседним: gid умер (или Google
+    ответил 400), поиск не нашёл лист на сегодня и взял «ближайший» — и
+    телефоны увидели бы «пар нет» при ok там, где минуту назад были пары.
+    """
+    if previous is None or today not in previous.dates or today in current.dates:
+        return
+    raise LookupError(
+        f"новый набор листов ({current.sheet_title!r}) не покрывает {today}, прежний покрывал"
+    )
+
+
+def _lying(delta: dt.timedelta) -> str:
+    """Сколько лежали, по-человечески: учебная тревога 14 сентября 2026
+    длилась две минуты и отчиталась «лежало 0.0 ч»."""
+    minutes = int(delta.total_seconds() // 60)
+    if minutes < 60:
+        return f"{minutes} мин"
+    return f"{minutes / 60:.1f} ч".replace(".", ",")
+
+
+def _limits() -> Limits:
+    return Limits(
+        min_groups=settings.min_groups,
+        min_dates=settings.min_dates,
+        min_lessons=settings.min_lessons,
+    )
+
+
+def _zone() -> zoneinfo.ZoneInfo:
+    return zoneinfo.ZoneInfo(settings.timezone)
 
 
 def state_dir() -> pathlib.Path:

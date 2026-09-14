@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -79,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -92,6 +94,7 @@ import ru.whensclass.widget.currentLessonNumber
 import ru.whensclass.widget.formatDayTitle
 import ru.whensclass.widget.formatDurationLong
 import ru.whensclass.widget.formatFetchedAt
+import ru.whensclass.widget.formatSince
 import ru.whensclass.widget.kindName
 import ru.whensclass.widget.onlineLabel
 import ru.whensclass.widget.roomLabel
@@ -138,6 +141,11 @@ fun TodayScreen(
     loadTally: suspend () -> ScheduleStore.Tally = { ScheduleStore.Tally(0, 0, 0) },
     serverBroken: Boolean = false,
     sourceUrl: String? = null,
+    /** С какого момента сервер лежит (ISO, UTC) — для давности на плашке. */
+    serverSince: String? = null,
+    /** Группы (преподавателя) в таблице больше нет — сервер отвечает 404. */
+    gone: Boolean = false,
+    onRepick: () -> Unit = {},
 ) {
     val today = rememberToday()
 
@@ -203,7 +211,11 @@ fun TodayScreen(
                     }
                 },
                 actions = {
-                    RefreshButton(refreshing = refreshing, onRefresh = onRefresh)
+                    RefreshButton(
+                        refreshing = refreshing,
+                        broken = serverBroken || gone,
+                        onRefresh = onRefresh,
+                    )
                     IconButton(onClick = if (hasUpdate) onUpdateBadge else onSettings) {
                         // Точка над шестерёнкой: вышла новая сборка. Нажатие
                         // открывает настройки сразу на разделе обновления.
@@ -238,7 +250,10 @@ fun TodayScreen(
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             // В таблицу — к своей колонке и сегодняшнему дню, если сервер
             // рассказал, где они; иначе просто в книгу.
-            if (serverBroken) ServerBroken(sheetLink(schedule, today, sourceUrl))
+            if (gone) Gone(groupName, teacherMode, onRepick)
+            if (serverBroken) {
+                ServerBroken(sheetLink(schedule, today, sourceUrl), serverSince, schedule?.generatedAt)
+            }
             ScheduleTabs(
                 current = tab,
                 teacherMode = teacherMode,
@@ -339,7 +354,7 @@ fun TodayScreen(
  * изменилось.
  */
 @Composable
-private fun RefreshButton(refreshing: Boolean, onRefresh: () -> Unit) {
+private fun RefreshButton(refreshing: Boolean, broken: Boolean, onRefresh: () -> Unit) {
     val angle = remember { Animatable(0f) }
     var done by remember { mutableStateOf(false) }
     var spinning by remember { mutableStateOf(false) }
@@ -368,7 +383,12 @@ private fun RefreshButton(refreshing: Boolean, onRefresh: () -> Unit) {
         // Без Crossfade: он держит в дереве оба значка и заводит вторую анимацию
         // поверх первой. На первых запусках, пока код ещё не прогрет, это и
         // давало рывки у самой заметной анимации приложения.
-        if (done) {
+        if (done && broken) {
+            // Запрос прошёл, но сервер отдал прежнее расписание: галочка
+            // здесь обещала бы свежесть, которой нет (учебная тревога
+            // 14 сентября). Подробности — на плашке под шапкой.
+            Icon(Icons.Default.Close, contentDescription = "Сервер не смог обновить расписание")
+        } else if (done) {
             Icon(Icons.Default.Check, contentDescription = "Расписание обновлено")
         } else {
             Icon(
@@ -600,7 +620,9 @@ private fun DayCard(
     val date = remember(day.date) { runCatching { LocalDate.parse(day.date) }.getOrNull() }
     val isToday = date == today
     val past = date != null && date.isBefore(today)
-    val current = if (isToday) currentLessonNumber(bells, today) else null
+    // Момент берётся при компоновке карточки; со звонком она не перерисуется —
+    // экран открывают на секунды, и будильника под это в приложении нет.
+    val current = if (isToday) currentLessonNumber(bells, today, LocalDateTime.now()) else null
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -862,7 +884,7 @@ private fun Place(text: String, muted: Boolean = false, modifier: Modifier = Mod
  * подставил бы туда чужой розовый.
  */
 @Composable
-private fun ServerBroken(sourceUrl: String?) {
+private fun ServerBroken(sourceUrl: String?, since: String?, generatedAt: String?) {
     val context = LocalContext.current
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -884,12 +906,67 @@ private fun ServerBroken(sourceUrl: String?) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            // Давность — отдельной строкой: двое суток сбоя не должны
+            // выглядеть как минута рядом с честным «обновлено 5 минут назад».
+            since?.let {
+                Text(
+                    "Сбой с ${formatSince(it)}." +
+                        (generatedAt?.let { g -> " Расписание на экране получено ${formatReceived(g)}." } ?: ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
             sourceUrl?.let { url ->
                 ActionButton(
                     label = "Открыть таблицу колледжа",
                     onClick = { openLink(context, url) },
                 )
             }
+        }
+    }
+}
+
+/** «11 сентября в 10:40» — когда сервер собрал то, что на экране. */
+private fun formatReceived(iso: String): String = runCatching {
+    java.time.LocalDateTime.ofInstant(java.time.Instant.parse(iso), java.time.ZoneId.systemDefault())
+        .format(java.time.format.DateTimeFormatter.ofPattern("d MMMM 'в' HH:mm", java.util.Locale("ru")))
+}.getOrDefault(iso)
+
+/**
+ * Плашка «группы в таблице больше нет».
+ *
+ * Сервер отвечает 404 при здоровом состоянии — группу переименовали,
+ * разделили или убрали, и старый идентификатор в настройках телефона
+ * больше ни на что не указывает. Раньше это выглядело как отвалившаяся
+ * сеть: молча прежнее расписание, потом «ещё не опубликовано». Единственный
+ * честный ответ — выбрать себя заново из нынешнего списка.
+ */
+@Composable
+private fun Gone(groupName: String, teacherMode: Boolean, onRepick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(
+                if (teacherMode) "Вас больше нет в таблице" else "Группы больше нет в таблице",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Text(
+                (if (teacherMode) "Имени «$groupName» в таблице колледжа больше нет: "
+                 else "Группы «$groupName» в таблице колледжа больше нет: ") +
+                    "переименовали, разделили или убрали. На экране — последнее, " +
+                    "что было. Выберите заново из нынешнего списка.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ActionButton(label = "Выбрать заново", onClick = onRepick)
         }
     }
 }
@@ -997,7 +1074,7 @@ private fun OnlineLink(url: String) {
 }
 
 /**
- * «https://my.mts-link.ru/j/100000001/20000000020» -> «…/20000000020».
+ * «https://my.mts-link.ru/j/100000001/20000000028» -> «…/20000000028».
  *
  * Показываем хвост, а не домен. Домен у всех вебинаров колледжа один, и по
  * нему не отличить три пары подряд в одной комнате от трёх разных: расходятся
@@ -1033,7 +1110,7 @@ private fun LinkButton(label: String, onClick: () -> Unit) {
     }
 }
 
-private fun openLink(context: android.content.Context, url: String) {
+internal fun openLink(context: android.content.Context, url: String) {
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     runCatching { context.startActivity(intent) }.onFailure {
