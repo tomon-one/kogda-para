@@ -91,7 +91,7 @@ def test_date_far_ahead_is_rejected_only_when_today_is_known(fixture_csv):
     rows[last][0] = rows[last][0].replace("2026", "2027")
     with pytest.raises(SourceFormatChanged, match="дальше 60 дней"):
         parse_sheet(rows, "фикстура", FIXTURE, around=dt.date(2026, 9, 8))
-    with pytest.raises(SourceFormatChanged, match="больше 14 дней"):
+    with pytest.raises(SourceFormatChanged, match="больше 25 дней"):
         parse_sheet(rows, "фикстура", FIXTURE)
 
 
@@ -99,7 +99,7 @@ def test_gap_of_a_month_between_days_is_rejected(fixture_csv):
     rows = rows_of(fixture_csv)
     last = date_rows(rows)[-1]
     rows[last][0] = rows[last][0].replace(".09.", ".10.")
-    with pytest.raises(SourceFormatChanged, match="больше 14 дней"):
+    with pytest.raises(SourceFormatChanged, match="больше 25 дней"):
         parse_sheet(rows, "фикстура", FIXTURE)
 
 
@@ -308,3 +308,112 @@ def test_today_dropping_out_of_the_snapshot_is_not_an_update():
     # Воскресенья нет ни там, ни там — не повод.
     _check_today_kept(previous, other, previous.dates[-1] + dt.timedelta(days=1))
 
+
+
+def test_shift_of_a_window_of_groups_is_caught_by_neighbours():
+    """Сдвиг хвоста листа на часть групп — не на всю ширину (второй аудит, К1).
+
+    Прежняя доля «незнакомых» его не видела: соседи — часто подгруппы с общими
+    лекциями, и 40–65 сдвинутых групп из 189 проходили.
+    """
+    import copy
+
+    from whensclass.parser.csv_schedule import SHIFT_RUN_REJECT, _check_shift
+
+    honest = synthetic_sheet()
+    ids = [g.id for g in honest.groups]
+    window = ids[8:8 + SHIFT_RUN_REJECT + 2]
+    shifted = copy.deepcopy(honest)
+    for day in honest.dates[7:]:
+        for gid in window:
+            neighbour = ids[ids.index(gid) + 1]
+            shifted.schedule[gid][day] = list(honest.schedule[neighbour][day])
+    with pytest.raises(SourceFormatChanged, match="групп подряд"):
+        _check_shift(shifted)
+
+
+def test_honest_edits_are_not_a_shift():
+    """Законные правки колледжа — не сдвиг (второй аудит, В5): прежний детектор
+    отвергал их как «сдвиг колонок», и весь лист уходил в stale."""
+    import copy
+
+    from whensclass.parser.csv_schedule import _check_shift
+
+    honest = synthetic_sheet()
+    ids = [g.id for g in honest.groups]
+    day = honest.dates[8]
+
+    no_teachers = copy.deepcopy(honest)
+    for gid in ids:
+        no_teachers.schedule[gid][day] = [
+            dataclasses_replace(x, teachers=()) for x in no_teachers.schedule[gid][day]
+        ]
+    _check_shift(no_teachers)
+
+    health_day = copy.deepcopy(honest)
+    for gid in ids:
+        health_day.schedule[gid][day] = [
+            dataclasses_replace(x, subject="День здоровья", teachers=())
+            for x in health_day.schedule[gid][day]
+        ]
+    _check_shift(health_day)
+
+    class_hour = copy.deepcopy(honest)
+    for gid in ids[:18]:
+        first, *rest = class_hour.schedule[gid][day]
+        class_hour.schedule[gid][day] = [
+            dataclasses_replace(first, subject="Кураторский час", teachers=("Куратор",)), *rest
+        ]
+    _check_shift(class_hour)
+
+
+def test_subgroups_sharing_lessons_are_not_a_shift():
+    """Подгруппы с общими парами: пара соседа, которую знает и своя история, —
+    не голос за сдвиг. На живом листе это давало честные серии до 4."""
+    from whensclass.parser.csv_schedule import _check_shift
+
+    honest = synthetic_sheet()
+    for i in range(0, len(honest.groups) - 1, 2):
+        a, b = honest.groups[i].id, honest.groups[i + 1].id
+        for day in honest.dates:
+            honest.schedule[b][day] = list(honest.schedule[a][day])
+    _check_shift(honest)
+
+
+def test_new_day_without_a_date_is_named_as_such(fixture_csv):
+    """Запятая вместо даты: день молча прилипал к предыдущему, а отказ говорил
+    про номера пар соседнего дня (20 сентября 2026, задача 10 в handoff)."""
+    rows = rows_of(fixture_csv)
+    rows[date_rows(rows)[1]][0] = ","
+    with pytest.raises(SourceFormatChanged, match="начинается новый день"):
+        parse_sheet(rows, "фикстура", FIXTURE)
+
+
+def test_messages_point_to_the_sheet_row(fixture_csv):
+    """Номер строки в тексте отказа — как в Sheets, а не после схлопывания шапки."""
+    from whensclass.parser.csv_schedule import collapse_with_rows
+
+    raw = read_csv(fixture_csv)
+    rows, numbers = collapse_with_rows(raw, FIXTURE.min_groups)
+    target = date_rows(rows)[1]
+    assert raw[numbers[target] - 1] is rows[target], "номер ведёт в ту же строку сырого листа"
+    rows[target][0] = "03.13.2026 четверг"
+    with pytest.raises(SourceFormatChanged, match=f"строке {numbers[target]} листа"):
+        parse_sheet(rows, "фикстура", FIXTURE, sheet_rows=numbers)
+
+
+def test_winter_holidays_inside_a_sheet_are_not_a_typo(fixture_csv):
+    """26.12 → 11.01 — шестнадцать дней: прежний порог в две недели отвергал
+    такой лист целиком (второй аудит, М6). Месяц — по-прежнему опечатка."""
+    rows = rows_of(fixture_csv)
+    later = date_rows(rows)[5:]
+    for i in later:
+        day = _parse_cell_date(rows[i][0])
+        rows[i][0] = (day + dt.timedelta(days=16)).strftime("%d.%m.%Y")
+    parse_sheet(rows, "фикстура", FIXTURE)
+
+
+def _parse_cell_date(cell):
+    from whensclass.parser.csv_schedule import _parse_date
+
+    return _parse_date(cell)

@@ -36,27 +36,35 @@ _LESSON_NO_RE = re.compile(r"^([1-9])$")
 # Строка под парой несёт время звонка в колонке номера: «9-00-10.30».
 _TIME_RE = re.compile(r"^\d{1,2}[.:-]\d{2}\s*[-–]\s*\d{1,2}[.:-]\d{2}$")
 # Дальше этого лист смотреть не должен: опечатка «2027» в одной дате иначе
-# делала бы лист покрывающим год вперёд. И между соседними днями одного
-# листа не бывает больше двух недель — даже с каникулами.
+# делала бы лист покрывающим год вперёд.
 MAX_DAYS_AHEAD = 60
-MAX_GAP_DAYS = 14
 # Сдвиг блока строк, под которым нет повторного заголовка, не видит ни одна
-# сверка колонок: каждая группа молча получает пары соседа. Зато его видно
-# по содержимому: у группы день, в котором ни один предмет с преподавателем
-# не встречался в её же прошлых днях этого листа. На живом листе 13.09.2026
-# таких групп в худший день 4 %, при сдвиге с 14.09 — 37 % в первый же день
-# (меньше половины, потому что соседние колонки — часто подгруппы с общими
-# лекциями). Порог посередине.
-SHIFT_REJECT_SHARE = 0.25
-SHIFT_WARN_SHARE = 0.10
+# сверка колонок: каждая группа молча получает пары соседа. Видно его по
+# содержимому, и признак — именно «пары соседа», а не «незнакомые пары».
+# В строке пары идём по группам в порядке колонок: группа «голосует» за сдвиг
+# на k колонок, если её пару знает история соседа через k колонок, а её
+# собственная — нет; группа, чью пару знает только своя история, серию рвёт.
+# Отказ — если серия набрала SHIFT_RUN_REJECT голосов за один и тот же k.
+#
+# До 23 сентября 2026 отказ давала доля групп с незнакомыми парами, и она
+# ошибалась в обе стороны (второй аудит, К1, В3, В5): сдвиг хвоста листа на
+# 40–65 групп проходил, потому что соседи — часто подгруппы с общими
+# лекциями, а у 74 групп из 189 история была «короткой» и не сравнивалась;
+# зато неделя практики у курса, классный час у 70 групп, День здоровья или
+# ещё не проставленные преподаватели отвергали лист как сдвиг. Признак соседа
+# на живом листе 23.09.2026: сдвиги из находок — серии 17–63 голоса; законные
+# правки — 0–1; все 194 честные версии листа за 13–23.09 — не больше 4
+# (подгруппы ГД-926/1–4 с общими парами на второй день листа). Порог — вдвое
+# выше честного максимума и вдвое ниже самой короткой атаки.
+SHIFT_RUN_REJECT = 8
+SHIFT_OFFSETS = (-2, -1, 1, 2)
+# Прежняя доля незнакомых — теперь только запись в журнал: законные правки
+# задевают её так же, как сдвиг.
+SHIFT_WARN_SHARE = 0.25
+SHIFT_ROW_WARN_SHARE = 0.35
 SHIFT_MIN_GROUPS = 20
 SHIFT_MIN_LESSONS_TODAY = 3
 SHIFT_MIN_HISTORY = 10
-# Сдвиг не с первой пары дня (выделили диапазон не с начала) дневная проверка
-# не видит: первая пара знакома, и группа не «чужая». Поэтому ещё построчно:
-# доля групп, у которых пара с этим номером незнакома. На живом листе фон
-# по строкам ≤ 0.21, при сдвиге со 2–4-й пары 0.40–0.69.
-SHIFT_ROW_REJECT_SHARE = 0.35
 
 _WEEKDAYS = (
     "понедельник", "вторник", "среда",
@@ -70,6 +78,11 @@ class Limits:
     min_groups: int = 100
     min_dates: int = 5
     min_lessons: int = 500
+    # Разрыв между соседними днями одного листа. Опечатка в месяце у одной
+    # даты (14.10 вместо 14.09) даёт разрыв в месяц и растянула бы лист; а
+    # зимние каникулы внутри листа (26.12 → 11.01) — шестнадцать дней, и с
+    # прежним порогом в две недели лист отвергался целиком (второй аудит, М6).
+    max_gap_days: int = 25
 
 
 FULL_SHEET = Limits()
@@ -123,11 +136,24 @@ def parse_sheet(
     sheet_title: str,
     limits: Limits = FULL_SHEET,
     around: date | None = None,
+    sheet_rows: list[int] | None = None,
 ) -> Snapshot:
-    """`around` — сегодняшний день: дальше MAX_DAYS_AHEAD от него дат не ждём."""
+    """`around` — сегодняшний день: дальше MAX_DAYS_AHEAD от него дат не ждём.
+
+    `sheet_rows[i]` — номер строки листа, как его видит человек в Sheets, для
+    строки `i` после схлопывания шапки. С ним сообщения разбора ведут в ту
+    строку, что открывается в таблице: 20 сентября 2026 журнал писал «строка
+    202», а в Sheets это была 214-я (раздел 7 docs/hardening-2026-09-14.md).
+    """
     rows = [list(r) for r in rows]
+
+    def where(i: int) -> str:
+        if sheet_rows is not None and i < len(sheet_rows):
+            return f"строке {sheet_rows[i]} листа"
+        return f"строке {i}"
+
     groups = build_column_map(rows, limits.min_groups)
-    skip = find_header_rows(rows, groups, limits.min_groups)
+    skip = find_header_rows(rows, groups, limits.min_groups, where=where)
 
     snapshot = Snapshot(sheet_title=sheet_title, groups=groups)
     for group in groups:
@@ -156,13 +182,13 @@ def parse_sheet(
                 # Раньше такая ячейка просто не узнавалась: current оставался
                 # на прошлом дне, и весь новый день дописывался к предыдущему —
                 # с повторяющимися номерами пар и без единой жалобы.
-                raise SourceFormatChanged(f"дата в строке {i} не разобралась: {cell!r}")
+                raise SourceFormatChanged(f"дата в {where(i)} не разобралась: {cell!r}")
             # Слово без чисел — «понедельник» над датой, «неделя 3»: не дата.
-            log.info("в колонке дат строки %d не дата: %r — пропускаю", i, cell.strip())
+            log.info("в колонке дат в %s не дата: %r — пропускаю", where(i), cell.strip())
         if found is not None:
             if around is not None and found > around + timedelta(days=MAX_DAYS_AHEAD):
                 raise SourceFormatChanged(
-                    f"дата {found} в строке {i} дальше {MAX_DAYS_AHEAD} дней от {around}"
+                    f"дата {found} в {where(i)} дальше {MAX_DAYS_AHEAD} дней от {around}"
                 )
             if found != current:
                 date_order.append(found)
@@ -178,12 +204,22 @@ def parse_sheet(
                 # «1-2», «кл. час», «3 пара» — новый способ записи, и что
                 # с ним делать, должен решить человек, а не пропуск.
                 raise SourceFormatChanged(
-                    f"в колонке номеров пар строки {i} стоит {number_cell!r}"
+                    f"в колонке номеров пар в {where(i)} стоит {number_cell!r}"
                 )
             continue
         if current is None:
-            raise SourceFormatChanged(f"пара в строке {i} раньше первой даты")
+            raise SourceFormatChanged(f"пара в {where(i)} раньше первой даты")
         number = int(m.group(1))
+        if number == 1 and found is None and numbers_by_date.get(current):
+            # С первой пары начинается новый день, а даты у него нет. Раньше
+            # такой день молча дописывался к предыдущему, и отказ приходил
+            # окольно — через номера пар соседнего дня: 20 сентября 2026 вместо
+            # «21.09.2026 понедельник» стояла запятая, а err говорил про
+            # субботу (раздел 7 docs/hardening-2026-09-14.md, задача 10).
+            raise SourceFormatChanged(
+                f"в {where(i)} начинается новый день (1-я пара), а даты нет: "
+                f"{cell.strip()!r} — после {current}"
+            )
         expected = len(numbers_by_date.setdefault(current, [])) + 1
         if number != expected:
             raise SourceFormatChanged(
@@ -228,11 +264,15 @@ def _validate(snapshot: Snapshot, seen_order: list[date], limits: Limits) -> Non
         )
     if any(b <= a for a, b in zip(seen_order, seen_order[1:])):
         raise SourceFormatChanged(f"даты в листе идут не по возрастанию: {seen_order}")
-    gaps = [(a, b) for a, b in zip(seen_order, seen_order[1:]) if (b - a).days > MAX_GAP_DAYS]
+    gaps = [
+        (a, b) for a, b in zip(seen_order, seen_order[1:]) if (b - a).days > limits.max_gap_days
+    ]
     if gaps:
         # Опечатка в месяце у одной даты: остальные проверки её пропустят,
         # а `covering` растянет лист на месяц.
-        raise SourceFormatChanged(f"между {gaps[0][0]} и {gaps[0][1]} больше {MAX_GAP_DAYS} дней")
+        raise SourceFormatChanged(
+            f"между {gaps[0][0]} и {gaps[0][1]} больше {limits.max_gap_days} дней"
+        )
     total = snapshot.total_lessons()
     if total < limits.min_lessons:
         raise SourceFormatChanged(
@@ -270,53 +310,105 @@ def shift_seed(previous: Snapshot | None, current: Snapshot) -> Seed:
 
 
 def _check_shift(snapshot: Snapshot, seed: Seed | None = None) -> None:
-    """День против истории группы — в том же листе и в `seed` (см. SHIFT_*)."""
+    """День против истории групп — в том же листе и в `seed` (см. SHIFT_*).
+
+    История копится по дням, а не собирается заново для каждого дня из всех
+    прошлых: так было квадратично по числу дат, а колледж дописывает недели в
+    один лист (второй аудит, М36). Порядок колонок — этого снимка, поэтому
+    склеенный снимок двух листов сюда не годится: проверять каждый лист
+    отдельно (М9).
+    """
     seed = seed or {}
+    first: dict[int, str] = {}
+    for group in snapshot.groups:
+        first.setdefault(group.column, group.id)
+    order = [first[c] for c in sorted(first)]
+    names = {g.id: g.name for g in snapshot.groups}
+    history = {gid: set(seed.get(gid, ())) for gid in snapshot.schedule}
     for day in snapshot.dates:
-        compared = 0
-        strangers: list[str] = []
-        # По строкам пары: номер -> (сравнено, незнакомых).
-        rows: dict[int, list[int]] = {}
+        _judge_neighbours(snapshot, day, history, order, names)
+        _warn_strangers(snapshot, day, history)
         for gid, by_date in snapshot.schedule.items():
-            today = by_date.get(day, [])
-            history = set(seed.get(gid, ()))
-            history |= {_trace(x) for d, ls in by_date.items() if d < day for x in ls}
-            if len(history) < SHIFT_MIN_HISTORY:
-                continue
-            for lesson in today:
-                cell = rows.setdefault(lesson.number, [0, 0])
-                cell[0] += 1
-                if _trace(lesson) not in history:
-                    cell[1] += 1
-            if len(today) < SHIFT_MIN_LESSONS_TODAY:
-                continue
-            compared += 1
-            if not ({_trace(x) for x in today} & history):
-                strangers.append(gid)
-        for number, (seen, unknown) in sorted(rows.items()):
-            if seen >= SHIFT_MIN_GROUPS and unknown / seen > SHIFT_ROW_REJECT_SHARE:
-                raise SourceFormatChanged(
-                    f"{number}-я пара {day} похожа на сдвиг колонок: у {unknown} групп "
-                    f"из {seen} незнакомый предмет"
-                )
-        if compared < SHIFT_MIN_GROUPS:
+            history[gid].update(_trace(x) for x in by_date.get(day, []))
+
+
+def _judge_neighbours(
+    snapshot: Snapshot, day: date, history: dict[str, set], order: list[str], names: dict[str, str]
+) -> None:
+    """Отказ, если в строке пары подряд идущие группы получили пары соседа."""
+    lessons = {
+        gid: {x.number: x for x in snapshot.schedule.get(gid, {}).get(day, [])} for gid in order
+    }
+    for number in sorted({n for by_number in lessons.values() for n in by_number}):
+        for k in SHIFT_OFFSETS:
+            votes, start = 0, None
+            for i, gid in enumerate(order):
+                lesson = lessons[gid].get(number)
+                if lesson is None:
+                    continue
+                trace = _trace(lesson)
+                own = trace in history[gid]
+                j = i + k
+                theirs = 0 <= j < len(order) and trace in history[order[j]]
+                if theirs and not own:
+                    votes += 1
+                    start = start or gid
+                    if votes >= SHIFT_RUN_REJECT:
+                        side = "правее" if k > 0 else "левее"
+                        raise SourceFormatChanged(
+                            f"{number}-я пара {day} похожа на сдвиг колонок: у {votes} групп "
+                            f"подряд, начиная с {names.get(start, start)}, пары соседа на "
+                            f"{abs(k)} {'колонку' if abs(k) == 1 else 'колонки'} {side}"
+                        )
+                elif own and not theirs:
+                    votes, start = 0, None
+
+
+def _warn_strangers(snapshot: Snapshot, day: date, history: dict[str, set]) -> None:
+    """Много незнакомых пар — не отказ, а запись в журнал: так выглядит и
+    неделя практики, и классный час, и сдвиг, которого признак соседа не
+    увидел (например, в первые дни листа без истории)."""
+    compared = 0
+    strangers: list[str] = []
+    rows: dict[int, list[int]] = {}
+    for gid, by_date in snapshot.schedule.items():
+        today = by_date.get(day, [])
+        known = history[gid]
+        if len(known) < SHIFT_MIN_HISTORY:
             continue
-        share = len(strangers) / compared
-        if share > SHIFT_REJECT_SHARE:
-            raise SourceFormatChanged(
-                f"день {day} похож на сдвиг колонок: у {len(strangers)} групп из {compared} "
-                f"ни одного знакомого предмета, например {', '.join(strangers[:3])}"
-            )
-        if share > SHIFT_WARN_SHARE:
+        for lesson in today:
+            cell = rows.setdefault(lesson.number, [0, 0])
+            cell[0] += 1
+            if _trace(lesson) not in known:
+                cell[1] += 1
+        if len(today) < SHIFT_MIN_LESSONS_TODAY:
+            continue
+        compared += 1
+        if not ({_trace(x) for x in today} & known):
+            strangers.append(gid)
+    for number, (seen, unknown) in sorted(rows.items()):
+        if seen >= SHIFT_MIN_GROUPS and unknown / seen > SHIFT_ROW_WARN_SHARE:
             log.warning(
-                "день %s: у %d групп из %d ни одного знакомого предмета (%s) — "
-                "не сдвиг, но присмотреться", day, len(strangers), compared,
-                ", ".join(strangers[:3]),
+                "%d-я пара %s: у %d групп из %d незнакомый предмет — не сдвиг по соседям, "
+                "но присмотреться", number, day, unknown, seen,
             )
+    if compared >= SHIFT_MIN_GROUPS and len(strangers) / compared > SHIFT_WARN_SHARE:
+        log.warning(
+            "день %s: у %d групп из %d ни одного знакомого предмета (%s) — "
+            "не сдвиг по соседям, но присмотреться", day, len(strangers), compared,
+            ", ".join(strangers[:3]),
+        )
 
 
 def collapse_export(rows: list[list[str]], min_groups: int = MIN_GROUPS) -> list[list[str]]:
-    """Сырой экспорт -> форма, на которой построен разбор.
+    """Сырой экспорт -> форма, на которой построен разбор. См. `collapse_with_rows`."""
+    return collapse_with_rows(rows, min_groups)[0]
+
+
+def collapse_with_rows(
+    rows: list[list[str]], min_groups: int = MIN_GROUPS
+) -> tuple[list[list[str]], list[int]]:
+    """Сырой экспорт -> (форма, на которой построен разбор; номера строк листа).
 
     В сыром листе шапка стоит столбиком: строка «Дисциплина», под ней
     «Преподаватель», под ней имена групп; выше — пустые строки с рамками.
@@ -328,10 +420,13 @@ def collapse_export(rows: list[list[str]], min_groups: int = MIN_GROUPS) -> list
     Лист, уже собранный (форма gviz, фикстуры), возвращается как есть:
     признак — строка с «Дисциплина Преподаватель …» раньше первой
     столбиковой шапки.
+
+    Второе значение — номер строки листа (как в Sheets, с единицы) для каждой
+    строки результата: по нему сообщения разбора ведут в настоящую строку.
     """
     for i, row in enumerate(rows):
         if sum(1 for c in row if c.strip().startswith(_HEADER_PREFIX)) >= min_groups:
-            return rows
+            return rows, list(range(1, len(rows) + 1))
         below = rows[i + 1] if i + 1 < len(rows) else []
         if (
             sum(1 for c in row if c.strip() == "Дисциплина") >= min_groups
@@ -349,17 +444,18 @@ def collapse_export(rows: list[list[str]], min_groups: int = MIN_GROUPS) -> list
             ]
             # Пустые строки — только шум: строка под парой отдана
             # преподавателям, и пустая между ними отняла бы их у всех групп.
-            body = [r for r in rows[i + 3:] if any(c.strip() for c in r)]
-            return [merged] + body
-    return rows
+            kept = [
+                (n, r) for n, r in enumerate(rows[i + 3:], start=i + 4) if any(c.strip() for c in r)
+            ]
+            return [merged] + [r for _, r in kept], [i + 3] + [n for n, _ in kept]
+    return rows, list(range(1, len(rows) + 1))
 
 
 def parse_csv(
     text: str, sheet_title: str, limits: Limits = FULL_SHEET, around: date | None = None
 ) -> Snapshot:
-    return parse_sheet(
-        collapse_export(read_csv(text), limits.min_groups), sheet_title, limits, around=around
-    )
+    rows, numbers = collapse_with_rows(read_csv(text), limits.min_groups)
+    return parse_sheet(rows, sheet_title, limits, around=around, sheet_rows=numbers)
 
 
 def parse_export(
@@ -380,10 +476,11 @@ def parse_export(
         day: SheetPlace(gid=gid, row=row)
         for day, row in date_rows([r[0] if r else "" for r in rows]).items()
     }
-    snapshot = parse_sheet(
-        collapse_export(rows, limits.min_groups), sheet_title, limits, around=around
-    )
+    collapsed, numbers = collapse_with_rows(rows, limits.min_groups)
+    snapshot = parse_sheet(collapsed, sheet_title, limits, around=around, sheet_rows=numbers)
     snapshot.places = places
+    if gid:
+        snapshot.sheet_columns = {gid: {g.id: g.column for g in snapshot.groups}}
     return snapshot
 
 

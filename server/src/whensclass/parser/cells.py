@@ -11,6 +11,7 @@ import logging
 import re
 
 from ..domain.models import Lesson
+from .groups import _warn_once  # неувязка листа — состояние, а не событие: в журнал раз
 
 log = logging.getLogger(__name__)
 
@@ -36,27 +37,49 @@ _CANCEL_RE = re.compile(r"\bотмен\w*|\bотм\b\.?", re.IGNORECASE)
 # Ссылка на вебинар попадается и слитно с подписью: «онлайнhttps://...».
 _URL_RE = re.compile(r"https?://\S+")
 
-# Аудитория — это номер, иногда с буквой корпуса. Всё остальное после слова
-# «отмена» в той же колонке — причина, а не место.
-_ROOM_RE = re.compile(r"^\d{1,4}[а-яА-Я]?$")
+# Аудитория — это номер, иногда с буквой корпуса или через дробь («55/1»),
+# иногда со словом-зданием впереди («Восход 222», «Спортзал 2»). Всё
+# остальное после слова «отмена» в той же колонке — причина, а не место.
+# Раньше аудиторией считался только голый номер, и «ОТМЕНА 55/1» давало
+# причину отмены «55/1» (второй аудит, М3).
+_ROOM_RE = re.compile(r"^(?:[А-ЯЁA-Z][\w.]*\s+)?\d{1,4}(?:[а-яА-Я]|/\d{1,3})?$")
 
 # Служебная заглушка колледжа вместо имени: не человек, в списке ей не место.
 _VACANCY_RE = re.compile(r"^вакансия\b", re.IGNORECASE)
+
+# Имя без единой буквы — тоже не человек: прочерк, вопрос, точка как заглушка
+# («-», «?», «Иванов И. И., .»). Такое имя давало пустой идентификатор, индекс
+# преподавателей падал на каждом обращении, а снимок замерзал для всех групп
+# при status ok (второй аудит, К2).
+_HAS_LETTER = re.compile(r"[^\W\d_]")
+
+# ФИО как их пишет колледж: «Фамилия Имя Отчество» или «Фамилия И. О.».
+# Двое без разделителя («Иванов Иван Иванович Петров Пётр Петрович») или
+# имя, приклеенное к служебной приписке («замена, кураторский часМатвеев А.
+# А.»), давали несуществующего человека в /v1/teachers, а у настоящих пары
+# пропадали из личного расписания (второй аудит, В2).
+_NAME = r"[А-ЯЁ][а-яё]+"
+_FIO_RE = re.compile(
+    rf"{_NAME}(?:-{_NAME})?\s+(?:{_NAME}\s+{_NAME}|[А-ЯЁ]\.\s*[А-ЯЁ]\.?)"
+)
 
 # Онлайн-пару чаще всего помечают словом в колонке аудитории, а ссылку
 # дают позже или вовсе в чате группы: на 8 сентября таких пар в листе
 # 266, а со ссылкой — единицы. Значит «онлайн» это не название
 # аудитории, а состояние пары. Сверяем ячейку целиком: «онлайн-центр»
-# был бы зданием, а не вебинаром.
-_ONLINE_WORDS = frozenset(
-    ("онлайн", "он-лайн", "online", "on-line", "дистант",
-     "дистанционно", "удаленно", "удалённо")
-)
+# было бы зданием, а не вебинаром.
+#
 # «онлайн 12» — онлайн-комната с номером. Появилось с недели 14.09.2026:
 # полтора десятка комнат (2–15) раздают по парам, как кабинеты, номер ни к
 # преподавателю, ни к предмету не привязан. Это по-прежнему состояние пары,
 # а номер — её место внутри онлайна; в JSON он уходит в `r` при `o: 1`.
-_ONLINE_ROOM_RE = re.compile(r"^(?:онлайн|он-лайн|online|on-line)[\s-]*(\d{1,3})$", re.IGNORECASE)
+# Пишут его как придётся: «Онлайн.», «онлайн №12», «онлайн (12)», «дистант 3»
+# — раньше всё это делало пару очной с аудиторией-словом (второй аудит, М4).
+_ONLINE_RE = re.compile(
+    r"^(?:онлайн|он-лайн|online|on-line|дистант|дистанционно|удал[её]нно)"
+    r"[\s.,:;()№#-]*(?:(\d{1,3})[\s.,:;()]*)?$",
+    re.IGNORECASE,
+)
 
 
 def normalize(raw: str | None) -> str:
@@ -105,7 +128,10 @@ def _extract_cancellation(text: str, tail: str) -> tuple[str, bool, str | None]:
             # словом что-то было. «Отмена крепостного права» иначе оставляла
             # пару вовсе без названия: голова пустая, всё остальное в причине.
             room_like = tail == "keep" and bool(_ROOM_RE.match(rest))
-            subject_like = tail == "note" and not head
+            # Хвост — название, только если названия ещё нет ни в одной строке
+            # ячейки: «Иностранный язык (Пр)» / «Отмена Преподаватель заболел»
+            # — это причина, а не продолжение предмета (второй аудит, М2).
+            subject_like = tail == "note" and not head and not kept
             (kept if room_like or subject_like else note_parts).append(rest)
 
     note = " ".join(note_parts).strip() or None
@@ -129,7 +155,7 @@ def _split_kind(subject: str) -> tuple[str, str | None]:
     kind = _KNOWN_KINDS.get(raw.casefold())
     if kind is None:
         # Новый вид занятия не должен ронять весь день — запоминаем как есть.
-        log.warning("незнакомый тип занятия %r в %r", raw, subject)
+        _warn_once(("тип", raw, subject), "незнакомый тип занятия %r в %r", raw, subject, logger=log)
         kind = raw
     return subject[: m.start()].strip(), kind
 
@@ -149,9 +175,43 @@ def split_teachers(text: str) -> tuple[str, ...]:
         for name in re.split(r"[/,]", line):
             # Точку не трогаем: она часть инициалов — «Иванов И. И.».
             cleaned = " ".join(name.split()).strip(" ,;")
-            if cleaned and not _VACANCY_RE.match(cleaned):
-                names.append(cleaned)
+            if not cleaned or _VACANCY_RE.match(cleaned):
+                continue
+            if not _HAS_LETTER.search(cleaned):
+                _warn_once(
+                    ("не имя", cleaned),
+                    "в строке преподавателей %r вместо имени — пропускаю", cleaned, logger=log,
+                )
+                continue
+            names.extend(_people(cleaned))
     return tuple(names)
+
+
+# Название пары, когда в ячейке предмета ничего нет, а пара есть.
+PLACEHOLDER = "Занятие"
+
+
+def _people(text: str) -> list[str]:
+    """Кусок строки преподавателей -> люди в нём.
+
+    Два ФИО подряд — два человека; ФИО, к которому прилипла служебная
+    приписка, — один, без приписки. Кусок, где полного ФИО нет, остаётся как
+    есть, если начинается с заглавной («Смит Джон», «Ли»), а строчная
+    приписка без имени («замена», «кураторский час») — не человек.
+    """
+    found = [m.group(0) for m in _FIO_RE.finditer(text)]
+    if len(found) >= 2 or (found and found[0] != text):
+        rest = _FIO_RE.sub(" ", text).strip(" ,;.")
+        if rest:
+            _warn_once(
+                ("приписка", text, rest),
+                "в строке преподавателей %r кроме имён — %r: пропускаю приписку", text, rest, logger=log,
+            )
+        return [" ".join(name.split()) for name in found]
+    if found or text[:1].isupper():
+        return [text]
+    _warn_once(("нет имени", text), "в строке преподавателей %r нет имени — пропускаю", text, logger=log)
+    return []
 
 
 def parse_lesson(
@@ -164,10 +224,16 @@ def parse_lesson(
     subject, cancel_a, note = _extract_cancellation(normalize(subject_raw), tail="note")
     room_text, cancel_b, room_note = _extract_cancellation(normalize(room_raw), tail="keep")
     note = note or room_note
-    teacher_text = normalize(teacher_raw)
+    teachers = split_teachers(normalize(teacher_raw))
+    cancelled = cancel_a or cancel_b
 
-    if not subject and not room_text and not teacher_text:
-        return None
+    if not subject and not room_text and not teachers:
+        if not cancelled:
+            return None
+        # В ячейке написано только «отмена». Молча выбросить её — значит
+        # показать окно там, где у группы стояла пара и её отменили: человек
+        # не узнает, что пара была (второй аудит, М1).
+        return Lesson(number=number, subject=PLACEHOLDER, cancelled=True, note=note)
 
     subject, kind = _split_kind(subject.replace("\n", " ").strip())
 
@@ -182,15 +248,13 @@ def parse_lesson(
             url = found.group(0)
         else:
             room = room_text.replace("\n", " ").strip()
-            numbered = _ONLINE_ROOM_RE.match(room)
-            if room.casefold() in _ONLINE_WORDS:
+            marked = _ONLINE_RE.match(room)
+            if marked:
                 # Слово «онлайн» — не место. Оставляя его аудиторией,
                 # мы считали такую пару очной, и приложение объявляло
                 # «пара стала онлайн» ровно тогда, когда к давно
                 # онлайновой паре наконец дописывали ссылку.
-                online, room = True, None
-            elif numbered:
-                online, room = True, numbered.group(1)
+                online, room = True, marked.group(1)
 
     if url is None:
         # Иногда ссылку кладут в колонку предмета, и пара называлась адресом.
@@ -199,12 +263,12 @@ def parse_lesson(
             url = found.group(0)
             subject = " ".join(subject.replace(found.group(0), " ").split())
 
-    if not subject and url:
-        # В ячейке не было ничего, кроме ссылки. Пустое название выглядит
-        # поломкой, а выдумывать предмет нельзя — говорим то, что знаем точно.
-        subject = "Занятие онлайн"
-
-    teachers = split_teachers(teacher_text)
+    if not subject:
+        # Пустое название выглядит поломкой, а выдумывать предмет нельзя —
+        # говорим то, что знаем точно. Раньше заглушка была только для пары
+        # со ссылкой, а пара с преподавателем и аудиторией уходила с s:""
+        # (второй аудит, М5).
+        subject = "Занятие онлайн" if url else PLACEHOLDER
 
     return Lesson(
         number=number,
@@ -214,6 +278,6 @@ def parse_lesson(
         room=room,
         url=url,
         online=online or url is not None,
-        cancelled=cancel_a or cancel_b,
+        cancelled=cancelled,
         note=note,
     )

@@ -26,6 +26,8 @@ from .payloads import (
     teachers_payload,
 )
 
+# GET и HEAD: nginx пропускает оба, а сторожа по коду ответа ходят HEAD-ом —
+# на @router.get служба отвечала им 405.
 router = APIRouter()
 
 
@@ -34,7 +36,12 @@ def _today() -> dt.date:
     return dt.datetime.now(zoneinfo.ZoneInfo(settings.timezone)).date()
 
 JSON = "application/json; charset=utf-8"
-CACHE = "public, max-age=300, stale-while-revalidate=3600"
+# Хранить можно, отдавать без спроса — нет: каждый раз сверять ETag (304 и
+# ноль байт, если ничего не изменилось). С max-age=300 OkHttp в телефоне пять
+# минут отдавал расписание из кэша как свежее, и ручное обновление сразу после
+# нового gen в /v1/meta приносило старое с галочкой «обновлено» (второй аудит,
+# В14). Чинится здесь, а не в приложении: так и у уже установленных сборок.
+CACHE = "public, no-cache"
 
 
 def _json_response(request: Request, body: dict, cache: bool = True) -> Response:
@@ -50,6 +57,24 @@ def _json_response(request: Request, body: dict, cache: bool = True) -> Response
 
 def _state(request: Request):
     return request.app.state.store, request.app.state.refresher
+
+
+# Дальше года от сегодняшнего дня спрашивать незачем: приложение просит неделю
+# от понедельника. А без границы ?from=9999-12-31 падал на переполнении даты с
+# ответом 500 и трассировкой на 88 строк в общий журнал машины — любой
+# прохожий мог забить journald соседям (второй аудит, В27).
+MAX_FROM_DAYS = 366
+
+
+def _bad_from(start: dt.date | None) -> Response | None:
+    if start is None or abs((start - _today()).days) <= MAX_FROM_DAYS:
+        return None
+    return Response(
+        status_code=422,
+        content=json.dumps({"error": f"from дальше {MAX_FROM_DAYS} дней от сегодня"},
+                           ensure_ascii=False),
+        media_type=JSON,
+    )
 
 
 @router.api_route("/healthz", methods=["GET", "HEAD"])
@@ -83,7 +108,7 @@ def healthz(request: Request) -> Response:
     )
 
 
-@router.get("/v1/app")
+@router.api_route("/v1/app", methods=["GET", "HEAD"])
 def app_release(request: Request) -> Response:
     """Последняя выложенная сборка приложения — чтобы оно знало об обновлении."""
     release = latest_release(state_dir())
@@ -110,7 +135,7 @@ def app_release(request: Request) -> Response:
     return _json_response(request, body, cache=False)
 
 
-@router.get("/v1/meta")
+@router.api_route("/v1/meta", methods=["GET", "HEAD"])
 def meta(request: Request) -> Response:
     store, refresher = _state(request)
     if store.snapshot is None:
@@ -122,7 +147,7 @@ def meta(request: Request) -> Response:
     return _json_response(request, body, cache=False)
 
 
-@router.get("/v1/groups")
+@router.api_route("/v1/groups", methods=["GET", "HEAD"])
 def groups(request: Request) -> Response:
     store, _ = _state(request)
     if store.snapshot is None:
@@ -131,7 +156,7 @@ def groups(request: Request) -> Response:
     return _json_response(request, groups_payload(store.snapshot, store.generated))
 
 
-@router.get("/v1/teachers")
+@router.api_route("/v1/teachers", methods=["GET", "HEAD"])
 def teachers(request: Request) -> Response:
     """Список преподавателей — собирается из расписания групп."""
     store, _ = _state(request)
@@ -141,7 +166,7 @@ def teachers(request: Request) -> Response:
     return _json_response(request, teachers_payload(store.teachers, store.generated))
 
 
-@router.get("/v1/teacher/{teacher_id}")
+@router.api_route("/v1/teacher/{teacher_id}", methods=["GET", "HEAD"])
 def teacher(
     request: Request,
     teacher_id: str,
@@ -149,6 +174,8 @@ def teacher(
     days: int = Query(settings.default_days, ge=1, le=14),
 ) -> Response:
     store, refresher = _state(request)
+    if (bad := _bad_from(start)) is not None:
+        return bad
     if store.snapshot is None or store.teachers is None:
         return Response(status_code=503, content='{"error":"расписание ещё не загружено"}',
                         media_type=JSON)
@@ -171,13 +198,21 @@ def teacher(
         renamed = refresher.renames.teacher(teacher_id)
         if renamed:
             body = build(renamed)
+    if body is None and (name := store.known_teacher(teacher_id)):
+        # В этом листе у преподавателя нет пар, но он был в прошлых — отпуск,
+        # неделя без часов. Это «пар нет», а не «вас больше нет в таблице»
+        # (второй аудит, В18).
+        body = teacher_payload(
+            store.snapshot, store.teachers, teacher_id, start or _today(), days,
+            store.generated, bells=load_bells() or None, known_name=name,
+        )
     if body is None:
         return Response(status_code=404, content='{"error":"преподаватель не найден"}',
                         media_type=JSON)
     return _json_response(request, body)
 
 
-@router.get("/v1/schedule/{group_id}")
+@router.api_route("/v1/schedule/{group_id}", methods=["GET", "HEAD"])
 def schedule(
     request: Request,
     group_id: str,
@@ -185,6 +220,8 @@ def schedule(
     days: int = Query(settings.default_days, ge=1, le=14),
 ) -> Response:
     store, refresher = _state(request)
+    if (bad := _bad_from(start)) is not None:
+        return bad
     if store.snapshot is None:
         return Response(status_code=503, content='{"error":"расписание ещё не загружено"}',
                         media_type=JSON)
