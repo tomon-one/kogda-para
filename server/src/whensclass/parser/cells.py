@@ -11,6 +11,7 @@ import logging
 import re
 
 from ..domain.models import Lesson
+from ..domain.teachers import PATRONYMIC_RE
 from .groups import _warn_once  # неувязка листа — состояние, а не событие: в журнал раз
 
 log = logging.getLogger(__name__)
@@ -44,6 +45,44 @@ _URL_RE = re.compile(r"https?://\S+")
 # причину отмены «55/1» (второй аудит, М3).
 _ROOM_RE = re.compile(r"^(?:[А-ЯЁA-Z][\w.]*\s+)?\d{1,4}(?:[а-яА-Я]|/\d{1,3})?$")
 
+# «X (Пр) ЗАМЕНА Y (Лек)»: пару X заменили парой Y. Название, тип и
+# преподаватель — у Y; раньше всё бралось от X, и приложение звало студентов
+# к заменённому преподавателю на практику, а тот видел у себя чужую пару
+# (третий аудит, В2 прогона 1). Слово — целиком: «заменитель» не замена.
+_REPLACED_RE = re.compile(r"\bзамена\b[\s\-–—:,.]*", re.IGNORECASE)
+
+# «преподаватель на онлайн, студенты в кабинете 269»: пара очная — студенты
+# в кабинете, преподаватель на связи по ссылке. Раньше она уходила онлайн без
+# аудитории, а номер оставался в хвосте названия, который виджеты обрезают
+# (третий аудит, В1 прогона 1).
+_STUDENTS_IN_ROOM_RE = re.compile(
+    r"(?:преподавател\w*\s+(?:на\s+)?(?:онлайн\w*|дистанц\w*)\s*[,;.]?\s*)?"
+    r"студент\w*\s+в\s+(?:кабинет\w*|аудитори\w*|ауд\.?)\s*№?\s*"
+    r"([\wА-Яа-яЁё/.\-]+?)[\s.,;]*$",
+    re.IGNORECASE,
+)
+
+# «X (Лек) Отмена Кураторский час»: пару X не отменили, а отдали кураторскому
+# часу — та же замена. Раньше пара уходила отменённой, с кураторским часом в
+# причине: напоминания нет, в виджете зачёркнуто, а час идёт (третий аудит,
+# М1 прогона 1).
+_CANCEL_FOR_RE = re.compile(
+    r"\bотмен\w*[\s\-–—:,.]*(?:замена[\s\-–—:,.]*)?(?=(?:кураторск|классн)\w*\s+час)",
+    re.IGNORECASE,
+)
+
+# Опечатка в слове «онлайн» — «онлай», «ондлайн», «онлдайн»: раньше пара
+# становилась очной с аудиторией-словом, а когда колледж ставил ссылку,
+# приложение объявляло «пара стала онлайн» (третий аудит, М2 прогона 1).
+_ONLINE_WORD = "онлайн"
+_ROOM_NUMBER_TAIL = re.compile(
+    r"^([а-яё]+)[\s.,:;()№#-]*(?:(\d{1,3})[\s.,:;()]*)?$", re.IGNORECASE
+)
+
+# Прочерк или «нет» вместо предмета или аудитории — пусто, а не пара «—» в
+# 9:00 и не «каб. -» (третий аудит, М9 прогона 1).
+_NOTHING_RE = re.compile(r"^(?:[\W_]*|нет)$", re.IGNORECASE)
+
 # Служебная заглушка колледжа вместо имени: не человек, в списке ей не место.
 _VACANCY_RE = re.compile(r"^вакансия\b", re.IGNORECASE)
 
@@ -59,7 +98,7 @@ _HAS_LETTER = re.compile(r"[^\W\d_]")
 # А.»), давали несуществующего человека в /v1/teachers, а у настоящих пары
 # пропадали из личного расписания (второй аудит, В2).
 _NAME = r"[А-ЯЁ][а-яё]+"
-_FIO_RE = re.compile(
+FIO_RE = re.compile(
     rf"{_NAME}(?:-{_NAME})?\s+(?:{_NAME}\s+{_NAME}|[А-ЯЁ]\.\s*[А-ЯЁ]\.?)"
 )
 
@@ -112,6 +151,11 @@ def _extract_cancellation(text: str, tail: str) -> tuple[str, bool, str | None]:
     for line in text.split("\n"):
         m = _CANCEL_RE.search(line)
         if not m:
+            if cancelled and tail == "keep" and not _ROOM_RE.match(line):
+                # «отмена» / «преподаватель заболел» строкой ниже: это
+                # причина, а не аудитория (третий аудит, М3 прогона 1).
+                note_parts.append(line)
+                continue
             kept.append(line)
             continue
         cancelled = True
@@ -199,9 +243,13 @@ def _people(text: str) -> list[str]:
     есть, если начинается с заглавной («Смит Джон», «Ли»), а строчная
     приписка без имени («замена», «кураторский час») — не человек.
     """
-    found = [m.group(0) for m in _FIO_RE.finditer(text)]
+    found = [m.group(0) for m in FIO_RE.finditer(text)]
     if len(found) >= 2 or (found and found[0] != text):
-        rest = _FIO_RE.sub(" ", text).strip(" ,;.")
+        rest = FIO_RE.sub(" ", text).strip(" ,;.")
+        if PATRONYMIC_RE.match(rest):
+            # «Щетинкин Артем Сергеевич Анастасия Дмитриевна» — два куратора,
+            # у второй не написана фамилия; раньше она выпадала «припиской».
+            return [" ".join(name.split()) for name in found] + [rest]
         if rest:
             _warn_once(
                 ("приписка", text, rest),
@@ -214,6 +262,62 @@ def _people(text: str) -> list[str]:
     return []
 
 
+def replaced_subject(subject: str) -> tuple[str, str] | None:
+    """«X (Пр) ЗАМЕНА Y (Лек)» -> (X без типа, «Y (Лек)»); без замены — None."""
+    m = _REPLACED_RE.search(subject)
+    if not m:
+        return None
+    before, after = subject[: m.start()].strip(" ,;.-"), subject[m.end():].strip()
+    if not before or not after:
+        # «Замена» без одной из сторон — приписка, а не замена пары.
+        return None
+    old_name, _ = _split_kind(before)
+    return " ".join(old_name.split()).strip(" ,;.") or before, after
+
+
+def _distance(a: str, b: str) -> int:
+    """Расстояние правки — для коротких слов, построчно."""
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
+    return row[-1]
+
+
+def _online_room(room: str) -> str | None:
+    """Онлайн ли пара по колонке аудитории: None — нет; иначе номер комнаты
+    («онлайн 12» → «12») или пустая строка.
+
+    «онлай 12», «ондлайн» — «онлайн» с опечаткой: до двух правок (М2).
+    """
+    marked = _ONLINE_RE.match(room)
+    if marked:
+        return marked.group(1) or ""
+    m = _ROOM_NUMBER_TAIL.match(room)
+    if not m:
+        return None
+    word = m.group(1).casefold()
+    if word[:2] != "он" or _distance(word, _ONLINE_WORD) > 2:
+        return None
+    _warn_once(
+        ("онлайн", room), "в колонке аудитории %r — считаю опечаткой в «онлайн»", room,
+        logger=log,
+    )
+    return m.group(2) or ""
+
+
+_INSTEAD = "вместо: "
+
+
+def replaced_of(lesson: Lesson) -> str | None:
+    """Название заменённой пары, если `lesson` — замена (см. `parse_lesson`)."""
+    for part in (lesson.note or "").split("; "):
+        if part.startswith(_INSTEAD):
+            return part[len(_INSTEAD):]
+    return None
+
+
 def parse_lesson(
     number: int,
     subject_raw: str | None,
@@ -221,8 +325,22 @@ def parse_lesson(
     teacher_raw: str | None,
 ) -> Lesson | None:
     """Собирает пару из трёх ячеек. None, если пары нет."""
-    subject, cancel_a, note = _extract_cancellation(normalize(subject_raw), tail="note")
+    template = normalize(teacher_raw) in ("", "Преподаватель")
+    if normalize(subject_raw) == "Дисциплина" and template:
+        # Незаполненная клетка по шаблону шапки — пары нет.
+        _warn_once(("шаблон", number), "в клетке пары заготовка «Дисциплина» — пары нет",
+                   logger=log)
+        return None
+    subject_text = normalize(subject_raw)
+    handed = _CANCEL_FOR_RE.search(subject_text)
+    if handed and subject_text[: handed.start()].strip():
+        subject_text = _CANCEL_FOR_RE.sub("ЗАМЕНА ", subject_text, count=1)
+    subject, cancel_a, note = _extract_cancellation(subject_text, tail="note")
     room_text, cancel_b, room_note = _extract_cancellation(normalize(room_raw), tail="keep")
+    if _NOTHING_RE.match(subject):
+        subject = ""
+    if _NOTHING_RE.match(room_text):
+        room_text = ""
     note = note or room_note
     teachers = split_teachers(normalize(teacher_raw))
     cancelled = cancel_a or cancel_b
@@ -235,7 +353,24 @@ def parse_lesson(
         # не узнает, что пара была (второй аудит, М1).
         return Lesson(number=number, subject=PLACEHOLDER, cancelled=True, note=note)
 
-    subject, kind = _split_kind(subject.replace("\n", " ").strip())
+    subject = subject.replace("\n", " ").strip()
+    replaced = replaced_subject(subject)
+    if replaced is not None:
+        old_name, subject = replaced
+        # Прежний преподаватель — первым, новый — последним. Один на двоих
+        # — чей, разбирает обход листа по остальным ячейкам (`parse_sheet`).
+        teachers = teachers[-1:]
+        instead = f"{_INSTEAD}{old_name}"
+        note = f"{note}; {instead}" if note else instead
+
+    in_room = _STUDENTS_IN_ROOM_RE.search(subject)
+    if in_room:
+        subject = subject[: in_room.start()].strip(" ,;.")
+
+    subject, kind = _split_kind(subject)
+    if replaced is not None and (subject[:1].islower() or subject.isupper()):
+        # «замена кураторский час», «ЗАМЕНА КУРАТОРСКИЙ ЧАС».
+        subject = subject[:1].upper() + subject[1:].lower()
 
     url = None
     room: str | None = None
@@ -248,13 +383,13 @@ def parse_lesson(
             url = found.group(0)
         else:
             room = room_text.replace("\n", " ").strip()
-            marked = _ONLINE_RE.match(room)
-            if marked:
+            online_room = _online_room(room)
+            if online_room is not None:
                 # Слово «онлайн» — не место. Оставляя его аудиторией,
                 # мы считали такую пару очной, и приложение объявляло
                 # «пара стала онлайн» ровно тогда, когда к давно
                 # онлайновой паре наконец дописывали ссылку.
-                online, room = True, marked.group(1)
+                online, room = True, online_room or None
 
     if url is None:
         # Иногда ссылку кладут в колонку предмета, и пара называлась адресом.
@@ -262,6 +397,11 @@ def parse_lesson(
         if found:
             url = found.group(0)
             subject = " ".join(subject.replace(found.group(0), " ").split())
+
+    if in_room:
+        # Очная пара со ссылкой для преподавателя: место — кабинет, а в JSON
+        # у неё нет «o» (docs/api.md).
+        room, online = in_room.group(1).strip(" .,;"), False
 
     if not subject:
         # Пустое название выглядит поломкой, а выдумывать предмет нельзя —
@@ -277,7 +417,7 @@ def parse_lesson(
         teachers=teachers,
         room=room,
         url=url,
-        online=online or url is not None,
+        online=online or (url is not None and not in_room),
         cancelled=cancelled,
         note=note,
     )

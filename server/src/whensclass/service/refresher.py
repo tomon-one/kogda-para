@@ -19,7 +19,7 @@ import zoneinfo
 import httpx
 
 from ..config import settings
-from ..domain.models import SourceFormatChanged
+from ..domain.models import SheetTooSmall, SourceFormatChanged, a1_column
 from ..domain.teachers import build_index
 from ..parser.csv_schedule import Limits, _check_shift, parse_export, shift_seed
 from ..sources import gsheets, sheet_index
@@ -60,8 +60,9 @@ class Refresher:
         # пролежал FETCH_GRACE, — как и тревогу владельцу (второй аудит, М25).
         self._fetch_only = True
         # Тревога «диск» уже ушла: следующая — только после окна тишины
-        # (второй аудит, В16).
-        self._disk_alerted = False
+        # (второй аудит, В16). Окна тишины помнятся между перезапусками (М35).
+        alerts.keep_in(state_dir / "alerts.json")
+        self._disk_alerted = alerts.sent_recently("disk")
         self._load_failing()
         # Сколько заходов подряд начались и не кончились: служба умерла
         # посреди разбора (память — MemoryMax) и перезапустилась. Перезапуск
@@ -75,9 +76,19 @@ class Refresher:
         # Хеш текста каждого листа с прошлого удачного разбора: экспорт не
         # отдаёт ETag, «не изменилось» узнаём сами.
         self._source_hashes: dict[str, str] = {}
+        # Листы окна, пропущенные в последнем разборе (заголовок -> почему).
+        self._dropped: dict[str, str] = {}
         self._sheets: list[tuple[str, str | None]] | None = None
         # Имена листов, которые мы уже видели в книге. None — ещё не смотрели.
-        self._seen_titles: set[str] | None = None
+        # Имена листов, которые слежка уже видела, — на диске: после
+        # перезапуска первый взгляд только запоминал имена, и лист, заведённый
+        # колледжем, пока служба перезапускалась, искался только ночью
+        # (третий аудит, М50 прогона 2).
+        self._seen_path = state_dir / "seen_titles.json"
+        self._seen_titles: set[str] | None = self._load_seen_titles()
+        # Новые листы «групп», которые поиск пока не принял (пустые, одна
+        # шапка): слежка перепроверяет их, а не забывает до ночи (М14).
+        self._retry_titles: dict[str, int] = {}
         # Задачи планировщика идут в разных потоках и в начале каждого часа
         # совпадают: обновление раз в 20 минут и проверка книги раз в 30.
         # Без замка они переписывали друг другу status и набор листов —
@@ -88,6 +99,9 @@ class Refresher:
     def refresh(self, today: dt.date | None = None, force: bool = False) -> bool:
         """Перечитывает таблицу. True, если снимок обновился."""
         with self._lock:
+            if settings.freeze:
+                self._freeze()
+                return False
             if self._crashes >= CRASHES_TO_ALERT:
                 self._fail(
                     f"служба {self._crashes} раза подряд умерла посреди захода — "
@@ -113,6 +127,33 @@ class Refresher:
             finally:
                 self._clear_running()
 
+    def _load_seen_titles(self) -> set[str] | None:
+        try:
+            data = json.loads(self._seen_path.read_text("utf-8"))
+        except (OSError, ValueError):
+            return None
+        return set(data) if isinstance(data, list) else None
+
+    def _save_seen_titles(self) -> None:
+        try:
+            tmp = self._seen_path.with_suffix(".tmp")
+            names = sorted(self._seen_titles or ())
+            tmp.write_text(json.dumps(names, ensure_ascii=False), "utf-8")
+            tmp.replace(self._seen_path)
+        except OSError as exc:
+            log.warning("имена листов для слежки не записались: %s", exc)
+
+    def _freeze(self) -> None:
+        """Заморожено владельцем: прежний снимок, stale, в сеть не ходим."""
+        self.checked_at = dt.datetime.now(dt.timezone.utc)
+        if self.failing_since is None:
+            self.failing_since = self.checked_at
+            log.warning("служба заморожена (WHENSCLASS_FREEZE) — в таблицу не хожу")
+        self._fetch_only = False
+        self.last_error = "заморожено владельцем: отдаётся прежнее расписание"
+        self.status = self._visible_status()
+        self._save_failing()
+
     def restore_status(self) -> None:
         """Состояние после перезапуска: какое было — такое и есть."""
         self.status = self._visible_status()
@@ -122,8 +163,13 @@ class Refresher:
         texts: list[tuple[str, str | None, str, str]] = []
         try:
             if self._sheets is None or force:
+                # С понедельника, как окно приложения: иначе в воскресенье на
+                # стыке листов в снимке оставался только будущий лист, и вся
+                # прожитая неделя пропадала с экрана (третий аудит, М25
+                # прогона 1).
+                monday = today - dt.timedelta(days=today.weekday())
                 self._sheets = sheet_index.resolve_window(
-                    today, settings.window_days, self.state_dir, deep=force
+                    monday, settings.window_days + today.weekday(), self.state_dir, deep=force
                 )
 
             for title, gid in self._sheets:
@@ -174,8 +220,13 @@ class Refresher:
             # Самый опасный случай: таблицу переделали. Держим прежнее —
             # а отвергнутый лист кладём в архив вместе с причиной: разбирать
             # инцидент по листу, который колледж уже переправил, нельзя.
-            for _, gid, text, digest in texts:
-                history.archive(self.state_dir, gid, text, digest, rejected=str(exc))
+            # Отвергнутым в архив — только упавший лист; исправный сосед по
+            # окну ложится обычной копией, а не с чужой причиной (третий аудит,
+            # М39 прогона 2).
+            failed = getattr(exc, "title", None)
+            for title, gid, text, digest in texts:
+                reason = str(exc) if failed is None or title == failed else None
+                history.archive(self.state_dir, gid, text, digest, rejected=reason)
             self._fail(f"формат таблицы изменился: {exc}", kind="format")
             return False
         except sheet_index.SheetNotFound as exc:
@@ -239,16 +290,34 @@ class Refresher:
                 force=not self._disk_alerted,
             )
             self._disk_alerted = self._disk_alerted or sent
+            # Лист разобран и принят — прежний сбой закрыт, хоть снимок и
+            # не лёг на диск: иначе failing_since жил дальше, «починилось»
+            # не уходило, а первый чих сети сразу давал stale (третий аудит,
+            # М10 прогона 1). О диске — своя тревога выше.
             self.status = "ok"
+            self._recovered()
             return True
         if self._disk_alerted:
             self._disk_alerted = False
             alerts.forget("disk")
+            alerts.notify(
+                "disk-ok", "Снимок снова записывается на диск.", force=True, good=True
+            )
         self._source_hashes = {title: digest for title, _, _, digest in texts}
-        for _, gid, text, digest in texts:
-            history.archive(self.state_dir, gid, text, digest)
+        for title, gid, text, digest in texts:
+            dropped = self._dropped.get(title)
+            history.archive(self.state_dir, gid, text, digest, rejected=dropped)
         self.status = "ok"
         self._recovered()
+        if self._suspicions:
+            # Лист принят, но похож на сдвиг, которого признак соседа не увидел
+            # (третий аудит, М41 прогона 2). Раз в шесть часов, как всё.
+            alerts.notify(
+                "strangers",
+                "Лист принят, но: " + "; ".join(self._suspicions[:2])
+                + ". Присмотреться — не сдвиг ли колонок (docs/deploy.md, «Когда что-то "
+                "не так»).",
+            )
         if previous is not None and previous_teachers is not None:
             try:
                 self.renames.record(previous, snapshot, previous_teachers, self.store.teachers)
@@ -274,7 +343,7 @@ class Refresher:
         Без ключа не работает и не должна: там список листов — это выгрузка
         книги на два десятка мегабайт.
         """
-        if not settings.sheets_api_key:
+        if not settings.sheets_api_key or settings.freeze:
             return False
         with self._lock:
             return self._look()
@@ -291,18 +360,34 @@ class Refresher:
             return False
 
         if self._seen_titles is None:
-            # Первый заход после запуска: запоминаем, с чем сравнивать. Гнать
-            # поиск прямо сейчас незачем — служба и так обновилась на старте.
+            # Самый первый взгляд — файла ещё нет: запоминаем, с чем сравнивать.
+            # Гнать поиск прямо сейчас незачем — служба и так обновилась на старте.
             self._seen_titles = titles
+            self._save_seen_titles()
             return False
 
-        fresh = titles - self._seen_titles
+        fresh = (titles - self._seen_titles) | (set(self._retry_titles) & titles)
         self._seen_titles = titles
+        self._save_seen_titles()
         if not fresh:
             return False
 
         log.info("в книге появился лист: %s — ищу заново", ", ".join(sorted(fresh)))
-        return self.refresh(force=True)
+        changed = self.refresh(force=True)
+        # Лист «групп», заведённый пустым, поиск отвергает, а заполненный
+        # позже служба узнавала только ночью (третий аудит, М14 прогона 1):
+        # такие имена перепроверяются на следующих слежках, до RETRY_LOOKS раз.
+        known = set(sheet_index.SheetIndex(self.state_dir).known)
+        for title in fresh:
+            if title in known or not sheet_index.looks_like_groups(title):
+                self._retry_titles.pop(title, None)
+                continue
+            tries = self._retry_titles.get(title, 0) + 1
+            if tries > RETRY_LOOKS:
+                self._retry_titles.pop(title, None)
+            else:
+                self._retry_titles[title] = tries
+        return changed
 
     def _parse(self, texts, today: dt.date):
         """Тексты листов -> (снимок, индекс преподавателей) или None.
@@ -313,21 +398,41 @@ class Refresher:
         ValueError разборщика — это тоже формат: лист отвергнут, а не «сеть»
         с тревогой через полчаса и без архива (В26).
         """
+        self._dropped = {}
+        self._suspicions: list[str] = []
         try:
             snapshot = None
             for title, gid, text, _ in texts:
-                current = parse_export(
-                    text, title or f"gid {gid}", gid, limits=_limits(), around=today
-                )
-                # Сдвиг ищется по порядку колонок, а он у каждого листа свой:
-                # проверять лист отдельно, до склейки. Историю даёт прежний
-                # снимок и — для следующего листа — только что разобранный
-                # текущий (второй аудит, М9).
-                seed = shift_seed(self.store.snapshot, current)
-                if snapshot is not None:
-                    for group, traces in shift_seed(snapshot, current).items():
-                        seed.setdefault(group, set()).update(traces)
-                _check_shift(current, seed=seed)
+                name = title or f"gid {gid}"
+                try:
+                    current = parse_export(text, name, gid, limits=_limits(), around=today)
+                    # Сдвиг ищется по порядку колонок, а он у каждого листа
+                    # свой: проверять лист отдельно, до склейки. Историю даёт
+                    # прежний снимок и — для следующего листа — только что
+                    # разобранный текущий (второй аудит, М9).
+                    seed = shift_seed(self.store.snapshot, current)
+                    if snapshot is not None:
+                        for group, traces in shift_seed(snapshot, current).items():
+                            seed.setdefault(group, set()).update(traces)
+                    self._suspicions += _check_shift(
+                        current, seed=seed, previous=self.store.snapshot
+                    )
+                    _check_lost_names(self.store.snapshot, current, gid)
+                except SheetTooSmall as exc:
+                    if snapshot is None:
+                        raise SheetRejected(title, f"лист {name!r}: {exc}") from exc
+                    # Следующий лист колледж только начал: без него окно
+                    # короче, и за краем — «ещё не опубликовано». Раньше его
+                    # отказ валил весь набор, и правки сегодняшнего листа не
+                    # доходили до телефонов (третий аудит, В18 прогона 1).
+                    log.warning(
+                        "следующий лист %r ещё недописан (%s) — пока без него", name, exc
+                    )
+                    self._dropped[title] = f"следующий лист ещё недописан: {exc}"
+                    continue
+                except SourceFormatChanged as exc:
+                    # Имя листа — в тексте: в окне их бывает два.
+                    raise SheetRejected(title, f"лист {name!r}: {exc}") from exc
                 snapshot = current if snapshot is None else snapshot.merged_with(current)
             if snapshot is None:
                 return None
@@ -357,16 +462,21 @@ class Refresher:
             self._alerted = False
             self._fetch_only = True
         self._fetch_only = self._fetch_only and kind == "fetch"
-        self.last_error = public or message
+        # Сеть отсчитывается от первого сетевого отказа подряд, а не от начала
+        # всего сбоя: один таймаут посреди отказа по формату сразу уходил
+        # тревогой «таблица не прочиталась» и подменял err — а по runbook это
+        # «чинится само» (третий аудит, В14 прогона 1).
+        self._fetch_since = (self._fetch_since or now) if kind == "fetch" else None
+        if kind != "fetch" or self._fetch_only:
+            self.last_error = public or message
         self.status = self._visible_status(now)
         self._sheets = None
         log.error("%s (состояние: %s)", message, self.status)
 
         # Формат и поиск листа сами не чинятся — говорить сразу. Сеть и
-        # Google чинятся к следующему заходу: о них — только если лежим
+        # Google чинятся к следующему заходу: о них — только если сеть лежит
         # дольше получаса, иначе каждый чих Google будит человека дважды.
-        lying = now - self.failing_since
-        if kind != "fetch" or lying >= FETCH_GRACE:
+        if kind != "fetch" or now - self._fetch_since >= FETCH_GRACE:
             sent = alerts.notify(
                 kind,
                 f"{message}. Состояние: {self.status}, "
@@ -377,8 +487,9 @@ class Refresher:
                 force=not self._alerted,
             )
             if sent:
-                self._alerted, self._alerted_at, self._alerted_kind = True, now, kind
-        self._save_failing(kind)
+                self._alerted = True
+                self._alerted_kinds[kind] = now
+        self._save_failing()
 
     def _recovered(self) -> None:
         """Обновление удалось после сбоя: сказать, что и сколько лежало."""
@@ -396,11 +507,12 @@ class Refresher:
         for kind in FAIL_KINDS:
             alerts.forget(kind)
         self.failing_since, self.last_error, self._alerted = None, None, False
-        self._alerted_at = self._alerted_kind = None
+        self._alerted_kinds = {}
+        self._fetch_since = None
         self._fetch_only = True
-        self._save_failing(None)
+        self._save_failing()
 
-    def _save_failing(self, kind: str | None) -> None:
+    def _save_failing(self) -> None:
         try:
             if self.failing_since is None:
                 self._failing_path.unlink(missing_ok=True)
@@ -409,21 +521,22 @@ class Refresher:
             tmp.write_text(json.dumps({
                 "since": self.failing_since.isoformat(),
                 "error": self.last_error,
-                "kind": kind,
                 "fetch_only": self._fetch_only,
                 "alerted": self._alerted,
-                # Когда и о чём ушла последняя тревога: окно тишины живёт в
-                # памяти, и перезапуск посреди сбоя повторял её сразу (М23).
-                "alerted_at": self._alerted_at.isoformat() if self._alerted_at else None,
-                "alerted_kind": self._alerted_kind,
+                # Когда ушла тревога — по каждому виду: окно тишины живёт в
+                # памяти, и перезапуск посреди сбоя повторял её сразу (М23), а
+                # с одним «последним видом» — тревогу о формате после сетевой
+                # (третий аудит, В14 прогона 1).
+                "alerted_kinds": {k: at.isoformat() for k, at in self._alerted_kinds.items()},
+                "fetch_since": self._fetch_since.isoformat() if self._fetch_since else None,
             }, ensure_ascii=False), "utf-8")
             tmp.replace(self._failing_path)
         except OSError as exc:
             log.warning("состояние сбоя не записалось: %s", exc)
 
     def _load_failing(self) -> None:
-        self._alerted_at: dt.datetime | None = None
-        self._alerted_kind: str | None = None
+        self._alerted_kinds: dict[str, dt.datetime] = {}
+        self._fetch_since: dt.datetime | None = None
         try:
             data = json.loads(self._failing_path.read_text("utf-8"))
             self.failing_since = dt.datetime.fromisoformat(data["since"])
@@ -431,10 +544,15 @@ class Refresher:
             self._alerted = bool(data.get("alerted"))
             # Старые файлы без признака — сбой не сетевой: показывать как был.
             self._fetch_only = bool(data.get("fetch_only", False))
+            kinds = dict(data.get("alerted_kinds") or {})
             if data.get("alerted_at") and data.get("alerted_kind"):
-                self._alerted_at = dt.datetime.fromisoformat(data["alerted_at"])
-                self._alerted_kind = data["alerted_kind"]
-                alerts.remember(self._alerted_kind, self._alerted_at)
+                # Файл до 26.09.2026: одна тревога.
+                kinds.setdefault(data["alerted_kind"], data["alerted_at"])
+            for kind, at in kinds.items():
+                self._alerted_kinds[kind] = dt.datetime.fromisoformat(at)
+                alerts.remember(kind, self._alerted_kinds[kind])
+            if data.get("fetch_since"):
+                self._fetch_since = dt.datetime.fromisoformat(data["fetch_since"])
         except (OSError, ValueError, KeyError, TypeError):
             self.failing_since, self.last_error, self._alerted = None, None, False
 
@@ -452,6 +570,17 @@ class Refresher:
             log.warning("отметка захода не снялась: %s", exc)
 
 
+class SheetRejected(SourceFormatChanged):
+    """Отказ, который знает, какой лист окна его дал."""
+
+    def __init__(self, title: str | None, message: str):
+        super().__init__(message)
+        self.title = title
+
+
+# Сколько раз слежка (раз в полчаса) перепроверяет новый лист «групп», который
+# поиск ещё не принял: шесть часов (М14).
+RETRY_LOOKS = 12
 # Сколько сетевой сбой держим за чих: ни тревоги, ни stale наружу (М25).
 FETCH_GRACE = dt.timedelta(minutes=30)
 # После скольких заходов подряд, умерших посреди разбора, — тревога (М36).
@@ -460,7 +589,7 @@ CRASHES_TO_ALERT = 2
 FAIL_KINDS = ("format", "sheet", "fetch", "error", "closed", "crash")
 
 
-# Набор групп упал больше чем на треть между двумя снимками одного и того же
+# Набор групп упал больше чем на 30 % между двумя снимками одного и того же
 # листа — это не «колледж убрал группы», а сломанный заголовок: 105 из 187
 # групп проходят порог в сто, и 80 групп молча получают 404. Самая крупная
 # когорта (-926) — 28 % от всех, уход целого курса под отказ не попадает.
@@ -481,6 +610,29 @@ def _check_group_drop(previous, current) -> None:
             f"пропало {len(lost)} групп из {len(previous.groups)}: "
             + ", ".join(lost[:10]) + ("…" if len(lost) > 10 else "")
         )
+
+
+def _check_lost_names(previous, current, gid: str | None) -> None:
+    """Отказ, если группа пропала, а её колонка на месте и с парами.
+
+    Так выглядит стёртое или испорченное имя в главном заголовке, которого
+    нет и в повторных: блок разбирается безымянным, и группа молча уходила в
+    404 при ok (третий аудит, В17 прогона 1). Пропажа одной группы не
+    доходит до `_check_group_drop`, а колонка с парами — не убранная группа.
+    """
+    if previous is None or not current.unnamed or not gid:
+        return
+    if not (set(previous.dates) & set(current.dates)):
+        return
+    was = previous.sheet_columns.get(gid, {})
+    kept = {g.id for g in current.groups}
+    for group in previous.groups:
+        column = was.get(group.id)
+        if group.id not in kept and column in current.unnamed:
+            raise SourceFormatChanged(
+                f"в главном заголовке у колонки {a1_column(column)} пропало имя группы "
+                f"{group.name}, а пары под ним на месте ({current.unnamed[column]})"
+            )
 
 
 def _check_today_kept(previous, current, today: dt.date) -> None:
@@ -512,6 +664,7 @@ def _limits() -> Limits:
         min_dates=settings.min_dates,
         min_lessons=settings.min_lessons,
         max_gap_days=settings.max_gap_days,
+        max_days_ahead=settings.max_days_ahead,
     )
 
 

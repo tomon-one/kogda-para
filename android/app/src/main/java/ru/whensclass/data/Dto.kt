@@ -21,7 +21,30 @@ data class ScheduleDto(
     @SerialName("src_url") val sourceUrl: String? = null,
     /** Колонка группы в этом листе, буквами как в Sheets: «EQ». */
     @SerialName("col") val column: String? = null,
-)
+    /** «teacher» у расписания преподавателя: там подпись группы у каждой пары. */
+    @SerialName("kind") val kind: String? = null,
+) {
+    val isTeacher: Boolean get() = kind == "teacher"
+
+    /**
+     * Пара пришла из соседней подгруппы. Склейка подписывает на общем номере
+     * и свою пару — своим именем, поэтому «есть подпись» ещё не значит
+     * «чужая»; у преподавателя подпись группы стоит у каждой пары, и чужих
+     * там нет.
+     */
+    fun isNeighbours(lesson: LessonDto): Boolean =
+        !isTeacher && lesson.groups != null && lesson.groups != groupName
+
+    /** Свои пары: без пришедших из соседней подгруппы и без своей подписи. */
+    fun ownOnly(): ScheduleDto = copy(
+        days = days.map { day ->
+            day.copy(
+                lessons = day.lessons.filterNot(::isNeighbours)
+                    .map { if (it.groups == groupName) it.copy(groups = null) else it },
+            )
+        },
+    )
+}
 
 @Serializable
 data class DayDto(
@@ -29,6 +52,12 @@ data class DayDto(
     @SerialName("l") val lessons: List<LessonDto> = emptyList(),
     /** Строка листа, где стоит дата этого дня, — чтобы ссылка подвела к ней. */
     @SerialName("row") val row: Int? = null,
+    /**
+     * Дня нет в ответе, а по листу он есть — воскресенье или будень без
+     * строки: его вставляет [ru.whensclass.ui.daysWithGaps]. Это «выходной», а
+     * не «колледж выложил день пустым» (третий аудит, М26 прогона 1).
+     */
+    @kotlinx.serialization.Transient val absent: Boolean = false,
 )
 
 @Serializable
@@ -51,8 +80,12 @@ data class LessonDto(
 ) {
     val isCancelled: Boolean get() = cancelled != 0
 
-    /** Ссылка без признака — снимок, скачанный до появления поля. */
-    val isOnline: Boolean get() = online != 0 || url != null
+    /**
+     * Ссылка без признака и без аудитории — снимок, скачанный до появления
+     * поля. Ссылка при аудитории — очная пара: «преподаватель на онлайн,
+     * студенты в кабинете 269» (третий аудит, В1 прогона 1).
+     */
+    val isOnline: Boolean get() = online != 0 || (url != null && room == null)
 }
 
 @Serializable
@@ -81,6 +114,7 @@ data class MetaDto(
     @SerialName("src_url") val sourceUrl: String? = null,
     /** С какого момента сервер не обновляется — только при `status` не `ok`. */
     @SerialName("since") val since: String? = null,
-    /** Почему — словами разборщика. */
-    @SerialName("err") val error: String? = null,
+    // `err` (почему — словами разборщика) приложение не читает: человеку
+    // «формат таблицы изменился» ничего не даёт, а поле без чтения путало
+    // (третий аудит, М45 прогона 2).
 )

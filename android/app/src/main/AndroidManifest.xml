@@ -15,6 +15,15 @@
          приложение ставит неточный будильник и продолжает работать. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
+    <!-- Найти системный установщик: обновление уходит ему явно, а не любому
+         приложению с фильтром на APK (третий аудит, М48 прогона 1). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+    </queries>
+
     <!-- Резервное копирование выключено намеренно. При allowBackup="true"
          Android забирает в облако Google весь каталог files/, а там лежит
          DataStore: выбранная группа, подгруппа, фамилия преподавателя и снимок
@@ -65,7 +74,8 @@
 
         <receiver
             android:name=".widget.ScheduleWidgetReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/widget_day_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -78,7 +88,8 @@
              оболочка, а места на домашнем экране обычно нет. -->
         <receiver
             android:name=".widget.NextLessonWidgetReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/widget_next_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -91,7 +102,8 @@
              этот — на «когда окно» и «что в четверг». -->
         <receiver
             android:name=".widget.WeekWidgetReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:label="@string/widget_week_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

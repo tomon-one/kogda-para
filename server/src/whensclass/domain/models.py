@@ -11,12 +11,36 @@ from dataclasses import dataclass, field
 from datetime import date
 
 
+def a1_column(column: int) -> str:
+    """Номер колонки с нуля -> буквы, как в Sheets: 0 -> A, 26 -> AA, 664 -> YO.
+
+    И в ссылке приложения, и в сообщениях разбора: «в колонке 146» вело
+    человека на колонку левее — в Sheets счёт с единицы (третий аудит, М6
+    прогона 1).
+    """
+    letters = ""
+    n = column + 1
+    while n:
+        n, rem = divmod(n - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+
 class SourceFormatChanged(Exception):
     """Таблица перестала соответствовать разобранному формату.
 
     Бросается вместо того, чтобы угадывать. Вызывающий обязан оставить
     предыдущий снимок в силе и позвать людей: показать пустое или чужое
     расписание хуже, чем показать вчерашнее.
+    """
+
+
+class SheetTooSmall(SourceFormatChanged):
+    """Лист похож на наш, но мал: дат или пар меньше порога.
+
+    Так выглядит и сломанный лист, и следующий, который колледж только начал.
+    Второй в окне служба пропускает, а не валит из-за него весь набор
+    (третий аудит, В18 прогона 1).
     """
 
 
@@ -71,6 +95,9 @@ class Snapshot:
     # gid листа -> id группы -> её колонка в этом листе. У склеенного снимка
     # двух листов раскладка своя у каждого, а в `groups` — колонки первого.
     sheet_columns: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Блоки главного заголовка без имени: колонка -> сколько под ней пар.
+    # Только для проверки при обновлении, на диск не пишется.
+    unnamed: dict[int, int] = field(default_factory=dict)
 
     def column_of(
         self, group: GroupRef, day: date | None = None, gid: str | None = None

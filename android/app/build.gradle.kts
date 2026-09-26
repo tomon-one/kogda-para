@@ -21,8 +21,8 @@ android {
         targetSdk = 37
         // Правила имени — в docs/versions.md. versionCode просто растёт:
         // по нему приложение узнаёт о новой сборке на сервере.
-        versionCode = 81
-        versionName = "b-Сон.0.9.11"
+        versionCode = 83
+        versionName = "pr-Зерно.0.10.0"
     }
 
     signingConfigs {
@@ -87,8 +87,27 @@ android {
         buildConfig = true
     }
 
+    // Интерфейс только русский: строки библиотек на 80 языках — около
+    // 100 КБ в каждой загрузке (третий аудит, М44 прогона 2).
+    androidResources {
+        localeFilters += listOf("ru", "en")
+    }
+
+    // Тесты — в поясе, который не колледжа: машина Tomon живёт в
+    // Asia/Novosibirsk, и возврат любого места к часам телефона все тесты
+    // пропускали, а в другом поясе DayFormatTest вечером падал сам (третий
+    // аудит, М61 прогона 2).
+    testOptions {
+        unitTests.all { it.systemProperty("user.timezone", "UTC") }
+    }
+
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // Их читает только kotlin-reflect, а его в сборке нет.
+        resources.excludes += listOf("kotlin/**.kotlin_builtins", "DebugProbesKt.bin")
+        // Загрузчик этой библиотеки (многопроцессный DataStore) R8 вырезает:
+        // четыре .so лежали несжатыми впустую.
+        jniLibs.excludes += "**/libdatastore_shared_counter.so"
     }
 }
 
@@ -111,10 +130,8 @@ dependencies {
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
-    implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons)
-    debugImplementation(libs.androidx.compose.ui.tooling)
 
     implementation(libs.androidx.glance.appwidget)
 

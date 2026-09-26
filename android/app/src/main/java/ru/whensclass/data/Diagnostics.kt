@@ -61,11 +61,13 @@ internal suspend fun collectDiagnostics(
     if (schedule == null) {
         lines += "Расписание: не загружено"
     } else {
-        // Две даты, а не одна: расходятся они по-разному. Свежее «собрано» при
-        // старом «получено» — телефон перестал ходить за расписанием; старые
-        // обе — расписание встало у нас.
-        lines += "Расписание: получено ${stamp(store.fetchedAt.first(), zone)}, " +
-            "собрано ${stamp(schedule.generatedAt, zone)}"
+        // Две даты, а не одна: расходятся они по-разному. Свежая правка при
+        // старой проверке — телефон перестал ходить за расписанием; старые
+        // обе — расписание встало у нас. Слова те же, что на плашке сбоя: раньше
+        // «получено» здесь и там стояло у разных дат (третий аудит, М74
+        // прогона 2).
+        lines += "Расписание: телефон проверял ${stamp(store.fetchedAt.first(), zone)}, " +
+            "последняя правка таблицы у сервера ${stamp(schedule.generatedAt, zone)}"
         schedule.sheet?.let { lines += "Лист: $it" }
         if (schedule.coverage.size == 2) {
             lines += "Дни листа: ${schedule.coverage[0]} — ${schedule.coverage[1]}"
@@ -75,6 +77,17 @@ internal suspend fun collectDiagnostics(
     lines += "Сервер: ${store.serverStatus.first()}"
     lines += widgets(context)
     lines += reminders(context, store)
+    // То, что телефон делает с приложением сам: раньше отчёт показывал
+    // «всё включено», а настоящей причины в нём не было (третий аудит, В8,
+    // М12, М23 прогона 2).
+    val phone = ru.whensclass.notify.PhoneState.read(context)
+    val off = listOfNotNull(
+        "«Скоро пара»".takeIf { phone.lessonChannelOff },
+        "«Изменения»".takeIf { phone.changesChannelOff },
+    )
+    if (off.isNotEmpty()) lines += "Каналы выключены в телефоне: ${off.joinToString(", ")}"
+    lines += "Фон: " + phone.backgroundLimits.joinToString("; ").ifEmpty { "ограничений не видно" }
+    if (phone.zoneWarning != null) lines += "Пояс: выставлен вручную и не колледжа"
     lines += "Телефон: ${LocalDateTime.now().format(STAMP)}, $zone"
 
     return lines.joinToString("\n")
@@ -111,7 +124,9 @@ private suspend fun reminders(context: Context, store: ScheduleStore): String {
     }.getOrDefault(false)
     return "Напоминания: за ${store.notifyBeforeMinutes()} мин, " +
         "уведомления ${if (allowed) "разрешены" else "запрещены"}, " +
-        "точные будильники ${if (LessonAlarms.exactAllowed(context)) "да" else "нет"}"
+        // Те же слова, что на экране настроек (третий аудит, контроль 3
+        // прогона 2).
+        "точное время ${if (LessonAlarms.exactAllowed(context)) "да" else "нет"}"
 }
 
 /** Дата с часами, без года и секунд: отчёт читает человек, а не машина. */

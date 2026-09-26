@@ -16,11 +16,15 @@ import re
 from collections.abc import Callable
 
 from ..domain.ids import group_id
-from ..domain.models import GroupRef, SourceFormatChanged
+from ..domain.models import GroupRef, SourceFormatChanged, a1_column
 
 log = logging.getLogger(__name__)
 
 _HEADER_PREFIX = "Дисциплина Преподаватель "
+# Шапка блока с опечаткой во втором слове — «Преподаватели» — та же шапка:
+# раньше такая колонка молча выпадала, и группа пропадала из снимка при ok
+# (третий аудит, В17 прогона 1).
+_HEADER_RE = re.compile(r"^Дисциплина\s+Преподавател\S*\s+(.+)$")
 _ROOM_MARK = "Ауд."
 _BLOCK_WIDTH = 4
 _SPLIT_RE = re.compile(r"\s+и\s+")
@@ -45,7 +49,10 @@ def _has_id(name: str) -> bool:
     try:
         group_id(name)
     except ValueError:
-        log.warning("вместо имени группы %r — считаю колонку безымянной", name)
+        # Раз на процесс: это состояние листа, а не событие (М24).
+        _warn_once(
+            ("без id", name), "вместо имени группы %r — считаю колонку безымянной", name
+        )
         return False
     return True
 
@@ -55,11 +62,28 @@ def _row_columns(row: list[str]) -> dict[int, list[str]]:
     found: dict[int, list[str]] = {}
     for col, cell in enumerate(row):
         text = (cell or "").replace("\xa0", " ").strip()
-        if text.startswith(_HEADER_PREFIX):
-            names = split_group_names(text[len(_HEADER_PREFIX):])
+        m = _HEADER_RE.match(text)
+        if m:
+            names = split_group_names(m.group(1))
             if names:
                 found[col] = names
     return found
+
+
+def header_blocks(rows: list[list[str]], min_groups: int = MIN_GROUPS) -> set[int]:
+    """Колонки главного заголовка, где начинается блок, — с именем и без.
+
+    Блок без имени («Дисциплина Преподаватель», «… —») бывает и законным —
+    колонка под будущую группу, — и сломанным: имя стёрли или опечатались.
+    Отличает их то, есть ли под ним пары (`Snapshot.unnamed`).
+    """
+    for row in rows:
+        if len(_row_columns(row)) >= min_groups:
+            return {
+                col for col, cell in enumerate(row)
+                if (cell or "").replace("\xa0", " ").strip().startswith("Дисциплина")
+            }
+    return set()
 
 
 def build_column_map(rows: list[list[str]], min_groups: int = MIN_GROUPS) -> list[GroupRef]:
@@ -87,27 +111,43 @@ def build_column_map(rows: list[list[str]], min_groups: int = MIN_GROUPS) -> lis
     if steps != {_BLOCK_WIDTH}:
         # Шаг 8 — блок без имени группы: пропуск, не сдвиг. Колонка
         # аудитории соседа остаётся на своём месте.
-        log.warning("между блоками групп есть пропуски: шаги %s", sorted(steps))
+        _warn_once(
+            ("шаги", tuple(sorted(steps))), "между блоками групп есть пропуски: шаги %s",
+            sorted(steps),
+        )
 
     for col in starts:
         mark = (row[col + 3] if col + 3 < len(row) else "").strip()
         if not mark.startswith(_ROOM_MARK):
             if mark.casefold().startswith("ауд"):
                 # «Ауд», «ауд.», «АУД.» — то же слово, набранное иначе.
-                log.warning("в колонке %d «%s» вместо «%s»", col + 3, mark, _ROOM_MARK)
+                _warn_once(("ауд", col, mark), "в колонке %s «%s» вместо «%s»",
+                           a1_column(col + 3), mark, _ROOM_MARK)
                 continue
             raise SourceFormatChanged(
-                f"в колонке {col + 3} ожидалась «{_ROOM_MARK}», а там {mark!r}"
+                f"в колонке {a1_column(col + 3)} ожидалась «{_ROOM_MARK}», а там {mark!r}"
             )
 
+    # Имя в двух колонках — опечатка в одной из них («ИСП-924/1» над
+    # ИСП-924/2), а в какой, главный заголовок не скажет. Раньше это был отказ
+    # листа у всех (третий аудит, В9 прогона 1). Теперь обе колонки остаются
+    # без имени: имена им даёт повторный заголовок (`parse_sheet`), а нет
+    # его — пропажу группы с парами ловит служба (`_check_lost_names`).
+    where: dict[str, list[int]] = {}
+    for col in starts:
+        for name in columns[col]:
+            where.setdefault(group_id(name), []).append(col)
     groups: list[GroupRef] = []
-    seen: set[str] = set()
     for col in starts:
         for name in columns[col]:
             gid = group_id(name)
-            if gid in seen:
-                raise SourceFormatChanged(f"группа {name!r} объявлена дважды")
-            seen.add(gid)
+            if len(where[gid]) > 1:
+                _warn_once(
+                    ("дважды", gid, tuple(where[gid])),
+                    "группа %r объявлена в главном заголовке дважды — в колонках %s; "
+                    "обе считаю безымянными", name, where[gid],
+                )
+                continue
             groups.append(GroupRef(name=name, id=gid, column=col))
     return groups
 
@@ -117,6 +157,7 @@ def find_header_rows(
     groups: list[GroupRef],
     min_groups: int = MIN_GROUPS,
     where: Callable[[int], str] = lambda i: f"строке {i}",
+    adopt: dict[int, list[str]] | None = None,
 ) -> set[int]:
     """Индексы строк, которые надо пропустить при обходе.
 
@@ -124,22 +165,35 @@ def find_header_rows(
     трёхстрочные — по ячейке ровно «Дисциплина» с «Преподаватель» под ней.
     Если повторный заголовок объявляет другую раскладку колонок, считаем
     формат изменившимся: показать чужое расписание хуже, чем упасть.
+
+    В `adopt` складываются имена, которые повторный заголовок даёт колонке,
+    безымянной в главном: их подбирает `parse_sheet`.
     """
-    expected = {g.column for g in groups}
+    # Раскладка — по главному заголовку, а не по группам: колонка с именем,
+    # повторённым в двух местах, группой не стала (`build_column_map`), но
+    # в заголовке стоит.
+    expected: set[int] | None = None
     skip: set[int] = set()
 
     for i, row in enumerate(rows):
         columns = _row_columns(row)
         if columns:
             skip.add(i)
-            if len(columns) >= min_groups and set(columns) != expected:
-                raise SourceFormatChanged(
-                    f"повторный заголовок в {where(i)} задаёт другие колонки"
-                )
+            if len(columns) >= min_groups:
+                if expected is None:
+                    expected = set(columns)
+                elif set(columns) != expected:
+                    raise SourceFormatChanged(
+                        f"повторный заголовок в {where(i)} задаёт другие колонки"
+                    )
             continue
 
         cells = {c for c, v in enumerate(row) if (v or "").strip() == "Дисциплина"}
-        if not cells:
+        if len(cells) < min_groups:
+            # «Дисциплина» / «Преподаватель» в клетке одной группы — заготовка
+            # шаблона, а не заголовок: раньше она выкидывала три строки у всех
+            # групп, и лист отвергался с номерами пар соседнего дня (третий
+            # аудит, В10 прогона 1). Такую клетку разбор ячеек считает пустой.
             continue
         below = rows[i + 1] if i + 1 < len(rows) else []
         if any(
@@ -148,7 +202,9 @@ def find_header_rows(
             if c < len(below)
         ):
             # Заголовок «столбиком»: Дисциплина / Преподаватель / имя группы.
-            _check_columnar(where(i), cells, rows[i + 2] if i + 2 < len(rows) else [], groups)
+            _check_columnar(
+                where(i), cells, rows[i + 2] if i + 2 < len(rows) else [], groups, adopt
+            )
             skip.update({i, i + 1, i + 2})
 
     return skip
@@ -174,7 +230,11 @@ def _warn_once(key: tuple, message: str, *args, logger: logging.Logger | None = 
 
 
 def _check_columnar(
-    where: str, cells: set[int], names_row: list[str], groups: list[GroupRef]
+    where: str,
+    cells: set[int],
+    names_row: list[str],
+    groups: list[GroupRef],
+    adopt: dict[int, list[str]] | None = None,
 ) -> None:
     """Сверяет колонки повторного заголовка с главным.
 
@@ -195,11 +255,11 @@ def _check_columnar(
     переименование. 11 сентября 2026 колледж поправил имя одной группы в
     главном заголовке и не тронул его в двух повторных — и из-за одной ячейки
     187 групп два дня сидели без расписания. Колонка та же, пары под ней те
-    же: про такое пишем в журнал и идём дальше, веря главному заголовку. То же
-    — для колонки, которой в главном заголовке нет вовсе, если её имени там
-    нет нигде: это опечатка в главном заголовке («Преподаватели», стёртое
-    имя), блок пропущен как безымянный — отвергать из-за неё весь лист
-    нельзя (В4).
+    же: про такое пишем в журнал и идём дальше, веря главному заголовку. А
+    колонке, у которой в главном заголовке имени нет (стёрли, «—»), если её
+    имени там нет нигде, имя даёт повторный заголовок (`adopt`): отвергать из-за
+    одной ячейки весь лист нельзя (второй аудит, В4), а считать блок
+    безымянным — значит молча потерять группу (третий аудит, В17 прогона 1).
     """
     by_column: dict[int, set[str]] = {}
     column_of: dict[str, int] = {}
@@ -220,35 +280,35 @@ def _check_columnar(
             strangers.append((col, declared, elsewhere[0], known))
             continue
         if known is None:
-            _warn_once(
-                ("gap", col, tuple(declared)),
-                "повторный заголовок: в колонке %d стоит %s, а в главном заголовке этой "
-                "колонки нет и такого имени нет нигде — считаю блок безымянным",
-                col, declared,
-            )
+            # Имя стёрли или испортили в главном заголовке, а здесь оно цело:
+            # колонка та же, берём имя отсюда. Раньше блок считался безымянным,
+            # и группа тихо пропадала (третий аудит, В17 прогона 1).
+            if adopt is not None:
+                adopt.setdefault(col, declared)
             continue
         if ids == known:
             continue
         _warn_once(
             ("rename", col, tuple(declared)),
-            "повторный заголовок: в колонке %d стоит %s, а по главному заголовку там "
+            "повторный заголовок: в колонке %s стоит %s, а по главному заголовку там "
             "%s — такого имени нет больше нигде, считаю переименованием и верю "
             "главному заголовку",
-            col, declared, sorted(known),
+            a1_column(col), declared, sorted(known),
         )
 
     if len(strangers) >= COLUMNAR_STRANGERS_TO_REJECT:
         col, declared, gid, known = strangers[0]
         here = f"здесь же {sorted(known)}" if known else "здесь в главном заголовке пусто"
         raise SourceFormatChanged(
-            f"повторный заголовок в {where}: в колонке {col} стоит {declared}, а по "
-            f"главному заголовку {gid!r} живёт в колонке {column_of[gid]}, {here}; "
+            f"повторный заголовок в {where}: в колонке {a1_column(col)} стоит {declared}, "
+            f"а по главному заголовку {gid!r} живёт в колонке {a1_column(column_of[gid])}, "
+            f"{here}; "
             f"таких колонок {len(strangers)}"
         )
     for col, declared, gid, known in strangers:
         _warn_once(
             ("stranger", col, tuple(declared)),
-            "повторный заголовок: в колонке %d стоит %s, а по главному заголовку %r "
-            "живёт в колонке %d — одно такое имя считаю опечаткой, не сдвигом",
-            col, declared, gid, column_of[gid],
+            "повторный заголовок: в колонке %s стоит %s, а по главному заголовку %r "
+            "живёт в колонке %s — одно такое имя считаю опечаткой, не сдвигом",
+            a1_column(col), declared, gid, a1_column(column_of[gid]),
         )

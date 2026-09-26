@@ -39,6 +39,7 @@ import java.time.temporal.ChronoUnit
 import ru.whensclass.R
 import ru.whensclass.data.LessonDto
 import ru.whensclass.data.ScheduleDto
+import ru.whensclass.data.isKnownWebinar
 import ru.whensclass.data.sheetLink
 import ru.whensclass.ui.MainActivity
 
@@ -70,7 +71,10 @@ fun ScheduleWidgetContent(
     val size = LocalSize.current
     // Оболочки вроде Nova дают сжать виджет ниже объявленного минимума. Ругаться
     // на это некому — просто убираем то, без чего можно, начиная с логотипа.
-    val fit = Fit(narrow = size.width < 220.dp, dense = size.height < 120.dp)
+    // Узко — и от крупного шрифта: время в sp, колонка в dp, и конец пары
+    // уходил в многоточие (третий аудит, М28 прогона 2).
+    val scale = fontScale()
+    val fit = Fit(narrow = size.width < 220.dp * scale, dense = size.height < 120.dp, scale = scale)
 
     Column(
         modifier = modifier
@@ -89,6 +93,7 @@ fun ScheduleWidgetContent(
             day,
             offset,
             fetchedAt,
+            millisOf(now),
             firstOffset(schedule, now.toLocalDate()),
             lastOffset(schedule, now.toLocalDate()),
             busy,
@@ -103,7 +108,12 @@ fun ScheduleWidgetContent(
 
         val today = schedule?.days?.firstOrNull { it.date == day.toString() }
         when {
-            groupName == null -> MissingHint("Откройте приложение и выберите свою группу", colors)
+            // Обновлять нечего: нажатие ведёт в приложение, а не в
+            // «обновлено» (третий аудит, М14 прогона 2).
+            groupName == null -> MissingHint(
+                "Откройте приложение и выберите свою группу", colors,
+                open = actionStartActivity(openDay(context, day)),
+            )
             schedule == null -> MissingHint("Расписание ещё не загружено", colors)
             today == null -> {
                 val missing = missingDay(schedule, day, fetchedAt, serverBroken)
@@ -131,7 +141,7 @@ fun ScheduleWidgetContent(
  * Расписание приходит с понедельника, вместе с прожитыми днями, поэтому
  * считать по длине списка нельзя: выходило, что вперёд листать некуда.
  */
-private fun lastOffset(schedule: ScheduleDto?, today: LocalDate): Int =
+internal fun lastOffset(schedule: ScheduleDto?, today: LocalDate): Int =
     offsets(schedule, today).maxOrNull()?.coerceIn(0, ScheduleWidget.MAX_OFFSET) ?: 0
 
 /**
@@ -140,7 +150,7 @@ private fun lastOffset(schedule: ScheduleDto?, today: LocalDate): Int =
  * Расписание приходит с понедельника: прожитые дни уже лежат на телефоне, и
  * запрещать их листать незачем — на экране приложения они тоже остаются.
  */
-private fun firstOffset(schedule: ScheduleDto?, today: LocalDate): Int =
+internal fun firstOffset(schedule: ScheduleDto?, today: LocalDate): Int =
     offsets(schedule, today).minOrNull()?.coerceIn(-ScheduleWidget.MAX_OFFSET, 0) ?: 0
 
 private fun offsets(schedule: ScheduleDto?, today: LocalDate): List<Int> {
@@ -156,6 +166,7 @@ private fun Header(
     day: LocalDate,
     offset: Int,
     fetchedAt: Long,
+    nowMillis: Long,
     firstDay: Int,
     lastDay: Int,
     busy: Boolean,
@@ -211,7 +222,11 @@ private fun Header(
                     if (groupName.count { it == ' ' } >= 2) shortenName(groupName) else groupName,
                     maxLines = 1,
                     style = TextStyle(fontSize = 11.sp, color = colors.textDim),
-                    modifier = GlanceModifier.clickable(openApp),
+                    // Имя уступает: статус и ⟳ меряются первыми. Раньше имя
+                    // шло без веса, и на узком виджете «нет в таблице»
+                    // резалось, а ⟳ пропадал вовсе (третий аудит, М27
+                    // прогона 2). Своё имя и так знают наизусть.
+                    modifier = GlanceModifier.defaultWeight().clickable(openApp),
                 )
                 // Время последней проверки — служебная мелочь, поэтому тем же
                 // приглушённым цветом; краснеет, только когда данные протухли.
@@ -235,13 +250,13 @@ private fun Header(
                         // в приложении.
                         serverBroken -> " · сбой"
                         done -> " · обновлено"
-                        else -> " · " + formatFetchedShort(fetchedAt)
+                        else -> " · " + formatFetchedShort(fetchedAt, nowMillis)
                     },
                     maxLines = 1,
                     style = TextStyle(
                         fontSize = 11.sp,
                         color = when {
-                            failed || serverBroken || gone || isStale(fetchedAt) -> colors.error
+                            failed || serverBroken || gone || isStale(fetchedAt, nowMillis) -> colors.error
                             busy || done -> colors.accent
                             else -> colors.textDim
                         },
@@ -383,7 +398,9 @@ private fun Lessons(
             // вмещает не больше десяти детей, и по два на пару их не хватало бы
             // на длинный день.
             Column(modifier = GlanceModifier.fillMaxWidth()) {
-                LessonRow(lesson, bells, isNow = lesson.number == current, fit, colors)
+                // Отменённая пара в своё время — не «идёт сейчас» (третий
+                // аудит, М17 прогона 2).
+                LessonRow(lesson, day, bells, isNow = lesson.number == current && !lesson.isCancelled, fit, colors)
                 Spacer(GlanceModifier.height(if (fit.dense) 3.dp else 4.dp))
             }
         }
@@ -428,16 +445,32 @@ internal fun missingDay(
         !day.isBefore(LocalDate.parse(schedule.coverage[0])) &&
             !day.isAfter(LocalDate.parse(schedule.coverage[1]))
     }.getOrDefault(false)
+    // «Выходной» — только про день между первым и последним скачанным днём:
+    // cov относится ко всему листу, а не к окну на телефоне, и будень новой
+    // недели при окне прошлой назывался выходным, хотя пары у группы есть
+    // (третий аудит, В20 прогона 1; М13 прогона 2).
+    val dates = schedule.days.mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }
+    val inWindow = dates.isNotEmpty() && !day.isBefore(dates.min()) && !day.isAfter(dates.max())
+    val off = if (week) "Выходной: пар в эти дни нет" else "Выходной: пар в этот день нет"
     return when {
-        covered -> Missing(if (week) "Выходной: пар в эти дни нет" else "Выходной: пар в этот день нет")
+        // Воскресений в листах не бывает: это выходной всегда, и при cov,
+        // который кончается субботой (М17 прогона 1).
+        day.dayOfWeek == java.time.DayOfWeek.SUNDAY -> Missing(off)
+        covered && inWindow -> Missing(off)
         // Сбой проверяем раньше несвежести. Данные при сбое всегда рано
         // или поздно стареют, и «нажмите на время в шапке» отправляло
         // человека жать кнопку, которая в этом случае помочь не может.
         //
         // Пустой день и наша поломка выглядели одинаково, и человек
         // спокойно ждал расписания, которого мы уже не принесём.
-        serverBroken -> Missing("Сбой у нас: расписание не обновляется", toSource = true)
+        serverBroken -> Missing("Сбой: расписание не обновляется", toSource = true)
         isStale(fetchedAt) -> Missing("Данные устарели. Нажмите на время в шапке")
+        // Лист этот день покрывает, а на телефоне его нет — окно не то.
+        // Утверждать «выходной» или «не опубликовано» нечем.
+        covered -> Missing(
+            if (week) "Расписание на эти дни не загружено. Нажмите на время в шапке"
+            else "Расписание на этот день не загружено. Нажмите на время в шапке",
+        )
         // Единственное объяснение, которое приложение проверить не может:
         // ровно так же выглядит наш собственный промах с поиском листа.
         // Поэтому спорить о виновнике незачем — надо дать выход к таблице.
@@ -485,7 +518,7 @@ internal fun windowStart(
 }
 
 /** Насколько тесно виджету — от этого зависит, что показывать. */
-private data class Fit(val narrow: Boolean, val dense: Boolean)
+private data class Fit(val narrow: Boolean, val dense: Boolean, val scale: Float = 1f)
 
 /** Приложение открывается на том же дне, что показывает виджет. */
 internal fun openDay(context: android.content.Context, day: LocalDate): Intent =
@@ -493,12 +526,18 @@ internal fun openDay(context: android.content.Context, day: LocalDate): Intent =
         .putExtra(MainActivity.EXTRA_DAY, day.toString())
         // CLEAR_TOP, а не один NEW_TASK: без него каждое нажатие на виджет
         // клало в стек ещё одну копию экрана, и «назад» пришлось бы жать
-        // столько раз, сколько раз человек за день заглянул в виджет.
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        // столько раз, сколько раз человек за день заглянул в виджет. И
+        // SINGLE_TOP: без него CLEAR_TOP уничтожал живой экран и создавал
+        // заново (третий аудит, М32 прогона 2).
+        .addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP,
+        )
 
 @Composable
 private fun LessonRow(
     lesson: LessonDto,
+    day: LocalDate,
     bells: Map<String, List<String>>,
     isNow: Boolean,
     fit: Fit,
@@ -515,7 +554,7 @@ private fun LessonRow(
         // Ширины хватает на «09:00–10:30» одной строкой: время, переносимое
         // пополам, читается как опечатка. На узком виджете диапазон не влезает —
         // тогда показываем только начало пары.
-        Column(modifier = GlanceModifier.width(if (fit.narrow) 48.dp else 72.dp)) {
+        Column(modifier = GlanceModifier.width((if (fit.narrow) 48.dp else 72.dp) * fit.scale)) {
             // У текущей пары номер уступает место словам: номер и так виден по
             // времени рядом, а «идёт сейчас» ищут глазами первым. Строка та же,
             // поэтому высота пары не меняется.
@@ -557,20 +596,22 @@ private fun LessonRow(
                     textDecoration = if (lesson.isCancelled) TextDecoration.LineThrough else null,
                 ),
             )
-            Details(lesson, colors)
+            Details(lesson, day, colors)
         }
     }
 }
 
 @Composable
-private fun Details(lesson: LessonDto, colors: Palette) {
+private fun Details(lesson: LessonDto, day: LocalDate, colors: Palette) {
     // Одной строкой, а не тремя. Раньше тип, место и преподаватель занимали по
     // строке каждый, пара выходила в четыре строки высотой, и в виджет помещалась
     // одна — при том что смотрят в него ради двух ближайших.
     val parts = buildList {
         if (lesson.isCancelled) add(lesson.note?.let { "отменена — $it" } ?: "отменена")
-        kindName(lesson.kind)?.let { add(it) }
+        // Место — раньше типа: строка одна, и тип вытеснял кабинет в
+        // многоточие (третий аудит, В7 прогона 2).
         add(if (lesson.isOnline) onlineLabel(lesson) else roomLabel(lesson.room) ?: "не указано")
+        kindName(lesson.kind)?.let { add(it) }
         // В расписании преподавателя вместо его имени — группы, которым читается
         // пара: сам он и так знает, кто ведёт.
         (lesson.groups ?: lesson.teachers.firstOrNull()?.let(::surnameOnly))?.let { add(it) }
@@ -578,46 +619,68 @@ private fun Details(lesson: LessonDto, colors: Palette) {
     if (parts.isEmpty()) return
 
     val line = GlanceModifier.fillMaxWidth()
+    val context = LocalContext.current
+    // Ссылка на чужой адрес одним нажатием не копируется: без хоста и без
+    // пометки её вставляли в браузер, не глядя. Нажатие ведёт на экран пары,
+    // где хост назван (третий аудит, М40 прогона 1).
+    val foreign = lesson.url?.let { !isKnownWebinar(it) } == true
     Text(
         // Значок впереди строки, а не в хвосте: строка одна и обрезается
         // справа, так что длинная фамилия преподавателя утаскивала за край
         // единственную кнопку, ради которой на пару и нажимают.
-        if (lesson.url != null) "⧉  " + parts.joinToString(" · ") else parts.joinToString(" · "),
+        when {
+            foreign -> "⚠ чужой адрес · " + parts.joinToString(" · ")
+            lesson.url != null -> "⧉  " + parts.joinToString(" · ")
+            else -> parts.joinToString(" · ")
+        },
         maxLines = 1,
         style = TextStyle(
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             color = when {
-                lesson.isCancelled -> colors.error
+                lesson.isCancelled || foreign -> colors.error
                 lesson.isOnline -> colors.accent
                 else -> colors.text
             },
         ),
-        modifier = lesson.url?.let { url ->
-            val context = LocalContext.current
-            line.clickable(actionStartActivity(CopyLinkActivity.intent(context, url)))
-        } ?: line,
+        modifier = when {
+            foreign -> line.clickable(actionStartActivity(openDay(context, day)))
+            lesson.url != null ->
+                line.clickable(actionStartActivity(CopyLinkActivity.intent(context, lesson.url)))
+            else -> line
+        },
     )
 }
 
+/**
+ * Надпись вместо пар. [open] — нажатие открывает приложение, а не обновляет:
+ * когда обновлять нечего (группа не выбрана).
+ */
 @Composable
-internal fun MissingHint(text: String, colors: Palette, sourceUrl: String? = null) {
+internal fun MissingHint(
+    text: String,
+    colors: Palette,
+    sourceUrl: String? = null,
+    open: androidx.glance.action.Action? = null,
+) {
     Column(
         modifier = GlanceModifier
             .fillMaxWidth()
-            .clickable(actionRunCallback<RefreshAction>()),
+            .clickable(open ?: actionRunCallback<RefreshAction>()),
     ) {
         Text(
             text,
             style = TextStyle(fontSize = 13.sp, color = colors.textDim),
             modifier = GlanceModifier.padding(vertical = 8.dp),
         )
-        if (sourceUrl == null) {
+        // «Нажмите, чтобы обновить» под «откройте приложение» спорило с ним
+        // самим (М14 прогона 2).
+        if (open == null && sourceUrl == null) {
             Text(
                 "нажмите, чтобы обновить",
                 style = TextStyle(fontSize = 11.sp, color = colors.accent),
             )
-        } else {
+        } else if (sourceUrl != null) {
             // Второй строкой ровно одна подсказка, а не две: обновление
             // здесь уже ничего не изменит — сервер сказал всё, что знает.
             // На узком виджете третья строка к тому же не поместилась бы.

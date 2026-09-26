@@ -12,7 +12,6 @@ import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import androidx.glance.appwidget.updateAll
 import ru.whensclass.AppContainer
 import ru.whensclass.notify.LessonAlarms
 import ru.whensclass.widget.NextLessonWidget
@@ -36,20 +35,23 @@ object MidnightUpdater {
      * Ближайший момент, когда виджет должен перерисоваться.
      *
      * Начала и концы пар берутся из сетки звонков, лежащей вместе с расписанием.
-     * Если её нет, остаётся полночь — ждать больше нечего.
+     * Если её нет, остаётся полночь — ждать больше нечего. И момент, когда
+     * данные станут несвежими: время в шапках краснеет в нём, а не на
+     * следующем звонке или в полночь (третий аудит, М16 прогона 1).
      */
     suspend fun nextMoment(context: Context): LocalDateTime {
-        val bells = runCatching {
-            val state = AppContainer.get(context).store.widgetState()
-            ScheduleWidget.parse(state.scheduleJson)?.bells
-        }.getOrNull().orEmpty()
-        return ru.whensclass.widget.nextTick(bells, ru.whensclass.widget.collegeNow())
+        val state = runCatching { AppContainer.get(context).store.widgetState() }.getOrNull()
+        val bells = state?.let { ScheduleWidget.parse(it.scheduleJson)?.bells }.orEmpty()
+        val staleAt = state?.fetchedAt?.takeIf { it > 0 }?.let {
+            java.time.Instant.ofEpochMilli(it).plus(ru.whensclass.widget.STALE_AFTER)
+                .atZone(ru.whensclass.widget.COLLEGE_ZONE).toLocalDateTime()
+        }
+        return ru.whensclass.widget.nextTick(bells, ru.whensclass.widget.collegeNow(), staleAt)
     }
 
     suspend fun schedule(context: Context) {
         val manager = context.getSystemService(AlarmManager::class.java) ?: return
-        val at = nextMoment(context)
-            .atZone(ru.whensclass.widget.COLLEGE_ZONE).toInstant().toEpochMilli()
+        val at = ru.whensclass.widget.millisOf(nextMoment(context))
         // Точное время, если разрешено: смысл будильника в том, чтобы подсветка
         // появлялась вместе со звонком, а не когда система сочтёт удобным.
         if (LessonAlarms.exactAllowed(context)) {

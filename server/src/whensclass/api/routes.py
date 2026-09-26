@@ -1,7 +1,7 @@
 """Эндпоинты API.
 
-Тела ответов собираются заранее, в момент разбора таблицы, — запрос виджета
-отдаёт готовые байты. ETag считается по этим байтам, поэтому повторный разбор
+Тела ответов собираются на каждый запрос из снимка в памяти — это десятки
+миллисекунд. ETag считается по байтам тела, поэтому повторный разбор
 неизменившейся таблицы не заставляет телефон качать то же самое.
 """
 
@@ -14,11 +14,14 @@ import json
 from fastapi import APIRouter, Query, Request, Response
 
 from ..config import settings
+from ..domain.teachers import spelling_twin
 from ..service.bells import load_bells
 from ..service.refresher import state_dir
 from .releases import latest_release
 from .etag import etag_for, matches
 from .payloads import (
+    FILLED_SHARE,
+    filling,
     groups_payload,
     meta_payload,
     schedule_payload,
@@ -29,6 +32,10 @@ from .payloads import (
 # GET и HEAD: nginx пропускает оба, а сторожа по коду ответа ходят HEAD-ом —
 # на @router.get служба отвечала им 405.
 router = APIRouter()
+
+
+# Лист кончился больше этого назад — каникулы (канарейка — так же).
+HOLIDAY = dt.timedelta(days=7)
 
 
 def _today() -> dt.date:
@@ -88,19 +95,36 @@ def healthz(request: Request) -> Response:
     store, refresher = _state(request)
     snapshot = store.snapshot
     today = _today()
-    reason = None
+    reason = note = None
     if snapshot is None:
         reason = "расписание ещё не загружено"
     elif refresher.status != "ok":
         reason = f"не обновляется: {refresher.last_error or refresher.status}"
     else:
         coverage = snapshot.coverage
+        busy, fullest = filling(snapshot)
+        if coverage and today > coverage[1] + HOLIDAY:
+            # Лист кончился больше недели назад, а нового нет — каникулы, а не
+            # авария: раньше 503 держался все учебные дни лета (третий аудит,
+            # М88 прогона 2). 200, но с пометкой.
+            note = f"лист кончился {coverage[1]}, нового нет — похоже, каникулы"
         # Воскресений в листах нет — это не повод для тревоги.
-        if today.weekday() != 6 and coverage and not (coverage[0] <= today <= coverage[1]):
+        elif today.weekday() != 6 and coverage and not (coverage[0] <= today <= coverage[1]):
             reason = f"лист покрывает {coverage[0]}—{coverage[1]}, а сегодня {today}"
+        elif today in snapshot.dates and busy[today] < FILLED_SHARE * fullest:
+            # Дата в листе есть, а пар почти ни у кого: каркас дат вписан
+            # заранее, а неделю колледж не дописал. Раньше это был 200 при
+            # «пар нет» у всех (третий аудит, В8 прогона 1). Так же выглядит
+            # и праздник — пусть человек глянет.
+            reason = (
+                f"сегодня пары вписаны у {busy[today]} групп из {len(snapshot.groups)} — "
+                "лист на сегодня не дописан или праздник"
+            )
     body = {"ok": reason is None, "status": refresher.status}
     if reason:
         body["reason"] = reason
+    elif note:
+        body["note"] = note
     return Response(
         content=json.dumps(body, ensure_ascii=False),
         status_code=200 if reason is None else 503,
@@ -129,7 +153,7 @@ def app_release(request: Request) -> Response:
         "versionName": release["versionName"],
         "url": f"{base}/download/{release['file']}",
     }
-    for key in ("size", "notes", "published"):
+    for key in ("size", "notes"):
         if release.get(key):
             body[key] = release[key]
     return _json_response(request, body, cache=False)
@@ -196,10 +220,26 @@ def teacher(
     if body is None:
         # Преподавателя переименовали в таблице — отвечаем за нового. В
         # ответе стоит его новый id, приложение перепишет выбор у себя.
-        renamed = refresher.renames.teacher(teacher_id)
+        renamed = (
+            refresher.renames.teacher(teacher_id) or store.teachers.aliases.get(teacher_id)
+        )
         if renamed:
             body = build(renamed)
-    if body is None and (name := store.known_teacher(teacher_id)):
+    if body is None and teacher_id in getattr(refresher.renames, "pending_teachers", {}):
+        # Книга ждёт подтверждения переименования: пустые дни «знакомого»
+        # телефон записывал поверх своих, слал «убрали пару» и снимал
+        # напоминания (третий аудит, В26 прогона 1), а 404 через час давал
+        # «вас больше нет» — вечером подтверждение ждёт ночи (М20). 503 —
+        # «временно»: телефон держит прежнее.
+        return _renaming_response()
+    name = store.known_teacher(teacher_id) if body is None else None
+    if name and spelling_twin(store.teachers, name):
+        # Колледж исправил опечатку в имени: тот же человек теперь под другим
+        # id, и пустые дни здесь 60 дней говорили бы «пар нет». 404 — и
+        # приложение предложит выбрать заново, человек найдёт себя под верным
+        # именем (третий аудит, В19 прогона 1).
+        name = None
+    if name:
         # В этом листе у преподавателя нет пар, но он был в прошлых — отпуск,
         # неделя без часов. Это «пар нет», а не «вас больше нет в таблице»
         # (второй аудит, В18).
@@ -212,6 +252,16 @@ def teacher(
         return Response(status_code=404, content='{"error":"преподаватель не найден"}',
                         media_type=JSON)
     return _json_response(request, body)
+
+
+def _renaming_response() -> Response:
+    """Старый id, чьё переименование книга ещё подтверждает: «временно», а
+    не «нет такого» — приложение держит прежнее расписание и не объявляет
+    «вас больше нет в таблице»."""
+    return Response(
+        status_code=503, content='{"error":"id, похоже, переименован — подтверждаю"}',
+        media_type=JSON, headers={"Retry-After": "1200"},
+    )
 
 
 @router.api_route("/v1/schedule/{group_id}", methods=["GET", "HEAD"])
@@ -246,6 +296,9 @@ def schedule(
         renamed = refresher.renames.group(group_id)
         if renamed:
             body = build(renamed)
+    if body is None and group_id in getattr(refresher.renames, "pending_groups", {}):
+        # Переименование ждёт подтверждения (М20): не 404, а «временно».
+        return _renaming_response()
     if body is None:
         return Response(status_code=404, content='{"error":"группа не найдена"}',
                         media_type=JSON)

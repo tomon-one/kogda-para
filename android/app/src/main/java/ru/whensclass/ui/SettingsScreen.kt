@@ -45,6 +45,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
@@ -79,6 +81,8 @@ fun SettingsScreen(
     notifyUpdates: Boolean,
     exactAlarms: Boolean,
     notifications: Boolean,
+    /** Что телефон делает с приложением помимо его настроек. */
+    phone: ru.whensclass.notify.PhoneState = ru.whensclass.notify.PhoneState(),
     onNotifyBefore: (Int) -> Unit,
     onNotifyEnabled: (Boolean) -> Unit,
     onNotifyChanges: (Boolean) -> Unit,
@@ -99,7 +103,7 @@ fun SettingsScreen(
     sheetUrl: () -> String?,
     onBack: () -> Unit,
 ) {
-    var askOwnTime by remember { mutableStateOf(false) }
+    var askOwnTime by rememberSaveable { mutableStateOf(false) }
     if (askOwnTime) {
         OwnTimeDialog(
             current = notifyBefore,
@@ -181,15 +185,18 @@ fun SettingsScreen(
 
         Section("Уведомления") {
             NotificationsDenied(notifications)
+            PhoneLimits(phone)
             SwitchRow("Напоминать о паре", notifyEnabled, onNotifyEnabled)
+            if (notifyEnabled && notifications && phone.lessonChannelOff) {
+                ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_LESSON, "Напоминания о паре")
+            }
             if (notifyEnabled) {
                 // Обещание должно совпадать с поведением: напоминаем не о
                 // каждой паре, и человек вправе знать об этом до того, как
                 // решит, что напоминания сломались.
                 Text(
                     "О первой паре дня — всегда. О следующих — только если " +
-                        "напоминание успевает прийти после звонка с предыдущей: " +
-                        "посреди пары писать о следующей незачем, вы уже здесь.",
+                        "напоминание приходится на перемену, а не на пару.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 10.dp),
@@ -218,15 +225,23 @@ fun SettingsScreen(
                         onPick = { askOwnTime = true },
                     )
                 }
-                ExactAlarms(exactAlarms)
             }
+            // Не только при напоминаниях: звонок для виджетов — подсветка
+            // идущей пары — ждёт того же разрешения, а на Android 14+ его по
+            // умолчанию нет (третий аудит, М5 прогона 2).
+            ExactAlarms(exactAlarms, notifyEnabled)
 
             SwitchRow("Сообщать об изменениях", notifyChanges, onNotifyChanges)
+            if (notifyChanges && notifications && phone.changesChannelOff) {
+                ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_CHANGES, "Сообщения об изменениях")
+            }
             Text(
                 // Тот же выключатель гасит и уведомление о лежащем сервере —
                 // об этом молчали (второй аудит, М10).
-                "Отмены и замены на сегодня и завтра — и если наш сервер " +
-                    "не обновляется дольше двух часов.",
+                // И о пропаже соседней подгруппы — она идёт тем же
+                // выключателем (третий аудит, контроль 1 прогона 1).
+                "Отмены и замены на сегодня и завтра, пропажа подгруппы и сбой " +
+                    "сервера дольше двух часов.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -246,10 +261,9 @@ fun SettingsScreen(
                 // в разделе настроек это рассказ мимо дела.
                 // «Перед парой чаще» — это про сервер: телефон ходит за
                 // расписанием раз в час и при открытии (второй аудит, В9).
-                "Телефон забирает его раз в час и при каждом открытии, а наш " +
-                    "сервер перечитывает таблицу чаще — и перед каждой парой. " +
-                    "Берётся из общей таблицы колледжа — она всегда под рукой: " +
-                    "открывается на вашей колонке и сегодняшнем дне.",
+                "Телефон забирает его раз в час и при каждом открытии, сервер " +
+                    "читает таблицу колледжа чаще и перед каждой парой. Кнопка ниже " +
+                    "откроет таблицу на вашей колонке и сегодняшнем дне.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -298,13 +312,12 @@ fun SettingsScreen(
 
         Section("Ответственность") {
             Text(
-                "Расписание берётся из общей таблицы колледжа. Что написано там, " +
-                    "то и покажет приложение: за ошибки, замены и опоздавшие " +
-                    "обновления я не отвечаю.\n\n" +
-                    "Если однажды что-то сломается, я постараюсь починить, но сроков " +
-                    "не обещаю. Пропущенная пара остаётся на вашей совести, даже " +
-                    "если приложение в этот момент показывало ерунду. Сверяйтесь " +
-                    "с таблицей, когда это важно.",
+                "Что написано в таблице колледжа, то и покажет приложение: за " +
+                    "ошибки, замены и опоздавшие обновления автор не отвечает.\n\n" +
+                    "Если однажды что-то сломается, автор постарается починить, но " +
+                    "сроков не обещает. Пропущенная пара остаётся на вашей совести, " +
+                    "даже если приложение в этот момент показывало ерунду. " +
+                    "Сверяйтесь с таблицей, когда это важно.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -329,11 +342,20 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Text(
-                    "Скачается с сервера приложения.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (!phone.canInstall) {
+                    // Заранее: иначе системный запрет «установка из этого
+                    // источника» для самой «Когда пара?» выглядел подозрительно,
+                    // и осторожный человек отказывал (третий аудит, М70
+                    // прогона 2).
+                    Text(
+                        "В первый раз Android попросит разрешить «Когда пара?» установку " +
+                            "приложений: так она ставит обновление самой себе. Другие " +
+                            "приложения она не ставит.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
                 ActionButton(
                     label = if (installing) "Скачиваю…" else "Обновить приложение",
                     onClick = onUpdate,
@@ -380,12 +402,12 @@ fun SettingsScreen(
 
         Section("О приложении") {
             Text(
-                "Неофициальное приложение для студентов НГОК.",
+                "Неофициальное приложение для студентов и преподавателей НГОК.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Link("Нашли ошибку? Напишите мне в Telegram", "https://t.me/toomonn")
+            Link("Нашли ошибку? Напишите автору в Telegram", "https://t.me/toomonn")
             ReportLink(loadDiagnostics, modifier = Modifier.fillMaxWidth())
             Link("GitHub автора", "https://github.com/tomon-one")
             Text(
@@ -489,7 +511,10 @@ private fun MinutesChip(
         shape = RoundedCornerShape(10.dp),
         color = if (selected) MaterialTheme.colorScheme.primary
         else MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.padding(end = 6.dp, bottom = 6.dp).clickable(onClick = onPick),
+        // Выбранность — не только цветом: экранный чтец говорил одно число
+        // (третий аудит, М19 прогона 2).
+        modifier = Modifier.padding(end = 6.dp, bottom = 6.dp)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onPick),
     ) {
         Text(
             label,
@@ -561,7 +586,7 @@ private fun ThemeOption(
  * До Android 12 разрешения не существовало — там раздел просто не нужен.
  */
 @Composable
-private fun ExactAlarms(allowed: Boolean) {
+private fun ExactAlarms(allowed: Boolean, reminders: Boolean) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val context = LocalContext.current
     val open = {
@@ -581,18 +606,20 @@ private fun ExactAlarms(allowed: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text("Точные уведомления", style = MaterialTheme.typography.bodyLarge)
+        Text("Точное время", style = MaterialTheme.typography.bodyLarge)
         Row(verticalAlignment = Alignment.CenterVertically) {
             MinimalCheck(selected = allowed, modifier = Modifier.padding(end = 10.dp))
             ExternalMark(color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
+    val what = if (reminders) "напоминание и подсветку на виджетах" else "подсветку на виджетах"
     Text(
         if (allowed) {
-            "Напоминание придёт минута в минуту."
+            if (reminders) "Напоминание придёт минута в минуту, подсветка на виджетах сменится со звонком."
+            else "Подсветка идущей пары на виджетах сменится со звонком."
         } else {
-            "Система вправе отложить напоминание, экономя батарею. Нажмите — " +
-                "откроются настройки телефона, разрешение выдаётся там."
+            "Без него система может сдвинуть $what. Нажмите — разрешение " +
+                "выдаётся в настройках телефона."
         },
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -607,6 +634,82 @@ private fun ExactAlarms(allowed: Boolean) {
  * его нет. Спрашиваем разрешение при первом запуске, но отказ надо пережить —
  * значит нужен путь назад.
  */
+/**
+ * Канал выключен в настройках телефона — отдельно от приложения целиком:
+ * «Больше не показывать» на уведомлении гасит только его, и выключатель
+ * здесь стоял «вкл» при молчащих уведомлениях (третий аудит, М23 прогона 2).
+ */
+@Composable
+private fun ChannelOff(channel: String, what: String) {
+    val context = LocalContext.current
+    Column(modifier = Modifier.padding(bottom = 8.dp)) {
+        Text(
+            "$what выключены в настройках телефона — не придёт ни одно.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+        ActionButton(
+            label = "Включить",
+            onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            .putExtra(Settings.EXTRA_CHANNEL_ID, channel)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+            },
+        )
+    }
+}
+
+/**
+ * Ограничения телефона, которых приложение не выбирало: фон, экономия
+ * трафика, часовой пояс. Раньше о них молчали, и при «всё включено»
+ * напоминания и отмены не приходили (третий аудит, В8 и М12 прогона 2).
+ */
+@Composable
+private fun PhoneLimits(phone: ru.whensclass.notify.PhoneState) {
+    val context = LocalContext.current
+    if (phone.backgroundLimits.isNotEmpty()) {
+        Column(modifier = Modifier.padding(bottom = 8.dp)) {
+            Text(
+                "Телефон ограничивает приложение",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.error,
+            )
+            Text(
+                phone.backgroundLimits.joinToString("; ").replaceFirstChar { it.uppercase() } + ". " +
+                    "Напоминания, часовое обновление и сообщения об отменах могут не приходить.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            ActionButton(
+                label = "Открыть настройки приложения",
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}"),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }
+                },
+            )
+        }
+    }
+    phone.zoneWarning?.let {
+        Text(
+            it,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+    }
+}
+
 @Composable
 private fun NotificationsDenied(allowed: Boolean) {
     if (allowed) return

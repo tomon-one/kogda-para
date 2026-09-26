@@ -35,6 +35,9 @@ object Notifications {
     // изменениях перезаписывало непрочитанное о сбое и наоборот (второй
     // аудит, М12).
     private const val ID_SERVER = 4
+    // Своё для «подгруппы нет в таблице»: с общим ID_CHANGES оно затирало
+    // непрочитанное «Расписание изменилось» (третий аудит, М15 прогона 1).
+    private const val ID_SUBGROUP = 5
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -50,7 +53,9 @@ object Notifications {
                 CHANNEL_CHANGES,
                 "Изменения в расписании",
                 NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply { description = "Отмены, переносы и новые пары" },
+            // Этим каналом идут и сбой сервера, и пропажа подгруппы: выключая
+            // его, человек должен знать, что выключает.
+            ).apply { description = "Отмены и замены, пропажа подгруппы, сбои сервера" },
         )
         manager.createNotificationChannel(
             NotificationChannel(
@@ -82,14 +87,47 @@ object Notifications {
         show(context, CHANNEL_LESSON, ID_LESSON, title, text, day)
     }
 
-    fun changes(context: Context, title: String, text: String) {
-        show(context, CHANNEL_CHANGES, ID_CHANGES, title, text, day = null)
+    /**
+     * `until` — когда снять само: новость про сегодняшний день к полуночи
+     * устаревает, и наутро висящее «Завтра: добавилась пара» читалось бы как
+     * новость о послезавтра (третий аудит, М71 прогона 2).
+     */
+    fun changes(context: Context, title: String, text: String, until: Long? = null) {
+        show(context, CHANNEL_CHANGES, ID_CHANGES, title, text, day = null, until = until)
     }
 
-    /** Сервер лежит дольше двух часов — канал тот же, что у изменений, id свой. */
-    fun serverDown(context: Context, title: String, text: String) {
-        show(context, CHANNEL_CHANGES, ID_SERVER, title, text, day = null)
+    fun subgroupGone(context: Context, title: String, text: String) {
+        show(context, CHANNEL_CHANGES, ID_SUBGROUP, title, text, day = null)
     }
+
+    /**
+     * Сервер лежит дольше двух часов — канал тот же, что у изменений, id свой.
+     * true — показано: засчитывать сбой объявленным можно только тогда, иначе
+     * после выдачи разрешения посреди сбоя уведомление не приходило никогда
+     * (третий аудит, М32 прогона 1).
+     */
+    fun serverDown(context: Context, title: String, text: String): Boolean =
+        show(context, CHANNEL_CHANGES, ID_SERVER, title, text, day = null) && !channelOff(context, CHANNEL_CHANGES)
+
+    /**
+     * Сервер починился — снять «не обновляется»: оно висело в шторке рядом со
+     * свежими данными сколько угодно (М8 прогона 2).
+     */
+    fun serverBack(context: Context) {
+        runCatching { NotificationManagerCompat.from(context).cancel(ID_SERVER) }
+    }
+
+    /** Висит ли непрочитанное «Расписание изменилось». */
+    fun changesShown(context: Context): Boolean = runCatching {
+        context.getSystemService(NotificationManager::class.java)
+            ?.activeNotifications?.any { it.id == ID_CHANGES } == true
+    }.getOrDefault(false)
+
+    /** Канал выключен в настройках телефона: notify() туда система молча отбрасывает. */
+    fun channelOff(context: Context, channel: String): Boolean = runCatching {
+        context.getSystemService(NotificationManager::class.java)
+            ?.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE
+    }.getOrDefault(false)
 
     /**
      * Нажатие открывает настройки на кнопке установки — идти искать не надо.
@@ -98,6 +136,10 @@ object Notifications {
     fun newVersion(context: Context, title: String, text: String): Boolean =
         show(context, CHANNEL_UPDATE, ID_UPDATE, title, text, day = null, update = true)
 
+    // Разрешение проверяет allowed() в первой строке, а SecurityException, если
+    // его отберут между проверкой и показом, ловит runCatching: lint видит
+    // только вызов notify.
+    @android.annotation.SuppressLint("MissingPermission")
     private fun show(
         context: Context,
         channel: String,
@@ -106,12 +148,18 @@ object Notifications {
         text: String,
         day: String?,
         update: Boolean = false,
+        until: Long? = null,
     ): Boolean {
         if (!allowed(context)) return false
         ensureChannels(context)
 
         val intent = Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            // SINGLE_TOP — живой экран получает onNewIntent, а не
+            // пересоздаётся (третий аудит, М32 прогона 2).
+            .addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
             .putExtra(MainActivity.EXTRA_DAY, day)
             .putExtra(MainActivity.EXTRA_UPDATE, update)
         val pending = PendingIntent.getActivity(
@@ -121,7 +169,9 @@ object Notifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val notification = NotificationCompat.Builder(context, channel)
+        val builder = NotificationCompat.Builder(context, channel)
+        until?.let { builder.setTimeoutAfter((it - System.currentTimeMillis()).coerceAtLeast(60_000L)) }
+        val notification = builder
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(text)

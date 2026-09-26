@@ -13,7 +13,10 @@ from whensclass.parser.csv_schedule import FIXTURE, parse_csv
 
 class FakeStore:
     def __init__(self, snapshot, known=None):
+        from whensclass.domain.teachers import build_index
+
         self.snapshot = snapshot
+        self.teachers = build_index(snapshot) if snapshot is not None else None
         self.generated = dt.datetime(2026, 9, 7, 3, 32, 11, tzinfo=dt.timezone.utc)
         self.known = known or {}
 
@@ -86,9 +89,14 @@ def test_schedule_points_into_the_sheet(client):
     assert all(isinstance(day["row"], int) and day["row"] > 1 for day in body["days"])
 
 
-def test_meta_points_at_the_sheet_of_today(client):
+def test_meta_points_at_the_sheet_of_today(client, monkeypatch):
+    from whensclass.api import routes
+
+    # Воскресенье 13.09 в фикстуру не попадает — берётся ближайший день, с того
+    # же листа. Раньше «сегодня» было 08.09, внутри фикстуры, и запасной поиск
+    # ближайшего не проверялся (третий аудит, М60 прогона 2).
+    monkeypatch.setattr(routes, "_today", lambda: dt.date(2026, 9, 13))
     body = client.get("/v1/meta").json()
-    # Сегодня в фикстуру не попадает, берётся ближайший день — с того же листа.
     assert body["src_url"].endswith("#gid=656498718")
 
 
@@ -171,6 +179,11 @@ def test_health_is_503_when_stale_or_today_is_uncovered(fixture_csv, monkeypatch
     assert client.get("/healthz").status_code == 503
     monkeypatch.setattr(routes, "_today", lambda: dt.date(2026, 9, 13))
     assert client.get("/healthz").status_code == 200
+    # Лист кончился больше недели назад — каникулы: 200 с пометкой, а не 503
+    # все учебные дни лета (третий аудит, М88 прогона 2).
+    monkeypatch.setattr(routes, "_today", lambda: dt.date(2026, 9, 21))
+    holiday = client.get("/healthz")
+    assert holiday.status_code == 200 and "каникулы" in holiday.json()["note"]
 
 
 def test_empty_store_answers_503(fixture_csv):
@@ -263,3 +276,147 @@ def test_watchdogs_may_use_head(client):
     """nginx пропускает HEAD, а служба на @router.get отвечала на него 405."""
     assert client.head("/v1/meta").status_code == 200
     assert client.head("/v1/schedule/isp-924-2?from=2026-09-07&days=3").status_code == 200
+
+
+def test_known_teacher_without_lessons_gets_free_days_but_fixed_typo_gets_404(fixture_csv):
+    """Знакомый преподаватель без пар в листе (отпуск) — «пар нет», не 404
+    (второй аудит, В18). Но если колледж исправил опечатку в его имени и тот
+    же человек с парами стоит под другим id, пустые дни 60 дней говорили бы
+    «пар нет»: тогда 404, и приложение предложит выбрать заново (третий
+    аудит, В19 прогона 1)."""
+    snapshot = parse_csv(fixture_csv, "расписание групп 01.-05.09", FIXTURE)
+    app = FastAPI()
+    app.include_router(router)
+    store = FakeStore(snapshot)
+    real = next(iter(store.teachers.names.values()))
+    surname, *rest = real.split()
+    typo = " ".join([surname, *(w[0] + "ъ" + w[1:] for w in rest)])
+    store.known = {"otpusk-o-o": "Отпусков Олег Олегович", "typo-id": typo}
+    app.state.store = store
+    app.state.refresher = FakeRefresher()
+    client = TestClient(app)
+
+    away = client.get("/v1/teacher/otpusk-o-o?from=2026-09-07&days=3")
+    assert away.status_code == 200
+    assert all(day["l"] == [] for day in away.json()["days"])
+    assert client.get("/v1/teacher/typo-id?from=2026-09-07&days=3").status_code == 404
+
+
+def test_health_is_503_when_today_is_only_a_skeleton(fixture_csv):
+    """Третий аудит, В8 прогона 1: дата сегодня в листе есть (каркас вписан
+    заранее), а пар почти ни у кого — это не «здоров», хотя статус ok."""
+    snapshot = parse_csv(fixture_csv, "расписание групп 01.-05.09", FIXTURE)
+    today = dt.date(2026, 9, 8)
+    keep = snapshot.groups[0].id
+    for gid, by_date in snapshot.schedule.items():
+        if gid != keep:
+            by_date.pop(today, None)
+    app = FastAPI()
+    app.include_router(router)
+    app.state.store = FakeStore(snapshot)
+    app.state.refresher = FakeRefresher()
+    response = TestClient(app).get("/healthz")
+    assert response.status_code == 503
+    assert "не дописан" in response.json()["reason"]
+
+
+def test_id_waiting_for_rename_confirmation_is_503_not_free_days_or_404(fixture_csv):
+    """Третий аудит, В26 прогона 1: переименование, которое книга распознала,
+    40 минут ждёт подтверждения — и по старому id шли пустые дни. Телефон
+    писал их поверх своих и слал «убрали пару». А 404 через час давал «вас
+    больше нет» — вечером подтверждение ждёт ночи (М20). Теперь «временно»."""
+    snapshot = parse_csv(fixture_csv, "расписание групп 01.-05.09", FIXTURE)
+    app = FastAPI()
+    app.include_router(router)
+    store = FakeStore(snapshot, known={"otpusk-o-o": "Отпусков Олег Олегович"})
+    app.state.store = store
+
+    class Renaming(FakeRenames):
+        pending_teachers = {"otpusk-o-o": {"to": "otpuskov-o-o", "seen": 1}}
+        pending_groups = {"isp-924-2-staroe": {"to": "isp-924-2", "seen": 1}}
+
+    refresher = FakeRefresher()
+    refresher.renames = Renaming()
+    app.state.refresher = refresher
+    client = TestClient(app)
+    assert client.get("/v1/teacher/otpusk-o-o?from=2026-09-07&days=3").status_code == 503
+    assert client.get("/v1/schedule/isp-924-2-staroe?from=2026-09-07").status_code == 503
+    assert client.get("/v1/schedule/nikogda-ne-bylo?from=2026-09-07").status_code == 404
+
+
+# --- Третий аудит, прогон 2: В11 и В12 ---------------------------------------
+
+def test_cancelled_lesson_carries_x_and_c(client, fixture_csv):
+    """В11 прогона 2: признаки отмены и причины в JSON не проверял ни один тест —
+    выброси их, и отменённые пары у всех пришли бы как обычные."""
+    snapshot = parse_csv(fixture_csv, "расписание групп 01.-05.09", FIXTURE)
+    gid, day, lesson = next(
+        (gid, day, x)
+        for gid, by_date in snapshot.schedule.items()
+        for day, lessons in by_date.items()
+        for x in lessons
+        if x.cancelled and x.note
+    )
+    body = client.get(f"/v1/schedule/{gid}?from={day}&days=1").json()
+    [sent] = [x for x in body["days"][0]["l"] if x["n"] == lesson.number and x.get("x")]
+    assert sent["x"] == 1 and sent["c"] == lesson.note
+
+
+def test_routes_cut_the_unpublished_tail_by_today(monkeypatch):
+    """В12 прогона 2: убери today=_today() из маршрутов — и починка 24.09
+    (недописанная неделя — «ещё не опубликовано») пропадала молча."""
+    from whensclass.api import routes
+    from whensclass.domain.models import GroupRef, Lesson, Snapshot
+
+    week = [dt.date(2026, 9, 21) + dt.timedelta(days=d) for d in range(6)]
+    nxt = [d + dt.timedelta(days=7) for d in week]
+    refs = [GroupRef(name=f"Г-{n}", id=f"g-{n}", column=2 + 4 * n) for n in range(4)]
+    snap = Snapshot(sheet_title="лист", groups=refs, dates=week + nxt)
+    lesson = Lesson(number=1, subject="Физика", teachers=("Иванов И. И.",))
+    for n, ref in enumerate(refs):
+        snap.schedule[ref.id] = {d: [lesson] for d in week + (nxt if n == 0 else [])}
+    monkeypatch.setattr(routes, "_today", lambda: dt.date(2026, 9, 24))
+    app = FastAPI()
+    app.include_router(router)
+    app.state.store = FakeStore(snap)
+    app.state.refresher = FakeRefresher()
+    client = TestClient(app)
+    body = client.get("/v1/schedule/g-2?from=2026-09-21&days=13").json()
+    assert body["cov"] == ["2026-09-21", "2026-09-26"]
+    teacher = client.get("/v1/teacher/ivanov-i-i?from=2026-09-21&days=13").json()
+    assert teacher["cov"] == ["2026-09-21", "2026-09-26"]
+
+
+def test_teacher_route_follows_the_rename_book(fixture_csv, monkeypatch):
+    """В12 прогона 2: обращение /v1/teacher к книге переименований тоже не было
+    закреплено: старый id отвечает расписанием нового, в ответе — новый g."""
+    snapshot = parse_csv(fixture_csv, "расписание групп 01.-05.09", FIXTURE)
+    app = FastAPI()
+    app.include_router(router)
+    store = FakeStore(snapshot)
+    app.state.store = store
+    real = next(iter(store.teachers.names))
+
+    class Book(FakeRenames):
+        teachers = {"old-teacher": real}
+
+    refresher = FakeRefresher()
+    refresher.renames = Book()
+    app.state.refresher = refresher
+    body = TestClient(app).get("/v1/teacher/old-teacher?from=2026-09-07&days=3")
+    assert body.status_code == 200 and body.json()["g"] == real
+
+
+def test_broken_snapshot_on_disk_falls_back_to_the_previous(tmp_path, fixture_csv):
+    """Третий аудит, М46 прогона 2: snapshot.prev.json писался на каждом
+    обновлении и не читался ни разу. Испорчен основной — поднимается прежний."""
+    from whensclass.storage.snapshot_store import SnapshotStore
+
+    store = SnapshotStore(tmp_path)
+    snapshot = parse_csv(fixture_csv, "лист", FIXTURE)
+    generated = dt.datetime(2026, 9, 7, 3, 32, tzinfo=dt.timezone.utc)
+    store.put(snapshot, generated)
+    store.put(snapshot, generated + dt.timedelta(minutes=20))
+    (tmp_path / "snapshot.json").write_text("{обрыв записи", "utf-8")
+    again = SnapshotStore(tmp_path)
+    assert again.load() is True and again.generated == generated

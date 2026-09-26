@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +57,10 @@ fun WelcomeScreen(onContinue: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            // Отступ от строки состояния и навигации: у приветствия нет
+            // Scaffold, и при enableEdgeToEdge логотип уходил под часы (третий
+            // аудит, М21 прогона 2).
+            .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.Center,
@@ -83,14 +88,17 @@ fun WelcomeScreen(onContinue: () -> Unit) {
             "Сделано студентом для студентов",
             AnnotatedString("Колледж к нему отношения не имеет."),
         )
-        Point("Расписание не наше", scheduleSourceText())
+        Point("Расписание — колледжа", scheduleSourceText())
         Point(
-            "Ничего о вас не собираем",
+            "Приложение о вас ничего не собирает",
             AnnotatedString(
                 // У преподавателя на сервер уходит его имя из таблицы: обещать
                 // «только название группы» — неправда (второй аудит, М11).
-                "Ни номера, ни местоположения — только название группы, " +
-                    "а у преподавателя — его имя, как оно записано в таблице.",
+                // И подгруппа, и чьё чужое расписание смотрят — иначе его не
+                // взять (третий аудит, контроль 9 прогона 1).
+                "Серверу уходит только то, чьё расписание показать: группа и " +
+                    "подгруппа, у преподавателя — имя из таблицы. Ни номера, ни " +
+                    "местоположения.",
             ),
         )
 

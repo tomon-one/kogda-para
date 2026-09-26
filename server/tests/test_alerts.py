@@ -81,7 +81,7 @@ def test_failure_state_survives_restart_and_recovery_reports_duration(tmp_path, 
     assert refresher.failing_since is not None
     assert len(sent.bodies) == 1, "формат не самолечится — сказать сразу"
     saved = json.loads((tmp_path / "failing.json").read_text("utf-8"))
-    assert saved["alerted"] is True and saved["kind"] == "format"
+    assert saved["alerted"] is True and "format" in saved["alerted_kinds"]
 
     # Второй сбой того же рода — молчим, состояние держится.
     refresher._fail("формат таблицы изменился: снова", kind="format")
@@ -122,6 +122,7 @@ def test_network_blip_is_silent_until_half_an_hour(tmp_path, sent, fixture_csv):
     assert refresher.last_error == "таблица не прочиталась: ReadTimeout"
     # Полчаса спустя — уже повод.
     refresher.failing_since -= dt.timedelta(minutes=31)
+    refresher._fetch_since -= dt.timedelta(minutes=31)
     refresher._fail("таблица не прочиталась: ReadTimeout", kind="fetch",
                     public="таблица не прочиталась: ReadTimeout")
     assert len(sent.bodies) == 1

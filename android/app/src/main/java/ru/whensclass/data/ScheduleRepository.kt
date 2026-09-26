@@ -2,13 +2,16 @@ package ru.whensclass.data
 
 import android.content.Context
 import androidx.glance.appwidget.GlanceAppWidgetManager
-import androidx.glance.appwidget.updateAll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.NonCancellable
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import ru.whensclass.notify.LessonAlarms
@@ -54,6 +57,34 @@ internal data class Subject(
     val second: String?,
 )
 
+/**
+ * Записать ответ, только если он всё ещё про то, о чём спрашивали.
+ *
+ * Кто выбран сейчас, спрашиваем заново прямо перед записью, и всё, что пишет
+ * на телефон, — внутри [write]. Подгруппа входит в сравнение наравне с ролью и
+ * группой: запрос, начатый до её смены, приносил склейку с прежней соседкой и
+ * записывал её поверх новой. `null` — ответ чужой, записано ничего не было.
+ */
+internal suspend fun <T : Any> writeIfStillAsked(
+    asked: Subject,
+    current: suspend () -> Subject,
+    write: suspend () -> T,
+): T? = if (current() == asked) write() else null
+
+/**
+ * Строки уведомления об изменениях: непрочитанные прежние и новые, без
+ * прошедших дней и повторов, не больше [MAX_CHANGE_LINES] последних.
+ */
+internal fun mergeChanges(
+    pending: List<Pair<String, String>>,
+    fresh: List<Pair<String, String>>,
+    today: java.time.LocalDate,
+): List<Pair<String, String>> =
+    (pending + fresh).filter { it.first >= today.toString() }.distinct().takeLast(MAX_CHANGE_LINES)
+
+/** Больше строк шторка всё равно не покажет развёрнутой. */
+internal const val MAX_CHANGE_LINES = 8
+
 /** Что случилось при обновлении — приложению есть что показать, виджету нет. */
 sealed interface RefreshResult {
     data object Updated : RefreshResult
@@ -78,6 +109,7 @@ const val UNREACHABLE_BROKEN_AFTER_MILLIS = 30L * 60 * 1000
 /** Состояние, которое телефон ставит сам, когда сервер не отвечает. */
 const val STATUS_UNREACHABLE = "unreachable"
 
+
 class ScheduleRepository(
     private val context: Context,
     private val api: ScheduleApi,
@@ -100,7 +132,6 @@ class ScheduleRepository(
         .flowOn(Dispatchers.Default)
 
     val fetchedAt: Flow<Long> = store.fetchedAt
-    val groupName: Flow<String?> = store.groupName
 
     /**
      * Чьё расписание мы сейчас просим: роль, выбранный и соседняя подгруппа.
@@ -132,18 +163,34 @@ class ScheduleRepository(
      * Молчим, когда меняется что-то далёкое: про послезавтрашнюю замену
      * сообщать посреди пары — только раздражать.
      */
-    private suspend fun announceChanges(old: ScheduleDto?, fresh: ScheduleDto) {
+    private suspend fun announceChanges(old: ScheduleDto?, fresh: ScheduleDto, adopted: Boolean = false) {
         if (!store.notifyChangesEnabled()) return
         val today = ru.whensclass.widget.collegeToday()
         val soon = setOf(today.toString(), today.plusDays(1).toString())
-        val changes = ScheduleDiff.compare(old, fresh).filter { it.day in soon }
+        // Id сменил сервер (переименование), а не человек — это тот же субъект.
+        val changes = ScheduleDiff.compare(old, fresh, sameSubject = adopted.takeIf { it })
+            .filter { it.day in soon }
         if (changes.isEmpty()) return
 
-        val text = changes.joinToString("\n") { change ->
-            val when_ = if (change.day == today.toString()) "Сегодня" else "Завтра"
-            "$when_: ${change.text}"
+        // Непрочитанное прежнее не затираем: новое с тем же id заменяло его, и
+        // отмена, пришедшая утром, к вечеру пропадала (третий аудит, В19
+        // прогона 2). Прочитанное или смахнутое — начинаем заново.
+        val pending = if (Notifications.changesShown(context)) store.pendingChanges() else emptyList()
+        val lines = mergeChanges(pending, changes.map { it.day to it.text }, today)
+        store.putPendingChanges(lines)
+
+        // День — словами и датой, а не «Завтра»: уведомление висит в шторке до
+        // утра, и наутро «Завтра: добавилась пара» читалось как новость о
+        // послезавтра. Снимается само к концу последнего дня, о котором
+        // говорит (третий аудит, М71 прогона 2).
+        val text = lines.joinToString("\n") { (day, change) ->
+            val date = java.time.LocalDate.parse(day)
+            "${ru.whensclass.widget.formatDayTitleShort(date)}: $change"
         }
-        Notifications.changes(context, "Расписание изменилось", text)
+        val lastDay = lines.maxOf { java.time.LocalDate.parse(it.first) }
+        val until = lastDay.plusDays(1).atStartOfDay(ru.whensclass.widget.COLLEGE_ZONE)
+            .toInstant().toEpochMilli()
+        Notifications.changes(context, "Расписание изменилось", text, until)
     }
 
     /**
@@ -156,7 +203,10 @@ class ScheduleRepository(
      */
     private suspend fun announceStale(status: String?, sinceIso: String?) {
         if (status == "ok" || sinceIso == null) {
-            if (store.staleNotifiedFor() != null) store.setStaleNotifiedFor(null)
+            if (store.staleNotifiedFor() != null) {
+                store.setStaleNotifiedFor(null)
+                Notifications.serverBack(context)
+            }
             return
         }
         if (!store.notifyChangesEnabled()) return
@@ -164,14 +214,14 @@ class ScheduleRepository(
         val since = runCatching { java.time.Instant.parse(sinceIso) }.getOrNull() ?: return
         if (System.currentTimeMillis() - since.toEpochMilli() < STALE_NOTIFY_AFTER_MILLIS) return
         val silent = status == STATUS_UNREACHABLE
-        Notifications.serverDown(
+        val shown = Notifications.serverDown(
             context,
             if (silent) "Сервер расписания не отвечает" else "Сервер расписания не обновляется",
-            "Сбой у нас с ${ru.whensclass.widget.formatSince(sinceIso)}. " +
-                "Приложение показывает последнее, что пришло, — пары могли поменяться. " +
-                "Таблица колледжа открывается из настроек.",
+            "Сбой с ${ru.whensclass.widget.formatSince(sinceIso)}. " +
+                "На экране — последнее, что пришло; пары могли поменяться. " +
+                "Таблица колледжа — в приложении.",
         )
-        store.setStaleNotifiedFor(sinceIso)
+        if (shown) store.setStaleNotifiedFor(sinceIso)
     }
 
     /** Есть ли у телефона проверенный выход в интернет — тогда молчание сервера наше. */
@@ -211,10 +261,12 @@ class ScheduleRepository(
      * Не достучались до неё — показываем своё расписание как есть: без пары
      * соседей человек всё же обойдётся, а без своих пар — нет.
      */
-    private suspend fun withSecondGroup(mine: ScheduleDto, serverOk: Boolean): Merged {
+    private suspend fun withSecondGroup(
+        mine: ScheduleDto, serverOk: Boolean, from: java.time.LocalDate,
+    ): Merged {
         val second = store.currentSecondGroupId() ?: return Merged(mine, whole = true)
         val extra = try {
-            api.schedule(second, from = weekStart(), days = DAYS)
+            api.schedule(second, from = from, days = DAYS)
         } catch (error: HttpFailure) {
             // 404 при здоровом сервере — соседки больше нет в таблице. Раньше
             // это было неотличимо от сети: пары соседки молча пропадали, а
@@ -253,35 +305,57 @@ class ScheduleRepository(
         val secondGone: String? = null,
     )
 
-    suspend fun groups(): List<GroupDto> = withContext(Dispatchers.IO) {
-        val cached = store.groupsJson.first()
-        val fromNetwork = runCatching { api.groups() }.getOrNull()
-        if (fromNetwork != null) {
-            store.putGroups(json.encodeToString(fromNetwork))
-            return@withContext fromNetwork.groups
-        }
-        // Список групп открывается и без сети: выбрать группу в метро тоже надо.
-        cached?.let { runCatching { json.decodeFromString<GroupsDto>(it).groups }.getOrNull() }
+    /**
+     * Списки групп и преподавателей: сохранённый — сразу и без сети, свежий —
+     * следом. Раньше сохранённый брался только при ошибке сети, и в плохой
+     * сети спиннер крутился до минуты при списке на телефоне, хотя
+     * комментарий обещал обратное (третий аудит, М31 прогона 2).
+     */
+    suspend fun cachedGroups(): List<GroupDto> = withContext(Dispatchers.IO) {
+        store.groupsJson.first()
+            ?.let { runCatching { json.decodeFromString<GroupsDto>(it).groups }.getOrNull() }
             .orEmpty()
     }
 
-    /**
-     * Список преподавателей.
-     *
-     * Сначала отдаём сохранённый — экран открывается сразу и без сети, а
-     * свежий подтягиваем следом. Раньше он ехал по сети при каждом заходе на
-     * вкладку, и та заметно подтормаживала.
-     */
-    suspend fun teachers(): List<GroupDto> = withContext(Dispatchers.IO) {
-        val cached = store.teachersJson.first()
-            ?.let { runCatching { json.decodeFromString<TeachersDto>(it).teachers }.getOrNull() }
-        val fresh = runCatching { api.teachers() }.getOrNull()
-        if (fresh != null) {
-            store.putTeachers(json.encodeToString(fresh))
-            return@withContext fresh.teachers
-        }
-        cached.orEmpty()
+    /** Свежий список групп; null — сервер не ответил. */
+    suspend fun freshGroups(): List<GroupDto>? = withContext(Dispatchers.IO) {
+        val fresh = runCatching { api.groups() }.getOrNull() ?: return@withContext null
+        store.putGroups(json.encodeToString(fresh))
+        fresh.groups
     }
+
+    suspend fun cachedTeachers(): List<GroupDto> = withContext(Dispatchers.IO) {
+        store.teachersJson.first()
+            ?.let { runCatching { json.decodeFromString<TeachersDto>(it).teachers }.getOrNull() }
+            .orEmpty()
+    }
+
+    /** Свежий список преподавателей; null — сервер не ответил. */
+    suspend fun freshTeachers(): List<GroupDto>? = withContext(Dispatchers.IO) {
+        val fresh = runCatching { api.teachers() }.getOrNull() ?: return@withContext null
+        store.putTeachers(json.encodeToString(fresh))
+        fresh.teachers
+    }
+
+    /**
+     * Закреплённые — за переименованием. Id, которого нет в свежем списке,
+     * спрашиваем у сервера: по памяти о старом имени он отвечает под новым
+     * id, его и закрепляем. Раньше звёздочка молча пропадала, а старый id
+     * оставался в настройках навсегда (третий аудит, М11 прогона 2).
+     */
+    suspend fun followRenamedPins(groups: List<GroupDto>, teachers: List<GroupDto>) =
+        withContext(Dispatchers.IO) {
+            val groupIds = groups.map { it.id }.toSet()
+            for (old in store.pinnedGroups.first().filter { it !in groupIds }) {
+                val now = runCatching { api.schedule(old, days = 1).groupId }.getOrNull() ?: continue
+                if (now != old && now in groupIds) store.replacePinnedGroup(old, now)
+            }
+            val teacherIds = teachers.map { it.id }.toSet()
+            for (old in store.pinnedTeachers.first().filter { it !in teacherIds }) {
+                val now = runCatching { api.teacher(old, days = 1).groupId }.getOrNull() ?: continue
+                if (now != old && now in teacherIds) store.replacePinnedTeacher(old, now)
+            }
+        }
 
     /** Расписание преподавателя — берём по запросу, на телефоне не храним. */
     suspend fun teacherSchedule(teacherId: String): ScheduleDto? = withContext(Dispatchers.IO) {
@@ -295,19 +369,42 @@ class ScheduleRepository(
         val unchanged = !store.teacherMode() && store.currentGroupId() == group.id
         store.setTeacherMode(false)
         store.selectGroup(group.id, group.name, unchanged)
-        // Перерисовать сразу, не дожидаясь сети: смена роли стирает расписание,
-        // и до конца запроса виджет иначе показывает чужое — то, что осталось от
-        // прошлой роли. Если запрос не дойдёт, честнее «ещё не загружено».
-        updateWidgets()
-        refresh(force = true)
+        afterSelection()
     }
 
     /** Преподаватель выбрал себя — дальше всё работает как у студента. */
     suspend fun selectSelfAsTeacher(teacher: GroupDto) {
+        val unchanged = store.teacherMode() && store.teacherId.first() == teacher.id
         store.setTeacherMode(true)
-        store.selectTeacher(teacher.id, teacher.name)
+        store.selectTeacher(teacher.id, teacher.name, unchanged)
+        afterSelection()
+    }
+
+    /**
+     * Соседняя подгруппа выбрана или снята (`group` = null). Свои пары на
+     * телефоне остаются — без пар прежней соседки, — и без связи экран не
+     * пустеет (третий аудит, М1 прогона 2).
+     */
+    suspend fun selectSecondGroup(group: GroupDto?) {
+        val saved = schedule.first()
+        val ownOnly = saved?.takeIf { !store.teacherMode() }?.let { json.encodeToString(it.ownOnly()) }
+        store.setSecondGroup(group?.id, group?.name, ownOnly)
+        afterSelection()
+    }
+
+    /**
+     * После смены выбора: перерисовать сразу, переставить напоминания по тому,
+     * что теперь лежит на телефоне, и сходить за новым. Раньше будильники
+     * переставлялись только после удачного обновления, и без связи ближайшее
+     * напоминание приходило о паре прежней группы (третий аудит, М29 прогона
+     * 1). Не вышло — повторит фоновая работа, как только будет сеть.
+     */
+    private suspend fun afterSelection() {
         updateWidgets()
-        refresh(force = true)
+        LessonAlarms.reschedule(context)
+        if (refresh(force = true) is RefreshResult.Failed) {
+            ru.whensclass.work.SyncWorker.now(context)
+        }
     }
 
     /** Расписание группы — для просмотра чужого, без смены роли. */
@@ -323,12 +420,30 @@ class ScheduleRepository(
      * пусть виджет молча показывает прежнее, это лучше, чем сообщение об
      * ошибке вместо пар.
      */
-    suspend fun refresh(force: Boolean = false): RefreshResult = withContext(Dispatchers.IO) {
+    /**
+     * Обновления — по одному. Параллельные (двойное нажатие ⟳, часовой заход и
+     * открытие приложения разом) затирали флаги друг друга, а более старый
+     * ответ мог лечь поверх нового с обратным «изменилось» (третий аудит, М15
+     * прогона 2).
+     */
+    private val refreshLock = Mutex()
+
+    /** Идёт ли сейчас обновление. */
+    val refreshing: Boolean get() = refreshLock.isLocked
+
+    suspend fun refresh(force: Boolean = false): RefreshResult =
+        refreshLock.withLock { refreshOnce(force) }
+
+    private suspend fun refreshOnce(force: Boolean): RefreshResult = withContext(Dispatchers.IO) {
         val asked = subject()
         val teacherMode = asked.teacher
         val subject = asked.id
         val second = asked.second
         if (subject == null) return@withContext RefreshResult.NoGroup
+        // Неделя — одна на весь заход: запрос, начатый до полуночи воскресенья
+        // и кончившийся после, записывал окно прошлой недели с меткой новой
+        // (третий аудит, М18 прогона 1).
+        val from = weekStart()
         try {
             // Сохранённые дни начинаются с даты загрузки, поэтому со временем
             // сегодняшнего среди них может не оказаться — и виджет пустеет.
@@ -339,7 +454,11 @@ class ScheduleRepository(
                 // восьмым днём прошлого окна, gen на сервере тот же — и до
                 // первой правки таблицы приложение показывало один понедельник
                 // (второй аудит, М27).
-                store.windowFrom() != weekStart().toString()
+                store.windowFrom() != from.toString() ||
+                // Обрубок без пар соседки держался до следующей правки
+                // таблицы: gen тот же — «уже свежее» (третий аудит, В13
+                // прогона 1).
+                store.schedulePartial()
             // Состояние сервера спрашиваем всегда, даже когда идём за
             // расписанием напрямую. Раньше /v1/meta пропускался ровно в
             // тех случаях, ради которых состояние и нужно: при ручном
@@ -368,9 +487,9 @@ class ScheduleRepository(
             }
             val fresh = try {
                 if (teacherMode) {
-                    api.teacher(subject, from = weekStart(), days = DAYS)
+                    api.teacher(subject, from = from, days = DAYS)
                 } else {
-                    api.schedule(subject, from = weekStart(), days = DAYS)
+                    api.schedule(subject, from = from, days = DAYS)
                 }
             } catch (error: HttpFailure) {
                 // 404 при здоровом сервере — группы в таблице больше нет:
@@ -387,65 +506,91 @@ class ScheduleRepository(
                 throw error
             }
             store.clearNotFound()
+            // Ответил и сервер, и тот, кому не ответил /v1/meta: отметка «не
+            // отвечает» снимается любым удачным ответом (М12 прогона 1).
+            store.clearUnreachable()
             val merged = if (teacherMode) {
                 Merged(fresh, whole = true)
             } else {
-                withSecondGroup(fresh, serverOk = meta?.status == "ok")
+                withSecondGroup(fresh, serverOk = meta?.status == "ok", from = from)
             }
             val full = merged.schedule
 
             // Пока шёл запрос, человек мог сменить группу, роль или подгруппу.
             // Тогда пришедшее расписание — чужое, и записывать его нельзя: оно
             // молча возвращало на экран прежние пары поверх только что выбранных.
-            // Подгруппа входит в сравнение наравне с ролью и группой: запрос,
-            // начатый до её смены, приносил склейку с прежней соседкой и
-            // записывал её поверх новой.
-            if (subject() != asked) return@withContext RefreshResult.AlreadyFresh
+            // Всё, что пишет, — внутри writeIfStillAsked: сверку не забыть и не
+            // переставить за запись (третий аудит, В17 прогона 2).
+            writeIfStillAsked(asked, ::subject) {
+                // Ответ пришёл под другим id: группу или преподавателя переименовали
+                // в таблице, и сервер ответил по памяти о старом имени. Переписываем
+                // выбор у себя — после сверки, иначе она сочла бы его чужим.
+                val adopted = fresh.groupId != subject
+                if (adopted) {
+                    if (teacherMode) store.adoptTeacher(fresh.groupId, fresh.groupName)
+                    else store.adoptGroup(fresh.groupId, fresh.groupName)
+                }
+                merged.secondRenamed?.let { (id, name) -> store.adoptSecondGroup(id, name) }
+                merged.secondGone?.let { name ->
+                    // Не стираем выбор, а отмечаем: вернётся соседка — вернутся и
+                    // её пары (М41 прогона 1). Сказать — один раз, своим
+                    // уведомлением и только тому, кто просил сообщать (М15).
+                    if (store.markSecondGone() && store.notifyChangesEnabled()) {
+                        Notifications.subgroupGone(
+                            context,
+                            "Подгруппы $name сейчас нет в таблице",
+                            "Её пары пока не показываются и вернутся сами, когда она " +
+                                "появится. Если её переименовали — выберите заново в настройках.",
+                        )
+                    }
+                }
 
-            // Ответ пришёл под другим id: группу или преподавателя переименовали
-            // в таблице, и сервер ответил по памяти о старом имени. Переписываем
-            // выбор у себя — после сверки, иначе она сочла бы его чужим.
-            if (fresh.groupId != subject) {
-                if (teacherMode) store.adoptTeacher(fresh.groupId, fresh.groupName)
-                else store.adoptGroup(fresh.groupId, fresh.groupName)
-            }
-            merged.secondRenamed?.let { (id, name) -> store.adoptSecondGroup(id, name) }
-            merged.secondGone?.let { name ->
-                store.forgetSecondGroup()
-                Notifications.changes(
-                    context,
-                    "Подгруппы $name больше нет в таблице",
-                    "Её пары больше не показываются рядом с вашими. Если подгруппу " +
-                        "переименовали — выберите её заново в настройках.",
+                val previous = schedule.first()
+                val previousPartial = store.schedulePartial()
+                // Окна не было — снимок записан сборкой до 81-й, где обрубок не
+                // помечался: сравнивать с ним нельзя, «добавилась пара» было бы
+                // ложным (третий аудит, М43 прогона 1).
+                val comparable = store.windowFrom() != null
+                store.putSchedule(
+                    json.encodeToString(full), full.generatedAt,
+                    partial = !merged.whole, windowFrom = from.toString(),
                 )
-            }
-
-            val previous = schedule.first()
-            val previousPartial = store.schedulePartial()
-            store.putSchedule(
-                json.encodeToString(full), full.generatedAt,
-                partial = !merged.whole, windowFrom = weekStart().toString(),
-            )
-            updateWidgets()
-            // Об изменениях — только по сопоставимому. Обрубок без пар соседней
-            // подгруппы отличается от целого так же, как отмена: сравнивать
-            // целое с обрубком нельзя. Раньше обрубок записывался, а следующее
-            // целое объявляло давние пары соседки «добавившимися» (второй аудит,
-            // В10). Если прежнее — обрубок, сравниваем свои пары со своими: так
-            // и при долгой пропаже соседки об отменах говорим (В17).
-            when {
-                merged.secondGone != null -> Unit // соседку сняли: разница — её пары
-                previousPartial -> announceChanges(previous, fresh)
-                merged.whole -> announceChanges(previous, full)
-            }
-            LessonAlarms.reschedule(context)
-            // И будильник к звонку: он считается по сетке из снимка, а при
-            // первом запуске её ещё нет. Взведённый в WhensClassApp по пустой
-            // сетке, он не ставился вовсе — и подсветка «идёт сейчас» до
-            // следующего запуска процесса сама не появлялась.
-            MidnightUpdater.schedule(context)
-            RefreshResult.Updated
+                // Записанное — уже на телефоне. Объявить и переставить будильники
+                // надо и тогда, когда корутину отменили посреди (ушли из
+                // приложения): раньше это глоталось как Failed, изменение не
+                // объявлялось никогда, а будильник об отменённой паре срабатывал
+                // (третий аудит, М9 прогона 2).
+                withContext(NonCancellable) {
+                    updateWidgets()
+                    // Об изменениях — только по сопоставимому. Обрубок без пар
+                    // соседней подгруппы отличается от целого так же, как отмена:
+                    // сравнивать целое с обрубком нельзя. Раньше обрубок
+                    // записывался, а следующее целое объявляло давние пары соседки
+                    // «добавившимися» (второй аудит, В10). Если прежнее — обрубок
+                    // или соседка пропала, сравниваем свои пары со своими: так и
+                    // при её пропаже говорим об отменах своих (В17; М15 прогона 1).
+                    when {
+                        !comparable -> Unit
+                        previousPartial || merged.secondGone != null ->
+                            announceChanges(previous?.ownOnly(), fresh, adopted)
+                        merged.whole -> announceChanges(previous, full, adopted)
+                    }
+                    LessonAlarms.reschedule(context)
+                    // И будильник к звонку: он считается по сетке из снимка, а при
+                    // первом запуске её ещё нет. Взведённый в WhensClassApp по
+                    // пустой сетке, он не ставился вовсе — и подсветка «идёт
+                    // сейчас» до следующего запуска процесса сама не появлялась.
+                    MidnightUpdater.schedule(context)
+                }
+                RefreshResult.Updated
+            } ?: RefreshResult.AlreadyFresh
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
+            // Неудача — тоже повод перерисовать: «сервер не отвечает» иначе
+            // доходил до виджетов только со звонком или в 00:01 (третий аудит,
+            // В4 прогона 2).
+            withContext(NonCancellable) { updateWidgets() }
             RefreshResult.Failed(error)
         }
     }
