@@ -98,19 +98,18 @@ class NextLessonWidget : GlanceAppWidget() {
                     )
                     if (state?.groupName == null) {
                         // Группа не выбрана — обновлять нечего: нажатие ведёт в
-                        // приложение, а не в «обновлено» (третий аудит, М73
-                        // прогона 2).
+                        // приложение, а не в «обновлено».
                         return@Column
                     }
                     // Отклик на ⟳ — как в шапках двух других виджетов: раньше
-                    // маленький виджет нажатие не замечал ничем (второй аудит, М17).
+                    // маленький виджет нажатие не замечал ничем.
                     val busy = refreshing()
                     val failed = currentState(ScheduleWidget.KEY_FAILED) == true
                     val done = currentState(ScheduleWidget.KEY_DONE) == true
                     Text(
                         when {
-                            busy -> "обновляю…"
-                            failed -> "не вышло ⟳"
+                            busy -> "обновление…"
+                            failed -> "не обновилось ⟳"
                             gone -> "нет в таблице"
                             broken -> "сбой ⟳"
                             done -> "обновлено"
@@ -126,7 +125,7 @@ class NextLessonWidget : GlanceAppWidget() {
                         ),
                         // Группы нет в таблице — обновление ничего не даст: в
                         // приложение, к «выбрать заново», как на дневном
-                        // виджете (третий аудит, М40 прогона 2).
+                        // виджете.
                         modifier = GlanceModifier.clickable(
                             if (gone) {
                                 actionStartActivity(openDay(LocalContext.current, today))
@@ -153,25 +152,33 @@ class NextLessonWidget : GlanceAppWidget() {
                 // пара на экране в этот момент из прежнего снимка, и промолчать
                 // здесь значит соврать. Первым словом, а не хвостом: в хвосте
                 // однострочной шапки «сбой» уходил в многоточие, и оставался
-                // красный цвет без причины (третий аудит, В6 прогона 2).
+                // красный цвет без причины.
+                // Несвежие данные — тоже первым словом: дневной и недельный
+                // красят время в шапке, а маленький уверенно показывал пару из
+                // позавчерашнего снимка (разбор текстов 27.09).
+                val stale = isStale(state?.fetchedAt ?: 0L)
                 val status = when {
                     gone -> "нет в таблице · "
                     broken -> "сбой · "
+                    stale -> "устарело · "
                     else -> ""
                 }
-                val head = status + nextLessonHead(time, when_, ongoing, lesson.groups)
                 // Три строки не влезают в низкую клетку при крупном шрифте, и
                 // корпус срезал нижнюю — место. Тогда место — в шапку, а не
-                // долой (третий аудит, М26 прогона 2).
+                // долой.
                 val scale = fontScale()
                 val tight = LocalSize.current.height < (TIGHT_HEIGHT_SP * scale + 14).dp
+                val head = status + nextLessonHead(
+                    time, when_, ongoing, lesson.groups,
+                    place = if (tight) place(lesson, withKind = false) else null,
+                )
                 Text(
-                    if (tight) "$head · ${place(lesson, withKind = false)}" else head,
+                    head,
                     maxLines = 1,
                     style = TextStyle(
                         fontSize = 11.sp,
                         color = when {
-                            broken || gone -> colors.error
+                            broken || gone || stale -> colors.error
                             ongoing -> colors.accent
                             else -> colors.textDim
                         },
@@ -190,11 +197,10 @@ class NextLessonWidget : GlanceAppWidget() {
                     modifier = GlanceModifier.fillMaxWidth(),
                 )
                 // Ссылка на чужой адрес не копируется одним нажатием: нажатие
-                // ведёт на экран пары, где хост назван (третий аудит, М40
-                // прогона 1).
+                // ведёт на экран пары, где хост назван.
                 val foreign = lesson.url?.let { !isKnownWebinar(it) } == true
                 if (!tight) Text(
-                    if (foreign) "⚠ чужой адрес · " + place(lesson).removeSuffix("  ⧉") else place(lesson),
+                    if (foreign) "⚠ чужая ссылка · " + place(lesson).removeSuffix("  ⧉") else place(lesson),
                     maxLines = 1,
                     style = TextStyle(
                         fontSize = 12.sp,
@@ -229,8 +235,8 @@ fun nextLesson(schedule: ScheduleDto?, now: LocalDateTime): NextLesson? {
     val today = now.toLocalDate()
     // Только свои и не отменённые: отменённая пара во время своего слота была
     // «идёт сейчас», а накануне — «завтра · 09:00» зачёркнутой вместо
-    // настоящей первой (третий аудит, В1 прогона 2); пара соседней подгруппы
-    // выдавалась за свою ближайшую (В5). У преподавателя подпись группы — у
+    // настоящей первой; пара соседней подгруппы
+    // выдавалась за свою ближайшую. У преподавателя подпись группы — у
     // каждой пары, там свои все.
     fun mine(lesson: LessonDto) = !lesson.isCancelled && !schedule.isNeighbours(lesson)
     val todayLessons = schedule.days.firstOrNull { it.date == today.toString() }
@@ -259,8 +265,7 @@ fun nextLesson(schedule: ScheduleDto?, now: LocalDateTime): NextLesson? {
  * Что сказать, когда ближайшей пары нет. «Дальше пар нет» — только если лист
  * покрывает неделю вперёд: иначе это «ещё не опубликовано», «устарели» или
  * «сбой», как у дневного виджета. Раньше «дальше пар нет» стояло и в субботу
- * перед неопубликованной неделей — ровно то, от чего чинили 24 сентября
- * (третий аудит, В12 прогона 1).
+ * перед неопубликованной неделей — ровно то, от чего чинили 24 сентября.
  */
 internal fun noNextLesson(
     groupName: String?,
@@ -269,40 +274,62 @@ internal fun noNextLesson(
     fetchedAt: Long,
     broken: Boolean,
 ): String {
-    if (groupName == null) return "Откройте приложение и выберите свою группу"
+    // «…группу или себя»: виджет ставит и преподаватель (разбор текстов 27.09).
+    if (groupName == null) return "Откройте приложение и выберите группу или себя"
     if (schedule == null) return "Расписание не загружено"
     if (broken) return "Сбой: расписание не обновляется"
     if (isStale(fetchedAt)) return "Данные устарели"
     val end = schedule.coverage.getOrNull(1)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
     if (end == null || end.isBefore(today.plusDays(6))) return "Дальше расписание ещё не опубликовано"
-    return "Дальше пар нет"
+    // Пары ищутся только в скачанной неделе, а лист идёт дальше и там пары
+    // есть: «Дальше пар нет» было неправдой (разбор текстов 27.09). Честно —
+    // до какого дня их нет.
+    val last = schedule.days.mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }.maxOrNull()
+    if (last == null || last.isBefore(today)) return "Расписание на эти дни не загружено"
+    return "Пар нет по ${formatWeekDay(last)}"
 }
 
 /**
  * Шапка маленького виджета: время — первым. Строка одна и режется справа, и
  * «пн, 28 сентября · 14:20» на узком виджете выходило «пн, 28 сентября ·
- * 1…» — пропадало время, ради которого виджет и смотрят (проверка сборки 82
- * на телефоне, 26.09). «Идёт сейчас» — всё же первым: это главное.
+ * 1…» — пропадало время, ради которого виджет и смотрят (проверка на телефоне,
+ * 26.09.2026). «Идёт сейчас» — всё же первым: это главное.
  */
-internal fun nextLessonHead(time: String, whenWord: String, ongoing: Boolean, groups: String?): String {
-    val core = if (ongoing) "$whenWord · $time" else "$time · $whenWord"
-    return groups?.let { "$core · $it" } ?: core
+internal fun nextLessonHead(
+    time: String,
+    whenWord: String,
+    ongoing: Boolean,
+    groups: String?,
+    place: String? = null,
+): String {
+    // [place] — только в тесной клетке, где третьей строки нет. Там место
+    // идёт раньше группы, а «сегодня» опускается: строка режется справа, и
+    // место уходило в многоточие первым.
+    val day = whenWord.takeUnless { place != null && !ongoing && it == "сегодня" }
+    val core = when {
+        ongoing -> "$whenWord · $time"
+        day == null -> time
+        else -> "$time · $day"
+    }
+    return listOfNotNull(core, place, groups).joinToString(" · ")
 }
 
 /** Три строки маленького виджета — в sp, без отступов. */
 private const val TIGHT_HEIGHT_SP = 52
 
 private fun place(lesson: LessonDto, withKind: Boolean = true): String = buildString {
+    // Замена — первым словом: другой предмет без пометки похож на ошибку
+    // виджета, а экран пишет «Вместо: …» (разбор текстов 27.09).
+    if (lesson.replaces != null && !lesson.isCancelled) append("замена · ")
     // Место — первым, тип — после: строка одна и обрезается справа, и
-    // «Практика · …» уводила в многоточие номер кабинета (третий аудит, В7
-    // прогона 2).
+    // «Практика · …» уводила в многоточие номер кабинета.
     if (lesson.isOnline) {
         // Значок обещает, что по нажатию скопируется ссылка. Пары без
         // ссылки помечены тем же словом, но нажимать там нечего.
         append(onlineLabel(lesson))
         if (lesson.url != null) append("  ⧉")
     } else {
-        append(roomLabel(lesson.room) ?: "не указано")
+        append(roomLabel(lesson.room) ?: "место не указано")
     }
     if (withKind) kindName(lesson.kind)?.let { append(" · ").append(it) }
 }

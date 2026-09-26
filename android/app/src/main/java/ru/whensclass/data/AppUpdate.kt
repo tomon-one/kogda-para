@@ -33,11 +33,43 @@ data class ReleaseDto(
     @SerialName("notes") val notes: String = "",
 )
 
+/** Выпуск на GitHub — запасной источник, когда сервер приложения не отвечает. */
+@Serializable
+internal data class GithubRelease(
+    @SerialName("tag_name") val tag: String,
+    @SerialName("draft") val draft: Boolean = false,
+    @SerialName("assets") val assets: List<GithubAsset> = emptyList(),
+)
+
+@Serializable
+internal data class GithubAsset(
+    @SerialName("name") val name: String,
+    @SerialName("size") val size: Long = 0,
+    @SerialName("browser_download_url") val url: String,
+)
+
+private val APK_NAME = Regex("""kogda-para-(\d+)\.apk""")
+
+/**
+ * Самая новая сборка среди выпусков на GitHub. Номер сборки — из имени файла
+ * (`kogda-para-2.apk`), версия — из тега; выпуск без такого файла не в счёт.
+ */
+internal fun newestOnGithub(releases: List<GithubRelease>): ReleaseDto? = releases
+    .filterNot { it.draft }
+    .mapNotNull { release ->
+        release.assets.firstNotNullOfOrNull { asset ->
+            APK_NAME.matchEntire(asset.name)?.groupValues?.get(1)?.toIntOrNull()?.let { code ->
+                ReleaseDto(versionCode = code, versionName = release.tag, url = asset.url, size = asset.size)
+            }
+        }
+    }
+    .maxByOrNull { it.versionCode }
+
 /**
  * Объявлять ли сборку. Про одну и ту же — один раз, но «уже объявлено»
  * сверяется на равенство, а не «не меньше»: номер приходит с сервера без
  * проверки, и один ответ с versionCode 2147483647 навсегда глушил объявления
- * настоящих сборок (третий аудит, М53 прогона 1).
+ * настоящих сборок.
  */
 internal fun shouldAnnounce(release: Int, installed: Int, announced: Int): Boolean =
     release > installed && release != announced
@@ -47,7 +79,7 @@ internal fun shouldAnnounce(release: Int, installed: Int, announced: Int): Boole
  * приложения должен быть среди сертификатов файла — так судит и сам Android.
  * У сборки с ротацией ключа в файле история [старый, новый], и прежняя
  * сверка «история файла внутри истории установленного» отвергала её, хотя
- * установщик бы принял (третий аудит, М55 прогона 1). Подделать историю без
+ * установщик бы принял. Подделать историю без
  * нашего ключа нельзя.
  */
 internal fun signedAlike(installedCurrent: Set<String>, archiveAll: Set<String>): Boolean =
@@ -57,7 +89,7 @@ internal fun signedAlike(installedCurrent: Set<String>, archiveAll: Set<String>)
  * Почему загрузка не удалась — словами человека. Раньше на всё, кроме пары
  * случаев, показывался сырой английский текст Java: «write failed: ENOSPC»,
  * «unexpected end of stream», «Trust anchor for certification path not
- * found» (третий аудит, В27 и М56 прогона 1).
+ * found».
  */
 internal fun updateFailure(error: Throwable): String {
     val chain = generateSequence(error) { it.cause }.take(8).toList()
@@ -75,10 +107,12 @@ internal fun updateFailure(error: Throwable): String {
         // бросает голым InterruptedIOException("timeout").
         error is java.io.InterruptedIOException -> "сервер не ответил вовремя"
         chain.any { it is javax.net.ssl.SSLException || it is java.security.cert.CertificateException } ->
-            "защищённое соединение не удалось: сеть подменяет сертификат (вход в Wi-Fi?). " +
+            // «Сертификат» новичку ничего не говорит (разбор текстов 27.09).
+            "эта сеть не пускает к серверу — возможно, Wi-Fi ждёт входа на своей странице. " +
                 "Попробуйте через мобильную сеть"
         error is java.io.IOException -> "связь оборвалась, попробуйте ещё раз"
-        else -> "не удалось скачать"
+        // Показывается как «Не удалось: …» — не «не удалось скачать» второй раз.
+        else -> "причина неизвестна"
     }
 }
 
@@ -94,15 +128,14 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
 
     // Одна загрузка за раз. Повторное нажатие после поворота экрана запускало
     // вторую загрузку в тот же файл, они стирали друг другу байты, и человек
-    // видел «файл дошёл не целиком: 0 из …», хотя всё скачалось (второй
-    // аудит, М42). AppUpdate один на приложение (AppContainer).
+    // видел «файл дошёл не целиком: 0 из …», хотя всё скачалось. AppUpdate один на приложение (AppContainer).
     private val downloading = Mutex()
 
     private companion object {
         /** Куда кладём скачанное. Внутренняя память: снаружи туда не залезть. */
         const val DIR = "updates"
         const val APK = "application/vnd.android.package-archive"
-        /** Больше этого сборка не бывает: 81-я весит 2,6 МБ. */
+        /** Больше этого сборка не бывает: она весит около 2,5 МБ. */
         const val MAX_SIZE = 64L * 1024 * 1024
     }
 
@@ -121,7 +154,10 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
     }
 
     suspend fun check(): Check = withContext(Dispatchers.IO) {
+        // Сервер не ответил — спросить выпуски на GitHub: сборка с починкой
+        // или новым адресом сервера должна дойти и тогда, когда сервер лежит.
         val release = runCatching { api.release() }.getOrNull()
+            ?: runCatching { api.githubRelease() }.getOrNull()
             ?: return@withContext Check.Failed
         if (release.versionCode > BuildConfig.VERSION_CODE) {
             Check.Available(release)
@@ -149,7 +185,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         )
         // Засчитываем, только если система уведомление приняла: при
         // запрещённых уведомлениях сборка раньше считалась объявленной, и
-        // после выдачи разрешения о ней больше не говорили (второй аудит, М41).
+        // после выдачи разрешения о ней больше не говорили.
         if (shown) store.setAnnouncedVersion(release.versionCode)
     }
 
@@ -158,8 +194,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         /**
          * Файл скачан и проверен; [intent] открывает системный установщик.
          * Открывает экран, а не мы: из фона Android 10+ запуск молча
-         * отбрасывал, если человек ушёл из приложения, пока шла загрузка
-         * (третий аудит, М49 прогона 1).
+         * отбрасывал, если человек ушёл из приложения, пока шла загрузка.
          */
         data class Ready(val intent: Intent) : Result
         data class Failed(val why: String) : Result
@@ -173,7 +208,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
 
     // Загрузка живёт здесь, а не в экране: поворот пересоздавал экран, кнопка
     // снова звала «Обновить приложение», хотя загрузка шла, и второе нажатие
-    // открывало установщик дважды (третий аудит, М30 прогона 2).
+    // открывало установщик дважды.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _download = MutableStateFlow<Download?>(null)
     val download: StateFlow<Download?> = _download.asStateFlow()
@@ -190,10 +225,24 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         if (_download.value == Download.Running) return
         _download.value = Download.Running
         scope.launch {
-            val result = runCatching { downloading.withLock { fetchAndInstall(release) } }
+            val result = runCatching { downloading.withLock { fetchWithFallback(release) } }
                 .getOrElse { Result.Failed(updateFailure(it)) }
             _download.value = Download.Done(result)
         }
+    }
+
+    /**
+     * Не вышло с сервера — та же сборка с GitHub. Только та же: другой номер
+     * человек не выбирал. Не вышло и там — показываем первую причину.
+     */
+    private suspend fun fetchWithFallback(release: ReleaseDto): Result {
+        val first = runCatching { fetchAndInstall(release) }.getOrElse { Result.Failed(updateFailure(it)) }
+        if (first !is Result.Failed) return first
+        val mirror = runCatching { api.githubRelease() }.getOrNull()
+            ?.takeIf { it.versionCode == release.versionCode && it.url != release.url }
+            ?: return first
+        val second = runCatching { fetchAndInstall(mirror) }.getOrElse { Result.Failed(updateFailure(it)) }
+        return if (second is Result.Failed) first else second
     }
 
     /** Экран показал итог загрузки или открыл установщик. */
@@ -206,7 +255,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
             return Result.Failed("сервер не сообщил размер сборки")
         }
         if (!api.isOurs(release.url)) {
-            return Result.Failed("адрес файла — не сервер приложения")
+            return Result.Failed("адрес файла — не сервер приложения и не GitHub")
         }
         val file = File(dir(), name(release))
         if (!ready(file, release)) {
@@ -231,7 +280,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         // Размер — не подлинность. Раньше скачанное уходило установщику как
         // есть: APK другого пакета Android поставил бы рядом как новое
         // приложение, и обещание «подсунуть поддельное обновление нельзя»
-        // держалось только для подмены нашего пакета (второй аудит, В29).
+        // держалось только для подмены нашего пакета.
         genuine(file, release)?.let { why ->
             file.delete()
             return Result.Failed(why)
@@ -256,9 +305,10 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
             // Что делать — прямо здесь: install.md советовал на отказ
             // установщика «удалить и поставить заново», а текст обновления с
             // сервера стоял рядом — тот, кто завладел сервером, этим уводил
-            // людей на свою сборку (третий аудит, В29 прогона 1).
+            // людей на свою сборку.
             return "подпись файла не та. Не удаляйте приложение ради этого " +
-                "обновления и не ставьте файл по ссылкам из его текста — напишите @toomonn"
+                "обновления и не ставьте файл по ссылкам из его текста — напишите автору в " +
+                "Telegram: @toomonn"
         }
         return null
     }
@@ -336,7 +386,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
      * Намерение для системного установщика — явное. Неявное ACTION_VIEW с
      * правом чтения получало любое приложение с фильтром на APK — однажды
      * выбранное «Всегда» для файлов из мессенджера, — и то могло изобразить
-     * установку (третий аудит, М48 прогона 1). Системного не нашлось —
+     * установку. Системного не нашлось —
      * остаётся неявное: без установщика не обновиться вовсе.
      */
     private fun installIntent(file: File): Intent {

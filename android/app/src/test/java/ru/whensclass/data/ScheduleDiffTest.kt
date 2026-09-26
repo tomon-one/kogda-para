@@ -51,7 +51,7 @@ class ScheduleDiffTest {
             lesson(4, "Физика", room = "101", cancelled = true),
         )
         val texts = ScheduleDiff.compare(was, now).map { it.text }
-        assertTrue(texts.contains("3 пара переехала в 355"))
+        assertTrue(texts.contains("3 пара переехала в каб. 355"))
         assertTrue(texts.contains("отменили 4 пару: Физика"))
     }
 
@@ -152,7 +152,7 @@ class ScheduleDiffTest {
     @Test
     fun `ссылка на чужой адрес названа адресом`() {
         // По ссылке из уведомления идут на занятие: чужой хост — не «сменилась
-        // ссылка», а повод насторожиться (третий аудит, М50 прогона 1).
+        // ссылка», а повод насторожиться.
         val was = schedule(lesson(1, "Информатика", url = "https://my.mts-link.ru/j/1"))
         val now = schedule(lesson(1, "Информатика", url = "https://evil.example/j/1"))
         assertEquals(listOf("у 1 пары сменилась ссылка — чужой адрес: evil.example"), texts(was, now))
@@ -161,7 +161,7 @@ class ScheduleDiffTest {
     @Test
     fun `смена преподавателя не заслоняет смену ссылки`() {
         // Раньше ссылка была веткой того же when и при замене преподавателя
-        // в том же обновлении молчала (М50 прогона 1).
+        // в том же обновлении молчала.
         val was = schedule(
             LessonDto(number = 1, subject = "Физика", teachers = listOf("Иванов И. И."),
                 online = 1, url = "https://my.mts-link.ru/j/1"),
@@ -179,8 +179,7 @@ class ScheduleDiffTest {
     @Test
     fun `замена предмета на том же номере — добавилась и убрали`() {
         // Главное, ради чего включают уведомления. Сопоставление по порядку
-        // внутри номера делало её немой: комната та же — ни одной ветки
-        // (третий аудит, В16 прогона 2).
+        // внутри номера делало её немой: комната та же — ни одной ветки.
         val was = schedule(lesson(3, "Физика", room = "272"))
         val now = schedule(lesson(3, "Химия", room = "272"))
         assertEquals(listOf("добавилась 3 пара: Химия", "убрали 3 пару: Физика"), texts(was, now))
@@ -189,7 +188,7 @@ class ScheduleDiffTest {
     @Test
     fun `своя пара ушла с общего номера — не переезд соседской`() {
         // Было [A/1 в 454, B/2 в 455], стало [B/2]: по порядку B сопоставилась
-        // бы с A — «переехала в 455» вместо «убрали» (В16 прогона 2).
+        // бы с A — «переехала в 455» вместо «убрали».
         val was = schedule(
             lesson(3, "Иностранный язык", room = "454", groups = "ИСП-924/1"),
             lesson(3, "Английский", room = "455", groups = "ИСП-924/2"),
@@ -203,13 +202,13 @@ class ScheduleDiffTest {
         // Подгруппы сидели в разных кабинетах — две записи с подписями; своя
         // переехала к соседям — одна общая строка без подписи. Раньше
         // соседская запись объявлялась «убрали» при своей паре на месте, а
-        // переезд своей терялся (третий аудит, В22 прогона 1).
+        // переезд своей терялся.
         val was = schedule(
             lesson(2, "Физика", room = "101", groups = "ИСП-924/2"),
             lesson(2, "Физика", room = "102", groups = "ИСП-924/1"),
         )
         val now = schedule(lesson(2, "Физика", room = "101"))
-        assertEquals(listOf("2 пара переехала в 101"), texts(was, now))
+        assertEquals(listOf("2 пара переехала в каб. 101"), texts(was, now))
     }
 
     @Test
@@ -224,7 +223,7 @@ class ScheduleDiffTest {
 
     @Test
     fun `новая пара, пришедшая отменённой, — отмена, а не добавилась`() {
-        // Физику заменили на Химию и тут же отменили (В23 прогона 1).
+        // Физику заменили на Химию и тут же отменили.
         val was = schedule(lesson(4, "Физика"))
         val now = schedule(lesson(4, "Химия", cancelled = true))
         assertEquals(listOf("отменили 4 пару: Химия", "убрали 4 пару: Физика"), texts(was, now))
@@ -232,8 +231,7 @@ class ScheduleDiffTest {
 
     @Test
     fun `у преподавателя поток распался и одну группу сняли — отмена у неё`() {
-        // В каком порядке ни пришли записи, отмена части не теряется (В23
-        // прогона 1).
+        // В каком порядке ни пришли записи, отмена части не теряется.
         val was = schedule(lesson(2, "Физика", groups = "ИСП-924/1, ИСП-924/2"), kind = "teacher")
         for (order in listOf(true, false)) {
             val parts = listOf(
@@ -241,14 +239,14 @@ class ScheduleDiffTest {
                 lesson(2, "Физика", groups = "ИСП-924/2", cancelled = true),
             )
             val now = schedule(*(if (order) parts else parts.reversed()).toTypedArray(), kind = "teacher")
-            assertEquals(listOf("отменили 2 пару у ИСП-924/2: Физика"), texts(was, now))
+            assertEquals(listOf("отменили 2 пару (ИСП-924/2): Физика"), texts(was, now))
         }
     }
 
     @Test
     fun `переименование, принятое из ответа сервера, сравнивается`() {
         // Id сменил сервер, а не человек — субъект тот же, и ответное
-        // «добавилась» на прежние ложные «убрали» должно прийти (М7 прогона 2).
+        // «добавилась» на прежние ложные «убрали» должно прийти.
         val was = schedule(lesson(1, "Физика"))
         val now = schedule(lesson(1, "Физика"), lesson(2, "Химия")).copy(groupId = "isp-924-1a")
         assertEquals(emptyList<ScheduleDiff.Change>(), ScheduleDiff.compare(was, now))
@@ -263,5 +261,29 @@ class ScheduleDiffTest {
         val was = schedule(lesson(3, "Информатика", room = "5", online = true))
         val now = schedule(lesson(3, "Информатика", room = "12", online = true))
         assertEquals(listOf("у 3 пары онлайн-комната 12"), ScheduleDiff.compare(was, now).map { it.text })
+    }
+
+    @Test
+    fun `замена — одной строкой, а не «добавилась» и «убрали»`() {
+        // Сервер помечает замену примечанием «вместо: X». Двумя строками
+        // первая в свёрнутом уведомлении читалась как лишняя пара (разбор
+        // текстов 27.09).
+        val was = schedule(lesson(3, "Математика", room = "272"))
+        val now = schedule(
+            LessonDto(number = 3, subject = "Физика", room = "272", note = "вместо: Математика"),
+        )
+        assertEquals(listOf("замена 3 пары: Математика → Физика"), texts(was, now))
+    }
+
+    @Test
+    fun `переезд не теряется за сменой преподавателя`() {
+        // Одна ветка when на пару: «другой преподаватель» закрывал собой
+        // «переехала», и человек шёл в старый кабинет (разбор текстов 27.09).
+        val was = schedule(LessonDto(number = 2, subject = "Физика", room = "101", teachers = listOf("Иванов И. И.")))
+        val now = schedule(LessonDto(number = 2, subject = "Физика", room = "205", teachers = listOf("Петров П. П.")))
+        assertEquals(
+            listOf("у 2 пары другой преподаватель: Петров П. П.", "2 пара переехала в каб. 205"),
+            texts(was, now),
+        )
     }
 }

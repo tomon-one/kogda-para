@@ -15,14 +15,17 @@ import ru.whensclass.widget.COLLEGE_ZONE
  * Выключенный отдельный канал уведомлений, ограниченная фоновая работа,
  * экономия трафика, неверный часовой пояс — всё это молча гасит напоминания,
  * часовое обновление и уведомления об отменах, а настройки и «Сведения для
- * отчёта» при этом показывали, что всё в порядке (третий аудит, В8, М12,
- * М23 прогона 2). Читается при каждом возвращении в приложение.
+ * отчёта» при этом показывали, что всё в порядке. Читается при каждом возвращении в приложение.
  */
 data class PhoneState(
     /** Канал «Скоро пара» выключен в настройках телефона. */
     val lessonChannelOff: Boolean = false,
     /** Канал «Изменения в расписании» выключен. */
     val changesChannelOff: Boolean = false,
+    /** Канал «Сбои сервера» выключен. */
+    val serverChannelOff: Boolean = false,
+    /** Канал «Соседняя подгруппа» выключен. */
+    val subgroupChannelOff: Boolean = false,
     /** Почему фоновая работа может не идти — словами; пусто — не видно причин. */
     val backgroundLimits: List<String> = emptyList(),
     /** Пояс телефона не совпадает с поясом колледжа при выключенном автоопределении. */
@@ -34,6 +37,8 @@ data class PhoneState(
         fun read(context: Context): PhoneState = PhoneState(
             lessonChannelOff = Notifications.channelOff(context, Notifications.CHANNEL_LESSON),
             changesChannelOff = Notifications.channelOff(context, Notifications.CHANNEL_CHANGES),
+            serverChannelOff = Notifications.channelOff(context, Notifications.CHANNEL_SERVER),
+            subgroupChannelOff = Notifications.channelOff(context, Notifications.CHANNEL_SUBGROUP),
             backgroundLimits = backgroundLimits(context),
             zoneWarning = zoneWarning(context),
             canInstall = runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(true),
@@ -59,8 +64,8 @@ data class PhoneState(
          * Пояс телефона не колледжа, и определяется он не сам. Время колледжа
          * приложение считает от абсолютного времени телефона: если часы
          * выставлены вручную «по-новосибирски» при поясе «Москва», всё
-         * съезжает на разницу поясов — напоминания приходят за часы до пары
-         * (М12 прогона 2). Сами часы проверить не по чему, поэтому только
+         * съезжает на разницу поясов — напоминания приходят за часы до пары.
+         * Сами часы проверить не по чему, поэтому только
          * предупреждаем.
          */
         private fun zoneWarning(context: Context): String? {

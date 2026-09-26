@@ -17,8 +17,7 @@ private val SHORT_DAY = DateTimeFormatter.ofPattern("d MMMM", RU)
 /**
  * Пояс колледжа. Сетка звонков и дни листа — по Новосибирску, и сравнивать их
  * надо с тамошним «сейчас», а не с часами телефона: у студента в другом поясе
- * (онлайн-пары) подсветка и напоминания приходили не в те часы (второй аудит,
- * М31). Моменты вроде «обновлено в 17:00» показываются по телефону — это время
+ * (онлайн-пары) подсветка и напоминания приходили не в те часы. Моменты вроде «обновлено в 17:00» показываются по телефону — это время
  * на часах человека.
  */
 val COLLEGE_ZONE: ZoneId = ZoneId.of("Asia/Novosibirsk")
@@ -34,7 +33,7 @@ fun collegeToday(): LocalDate = LocalDate.now(COLLEGE_ZONE)
  *
  * Полночь — ближайшие 00:01, а не завтрашние: будильник, заведённый в первую
  * минуту суток, перешагивал сегодняшние 00:01 и вставал на первый звонок, и
- * листание «на завтра» держалось до 09:00 (третий аудит, М64 прогона 2).
+ * листание «на завтра» держалось до 09:00.
  */
 fun nextTick(bells: Map<String, List<String>>, now: LocalDateTime, also: LocalDateTime? = null): LocalDateTime {
     val midnight = now.toLocalDate().atTime(LocalTime.of(0, 1))
@@ -97,15 +96,24 @@ fun formatDayTitle(day: LocalDate): String {
 }
 
 fun formatFetchedAt(millis: Long): String {
-    if (millis <= 0) return "ещё не обновлялось"
+    // «Проверено», а не «обновлено»: время ставится при каждой удачной
+    // проверке, и в сбой «обновлено 5 минут назад» стояло над плашкой «сбой с
+    // позавчера» (разбор текстов 27.09).
+    if (millis <= 0) return "ещё не проверялось"
     val moment = LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), ZoneId.systemDefault())
     val time = moment.format(DateTimeFormatter.ofPattern("HH:mm", RU))
     return when (moment.toLocalDate()) {
-        LocalDate.now() -> "обновлено в $time"
-        LocalDate.now().minusDays(1) -> "обновлено вчера в $time"
-        else -> "обновлено " + moment.format(DateTimeFormatter.ofPattern("d MMMM в HH:mm", RU))
+        LocalDate.now() -> "проверено в $time"
+        LocalDate.now().minusDays(1) -> "проверено вчера в $time"
+        else -> "проверено " + moment.format(DateTimeFormatter.ofPattern("d MMMM в HH:mm", RU))
     }
 }
+
+/**
+ * «вс, 27 сентября» — день без «сегодня» и «завтра». Для уведомлений: они
+ * висят и после полуночи, и утром «завтра, 28» — это уже сегодня.
+ */
+fun formatDayDate(day: LocalDate): String = day.format(DateTimeFormatter.ofPattern("EEE, d MMMM", RU))
 
 /**
  * То же время, но коротко — для шапки виджета, где на счету каждый пиксель.
@@ -113,7 +121,7 @@ fun formatFetchedAt(millis: Long): String {
  *
  * [nowMillis] виджеты передают из корня: вложенная шапка, читавшая часы
  * сама, пропускалась Compose и замирала — «вчера» не наступало до полуночи
- * колледжа (третий аудит, М16 прогона 1).
+ * колледжа.
  */
 fun formatFetchedShort(millis: Long, nowMillis: Long = System.currentTimeMillis()): String {
     if (millis <= 0) return "—"
@@ -298,6 +306,16 @@ fun formatSince(iso: String, now: Instant = Instant.now()): String {
         else -> plural((minutes / 60 / 24).toInt(), "день", "дня", "дней")
     }
     return "$when_ — уже $ago"
+}
+
+/**
+ * Начало сбоя без «уже N часов» — для уведомления: оно выходит один раз и
+ * висит сутками, и «уже 2 часа» через день было неправдой (разбор текстов 27.09).
+ */
+fun formatSinceMoment(iso: String): String {
+    val since = runCatching { Instant.parse(iso) }.getOrNull() ?: return iso
+    return LocalDateTime.ofInstant(since, ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofPattern("d MMMM, HH:mm", Locale("ru")))
 }
 
 /** «6 пар», «2 пары», «1 пара» — счёт занятий по-русски. */

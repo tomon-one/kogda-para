@@ -156,12 +156,12 @@ fun TodayScreen(
     onRepick: () -> Unit = {},
 ) {
     // Часы со звонками: и «сегодня», и давность сбоя на плашке пересчитываются
-    // сами (второй аудит, В20, М30).
+    // сами.
     val now = rememberNow(schedule?.bells.orEmpty())
     val today = now.toLocalDate()
 
     // Преподаватель открывает приложение на своём разделе.
-    // Вкладка переживает поворот экрана (третий аудит, М30 прогона 2).
+    // Вкладка переживает поворот экрана.
     var tab by rememberSaveable(teacherMode) {
         mutableStateOf(if (teacherMode) Tab.TEACHERS else Tab.STUDENTS)
     }
@@ -231,7 +231,7 @@ fun TodayScreen(
                     RefreshButton(
                         refreshing = refreshing,
                         // Почему крестик — у каждой причины своё: пропажа
-                        // группы — не «сервер не смог» (М24 прогона 2).
+                        // группы — не «сервер не смог».
                         brokenWhy = when {
                             refreshFailed -> "Не удалось обновить расписание"
                             gone -> if (teacherMode) "Вас нет в таблице" else "Группы нет в таблице"
@@ -285,7 +285,7 @@ fun TodayScreen(
         }
         // Мало высоты — альбомная ориентация, половина экрана: плашки едут
         // вместе со списком своих пар, а не отнимают у него всё место. Шапка
-        // не прокручивается, и списку оставалось 0–30 dp (М29 прогона 2).
+        // не прокручивается, и списку оставалось 0–30 dp.
         val platesInList = maxHeight < 480.dp && tab == Tab.STUDENTS && !teacherMode &&
             !schedule?.days.isNullOrEmpty()
         Column(modifier = Modifier.fillMaxSize()) {
@@ -331,9 +331,12 @@ fun TodayScreen(
                     // Своё расписание преподавателя объясняется так же, как у
                     // студента. Раньше ветка выходила раньше этих проверок, и
                     // при days=[] преподаватель видел пустой экран, а при
-                    // schedule==null — чужие фамилии вместо своего (второй
-                    // аудит, В13).
-                    if (teacherMode && explainMissing(schedule, today, sourceUrl)) return@Column
+                    // schedule==null — чужие фамилии вместо своего.
+                    // «Загружается», а не «проверьте интернет» сразу после выбора
+                    // себя: прежняя правка до этой ветки не дошла (27.09).
+                    if (teacherMode && explainMissing(schedule, today, sourceUrl, loading = refreshing)) {
+                        return@Column
+                    }
                     TeacherScreen(
                         teachers = teachers,
                         loadSchedule = loadTeacherSchedule,
@@ -437,7 +440,9 @@ enum class Tab(val title: String, val ready: Boolean, val emptyMessage: String =
     // читается как недоделка, со сроком — как план. Про пересдачи важно
     // сказать сразу, что личных не будет: в листе колледжа нет колонки
     // группы, и собрать их оттуда нельзя ни при каком разборе.
-    RETAKES("Пересдачи", false, "Будут списком по предметам: в листе не написано, чьи они"),
+    // Строки листа пересдач — предмет и преподаватель, групп нет: своё
+    // преподаватель найдёт, студент — только по предмету (разбор текстов 27.09).
+    RETAKES("Пересдачи", false, "Будут списком по предметам и преподавателям: групп в таблице колледжа нет"),
     EXAMS("Экзамены", false, "Появятся к сессии — колледж выкладывает их в декабре"),
 }
 
@@ -579,17 +584,17 @@ fun ScheduleDays(
     // Прокрутка успевала показать понедельник и уехать с него на глазах — тем
     // заметнее, чем медленнее запуск, а самый медленный он как раз первый.
     // Дня нет — ближайший к нему: окно прошлой недели открывалось на своём
-    // понедельнике, а не на конце (третий аудит, М33 прогона 1).
+    // понедельнике, а не на конце.
     val target = startDay ?: today.toString()
     val opening = remember(days, target) { dayIndex(days, target) + shift }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = opening)
 
     // Какой день ещё надо показать. Позиция списка задаётся только при его
     // создании, а экран живёт и через ночь: наутро значок открывал вчерашний
-    // день, а в понедельник — конец следующей недели (В2 прогона 2). Поэтому:
+    // день, а в понедельник — конец следующей недели. Поэтому:
     // новые сутки — снова сегодняшний день; нужного дня пока нет в окне —
-    // ждём, пока обновление его принесёт (М33 прогона 1). Сохраняется через
-    // поворот: пролистанное человеком поворот не отменяет (М30 прогона 2).
+    // ждём, пока обновление его принесёт. Сохраняется через
+    // поворот: пролистанное человеком поворот не отменяет.
     var wanted by rememberSaveable { mutableStateOf<String?>(target) }
     val firstToday = rememberSaveable { today.toString() }
     LaunchedEffect(today) {
@@ -621,7 +626,7 @@ fun ScheduleDays(
     ) {
         header?.let { item(key = "header") { it() } }
         items(days, key = { it.date }) { day ->
-            DayCard(day, schedule.bells, now)
+            DayCard(day, schedule.bells, now, teacher = schedule.isTeacher)
         }
     }
 }
@@ -640,7 +645,7 @@ internal fun dayIndex(days: List<DayDto>, date: String): Int {
  * это ещё можно было угадать, но так же молча пропал бы любой другой день,
  * которого в данных не оказалось.
  *
- * Дневной виджет это различает с первого аудита: он сверяет дату с `cov` и
+ * Дневной виджет это различает с 8 сентября: он сверяет дату с `cov` и
  * говорит «выходной». Здесь то же самое, только пустой карточкой — она уже
  * умеет говорить, что пар нет.
  *
@@ -679,6 +684,7 @@ private fun DayCard(
     day: DayDto,
     bells: Map<String, List<String>>,
     now: LocalDateTime,
+    teacher: Boolean = false,
 ) {
     val today = now.toLocalDate()
     val date = remember(day.date) { runCatching { LocalDate.parse(day.date) }.getOrNull() }
@@ -697,7 +703,7 @@ private fun DayCard(
         // Прошедший день не выбрасываем — иногда нужно вспомнить, что было
         // в начале недели, — но приглушаем, чтобы он не спорил с сегодняшним.
         // Цветом, а не прозрачностью: alpha 0,45 давала контраст 2:1–3:1, и
-        // вчерашнюю аудиторию было не прочесть (третий аудит, М22 прогона 2).
+        // вчерашнюю аудиторию было не прочесть.
         Column {
             DayHeader(date?.let(::formatDayTitle) ?: day.date, isToday, past)
 
@@ -712,8 +718,7 @@ private fun DayCard(
                 day.lessons.forEachIndexed { index, lesson ->
                     // Линия во всю ширину карточки — расписание, а не плитки.
                     if (index > 0) HorizontalDivider()
-                    // Отменённая пара в своё время — не «идёт сейчас» (М17
-                    // прогона 2).
+                    // Отменённая пара в своё время — не «идёт сейчас».
                     LessonRow(lesson, bells, isNow = lesson.number == current && !lesson.isCancelled, past)
                 }
                 // День, в котором отменили всё до единой пары. Случай редкий
@@ -721,7 +726,9 @@ private fun DayCard(
                 // больше нечего.
                 if (day.lessons.all { it.isCancelled }) {
                     Text(
-                        "Всё отменили. Повезло",
+                        // Преподавателю отмена всех пар — сорванные часы, не
+                        // удача (разбор текстов 27.09).
+                        if (teacher) "Все пары отменены" else "Всё отменили. Повезло",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -753,12 +760,12 @@ private fun freeDay(date: String): String {
 /**
  * День, которого в ответе нет, а по листу он есть: воскресенье или будень без
  * строки (праздник). Не «пар нет. Это не ошибка» — это утверждало бы, что
- * колледж выложил день пустым, — а то же, что пишет виджет (третий аудит, М26
- * прогона 1).
+ * колледж выложил день пустым, — а то же, что пишет виджет.
  */
 private fun absentDay(date: String): String {
     val day = runCatching { LocalDate.parse(date) }.getOrNull()
-    return if (day?.dayOfWeek == DayOfWeek.SUNDAY) "Выходной" else "Выходной: пар в этот день нет"
+    // Просто «Выходной»: «пар в этот день нет» повторяло его же.
+    return "Выходной"
 }
 
 /** Про будни, у которых пар не оказалось. Редкая новость, и хорошая. */
@@ -817,7 +824,7 @@ private fun LessonRow(
 ) {
     val main = if (past) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
     // Колонка растёт со шрифтом: «09:00–10:30» в sp, колонка в dp, и с
-    // крупным шрифтом конец пары уходил в многоточие (М28 прогона 2).
+    // крупным шрифтом конец пары уходил в многоточие.
     val timeColumn = TIME_COLUMN * LocalDensity.current.fontScale.coerceAtLeast(1f)
     Row(
         modifier = Modifier
@@ -930,7 +937,7 @@ private fun LessonRow(
                 )
             } else {
                 // У замены — «вместо: Математика»: без неё новая пара в том же
-                // часе выглядела бы ошибкой таблицы (третий аудит, В2 прогона 1).
+                // часе выглядела бы ошибкой таблицы.
                 lesson.note?.let {
                     Text(
                         it.replaceFirstChar { c -> c.uppercase() },
@@ -961,7 +968,7 @@ private fun Place(text: String, muted: Boolean = false, modifier: Modifier = Mod
         fontWeight = FontWeight.SemiBold,
         // Две строки: аудитория бывает и текстом — «Спортзал Б.Хмельницкого
         // 2», «выездная, с 15.00», — и в одну строку её хвост уходил в
-        // многоточие рядом с типом занятия (третий аудит, В7 прогона 2). Без
+        // многоточие рядом с типом занятия. Без
         // многоточия обрыв читался как самостоятельное короткое название, а
         // без weight эта строка отбирала место у типа, и «Лекция» пропадала.
         maxLines = 2,
@@ -1000,7 +1007,7 @@ private fun ServerBroken(
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             // Сервер не ответил телефону — не «не прочитал таблицу»: таблица
             // тут ни при чём, и уведомление в тот же момент говорит «не
-            // отвечает» (третий аудит, М13 прогона 1).
+            // отвечает».
             Text(
                 if (unreachable) "Сервер расписания не отвечает" else "Сбой на сервере",
                 style = MaterialTheme.typography.bodyLarge,
@@ -1008,9 +1015,10 @@ private fun ServerBroken(
                 color = MaterialTheme.colorScheme.error,
             )
             Text(
-                (if (unreachable) "Телефон не достучался до сервера, "
-                else "Не удалось прочитать таблицу, ") +
-                    "приложение показывает последнее, что пришло. Пары могли поменяться.",
+                // Что на экране — прежнее, говорит строка со временем сбоя ниже;
+                // здесь это было вторым разом (разбор текстов 27.09).
+                (if (unreachable) "Телефон не достучался до сервера. "
+                else "Не удалось прочитать таблицу. ") + "Пары могли поменяться.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1018,8 +1026,7 @@ private fun ServerBroken(
             // выглядеть как минута рядом с честным «обновлено 5 минут назад».
             since?.let {
                 Text(
-                    // Не «получено» и не дата правки (третий аудит, М74 прогона
-                    // 2): до сбоя сервер читал таблицу исправно, значит на
+                    // Не «получено» и не дата правки: до сбоя сервер читал таблицу исправно, значит на
                     // экране она — какой была к его началу.
                     "Сбой с ${formatSince(it, now.atZone(ru.whensclass.widget.COLLEGE_ZONE).toInstant())}. " +
                         "На экране — таблица, какой она была до сбоя.",
@@ -1064,10 +1071,12 @@ private fun Gone(groupName: String, teacherMode: Boolean, onRepick: () -> Unit) 
                 color = MaterialTheme.colorScheme.error,
             )
             Text(
-                (if (teacherMode) "Имени «$groupName» в таблице колледжа больше нет: "
-                 else "Группы «$groupName» в таблице колледжа больше нет: ") +
-                    "переименовали, разделили или убрали. На экране — последнее, " +
-                    "что было.",
+                // Без повтора заголовка; «разделили» о человеке — нелепица, а
+                // 404 преподавателю приходит при другом написании имени или если
+                // его нет 60 дней (разбор текстов 27.09).
+                (if (teacherMode) "Имя «$groupName» в таблице записали иначе или убрали. "
+                 else "Группу «$groupName» переименовали, разделили или убрали. ") +
+                    "На экране — последнее, что было.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1097,7 +1106,10 @@ private fun TallyDialog(loadTally: suspend () -> ScheduleStore.Tally, onDismiss:
     // тут же переписавшее себя, выглядит поломкой.
     val counted = tally ?: return
 
-    val total = counted.opens + counted.draws
+    // Крупное число — только открытия приложения: виджеты перерисовываются
+    // и тогда, когда на них никто не смотрит, а до 26.09.2026 считалась каждая
+    // техническая перерисовка (разбор текстов 27.09).
+    val total = counted.opens
     val seconds = total * SHEET_SECONDS
     val spent = if (seconds < 60) {
         plural(seconds.toInt(), "секунду", "секунды", "секунд")
@@ -1117,11 +1129,9 @@ private fun TallyDialog(loadTally: suspend () -> ScheduleStore.Tally, onDismiss:
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    // «3 раза», а не «3 раз» (третий аудит, М25 прогона 2).
-                    // Без «каждый раз это было вместо таблицы»: до сборки 82
-                    // виджеты засчитывали и технические перерисовки.
-                    plural(counted.opens.toInt(), "раз", "раза", "раз") + " ответило приложение, " +
-                        "${counted.draws} — виджеты.",
+                    "Столько раз вместо неё ответило приложение. Виджеты сверх того " +
+                        "перерисовывались ${plural(counted.draws.toInt(), "раз", "раза", "раз")} — " +
+                        "смотрели на них или нет.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -1149,7 +1159,7 @@ private fun TallyDialog(loadTally: suspend () -> ScheduleStore.Tally, onDismiss:
 
 /**
  * «с 23 сентября», «с сегодняшнего дня»: после «с» — родительный падеж. Было
- * «с сегодня, 25 сентября, пятница» (третий аудит, М25 прогона 2).
+ * «с сегодня, 25 сентября, пятница».
  */
 internal fun tallySince(day: LocalDate, today: LocalDate): String = when (day) {
     today -> "с сегодняшнего дня"
@@ -1175,12 +1185,12 @@ private fun OnlineLink(url: String) {
         // после домена, но совсем без него проверить ссылку нечем: она приходит
         // из таблицы, которую заполняют руками.
         // Хост не с площадки вебинаров колледжа — предупреждаем прямо: ссылку
-        // мог вписать кто угодно, кто правит таблицу (второй аудит, М37).
+        // мог вписать кто угодно, кто правит таблицу.
         val known = remember(url) { ru.whensclass.data.isKnownWebinar(url) }
         val color = if (known) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
         // Хост ужимается, хвост — нет: ради последних цифр хвост и показан, а
         // одной строкой с многоточием в конце они пропадали первыми на узком
-        // телефоне (третий аудит, М20 прогона 2).
+        // телефоне.
         Row {
             Text(
                 if (known) host(url) else "чужой адрес: " + host(url),
@@ -1216,8 +1226,7 @@ private fun OnlineLink(url: String) {
  * И хост, и хвост. По хвосту отличают три пары подряд в одной комнате от трёх
  * разных: расходятся последние цифры. А по хосту видно, куда ведёт ссылка:
  * её пишет в ячейку любой, кто правит таблицу, и без хоста фишинговая ссылка
- * неотличима от настоящей. Хост возвращали ещё 8 сентября, и он снова пропал
- * (второй аудит, М37).
+ * неотличима от настоящей. Хост возвращали ещё 8 сентября, и он снова пропал.
  */
 private fun linkEnd(url: String): String? =
     runCatching { Uri.parse(url).pathSegments }
@@ -1262,7 +1271,7 @@ private fun copyLink(context: android.content.Context, url: String) =
 /**
  * Объяснение вместо пустого экрана, когда расписания нет. true — объяснили.
  * [loading] — оно как раз загружается: сразу после выбора группы экран писал
- * «Проверьте интернет», хотя запрос только ушёл (третий аудит, М2 прогона 2).
+ * «Проверьте интернет», хотя запрос только ушёл.
  */
 @Composable
 internal fun explainMissing(
@@ -1273,7 +1282,7 @@ internal fun explainMissing(
 ): Boolean {
     if (schedule == null && loading) {
         Explanation(
-            title = "Загружаю расписание",
+            title = "Расписание загружается",
             text = "Обычно это несколько секунд.",
             busy = true,
         )
@@ -1282,7 +1291,7 @@ internal fun explainMissing(
     if (schedule == null) {
         Explanation(
             title = "Расписание ещё не загружено",
-            text = "Проверьте интернет и нажмите ⟳ вверху. Не помогает — напишите @toomonn.",
+            text = "Проверьте интернет и нажмите ⟳ вверху. Не помогает — напишите автору в Telegram: @toomonn.",
         )
         return true
     }

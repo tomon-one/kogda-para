@@ -11,7 +11,7 @@ import ru.whensclass.data.ScheduleDto
 
 /**
  * Маленький виджет «Ближайшая пара»: какую пару он называет и что говорит,
- * когда пары нет. Третий аудит: В12 прогона 1; В1, В5 прогона 2.
+ * когда пары нет.
  */
 class NextLessonTest {
 
@@ -83,9 +83,13 @@ class NextLessonTest {
         assertEquals("Дальше расписание ещё не опубликовано", noNextLesson("ИСП-924/1", endOfSheet, now, fresh, false))
         assertEquals("Сбой: расписание не обновляется", noNextLesson("ИСП-924/1", endOfSheet, now, fresh, true))
         assertEquals("Данные устарели", noNextLesson("ИСП-924/1", endOfSheet, now, old, false))
-        assertEquals("Дальше пар нет", noNextLesson("ИСП-924/1", schedule(cov = "2026-10-10"), now, fresh, false))
+        // Лист идёт дальше скачанной недели, а в ней пар больше нет: не «дальше
+        // пар нет» (за краем недели они есть), а до какого дня их нет (разбор
+        // текстов 27.09).
+        val window = schedule(now to emptyList(), now.plusDays(2) to emptyList(), cov = "2026-10-10")
+        assertEquals("Пар нет по пн, 28 сент.", noNextLesson("ИСП-924/1", window, now, fresh, false))
         assertEquals(
-            "Откройте приложение и выберите свою группу",
+            "Откройте приложение и выберите группу или себя",
             noNextLesson(null, null, now, fresh, false),
         )
     }
@@ -95,5 +99,15 @@ class NextLessonTest {
         assertEquals("14:20 · пн, 28 сентября", nextLessonHead("14:20", "пн, 28 сентября", false, null))
         assertEquals("идёт сейчас · 14:20", nextLessonHead("14:20", "идёт сейчас", true, null))
         assertEquals("09:00 · завтра · ИСП-924/2", nextLessonHead("09:00", "завтра", false, "ИСП-924/2"))
+    }
+
+    @Test
+    fun `в тесной клетке место раньше группы и без «сегодня»`() {
+        assertEquals(
+            "14:20 · каб. 275 · ИСП-924/2",
+            nextLessonHead("14:20", "сегодня", false, "ИСП-924/2", place = "каб. 275"),
+        )
+        assertEquals("09:00 · завтра · каб. 275", nextLessonHead("09:00", "завтра", false, null, place = "каб. 275"))
+        assertEquals("идёт сейчас · 14:20 · онлайн", nextLessonHead("14:20", "идёт сейчас", true, null, place = "онлайн"))
     }
 }

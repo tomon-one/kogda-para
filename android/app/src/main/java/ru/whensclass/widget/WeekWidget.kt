@@ -92,8 +92,7 @@ class WeekWidget : GlanceAppWidget() {
                     .padding(horizontal = 10.dp, vertical = 8.dp),
             ) {
                 // С дырами, как на экране: воскресенье и будень без строки
-                // внутри покрытия — «выходной», а не пропуск без слова (третий
-                // аудит, М68 прогона 2).
+                // внутри покрытия — «выходной», а не пропуск без слова.
                 val days = schedule?.let { daysWithGaps(it) }.orEmpty()
                 Header(
                     days,
@@ -111,10 +110,9 @@ class WeekWidget : GlanceAppWidget() {
                 Spacer(GlanceModifier.height(6.dp))
 
                 when {
-                    // Обновлять нечего — нажатие ведёт в приложение (третий
-                    // аудит, М14 прогона 2).
+                    // Обновлять нечего — нажатие ведёт в приложение.
                     state?.groupName == null -> MissingHint(
-                        "Откройте приложение и выберите свою группу", colors,
+                        "Откройте приложение и выберите группу или себя", colors,
                         open = actionStartActivity(openDay(context, today)),
                     )
 
@@ -125,8 +123,7 @@ class WeekWidget : GlanceAppWidget() {
                     // Пустая неделя — как пустой день у дневного виджета: сбой,
                     // устаревшие данные или «не опубликовано» с выходом к таблице.
                     // Раньше всегда «нажмите на время в шапке», хотя при сбое и
-                    // при неопубликованном листе обновление не поможет (второй
-                    // аудит, М19).
+                    // при неопубликованном листе обновление не поможет.
                     weekDays(days, today).isEmpty() -> {
                         val missing = missingDay(
                             schedule, today, state?.fetchedAt ?: 0L,
@@ -135,6 +132,7 @@ class WeekWidget : GlanceAppWidget() {
                         MissingHint(
                             missing.text, colors,
                             if (missing.toSource) sheetLink(schedule, today, state?.sourceUrl) else null,
+                            open = if (missing.off) actionStartActivity(openDay(context, today)) else null,
                         )
                     }
                     // Долю высоты список получает здесь, из Column:
@@ -185,8 +183,7 @@ private fun Header(
         Spacer(GlanceModifier.width(6.dp))
 
         // Статус — второй строкой, рядом с группой, как в дневном виджете.
-        // В одной строке с заголовком он побеждал: «Неделя 28 сент. – …»
-        // (третий аудит, М27 прогона 2).
+        // В одной строке с заголовком он побеждал: «Неделя 28 сент. – …».
         Column(modifier = GlanceModifier.defaultWeight()) {
             Text(
                 weekTitle(days, today),
@@ -208,8 +205,8 @@ private fun Header(
                 )
                 Text(
                     when {
-                        busy -> " · обновляю…"
-                        failed -> " · не вышло"
+                        busy -> " · обновление…"
+                        failed -> " · не обновилось"
                         // Сбой и пропажа группы — раньше «обновлено»: см. дневной виджет.
                         gone -> " · нет в таблице"
                         // О сбое на сервере говорят все три виджета, а не только
@@ -229,7 +226,7 @@ private fun Header(
                     ),
                     // Группы нет в таблице — обновление ничего не даст: в
                     // приложение, к «выбрать заново», как на дневном
-                    // виджете (третий аудит, М40 прогона 2).
+                    // виджете.
                     modifier = GlanceModifier.clickable(
                         if (gone) openApp else actionRunCallback<RefreshAction>(),
                     ),
@@ -274,8 +271,8 @@ private fun Week(
     val height = LocalSize.current.height
     val scale = fontScale()
     // Даже строки-сводки помещаются не всегда: семь дней или крупный шрифт —
-    // и последний день обрезал корпус, хотя обещано «день не пропадает никогда»
-    // (второй аудит, М14). Тогда хвост недели — одной строкой «и ещё N дней».
+    // и последний день обрезал корпус, хотя обещано «день не пропадает никогда».
+    // Тогда хвост недели — одной строкой «и ещё N дней».
     val fit = remember(all, height, scale) {
         fitWeek(
             all.map { (dayHeight(it) * scale).value },
@@ -314,7 +311,7 @@ private fun Week(
                                 it,
                                 bells,
                                 colors,
-                                // Отменённая — не идущая (М17 прогона 2).
+                                // Отменённая — не идущая.
                                 isNow = day.isToday && it.number == current && !it.isCancelled,
                             )
                         }
@@ -355,8 +352,7 @@ internal const val MAX_CHILDREN = 10
 
 /**
  * «И ещё N» — когда пары в день не поместились в контейнер. Нажатие — на
- * этот день: без своего нажатия оно уходило корню, к сегодняшнему (третий
- * аудит, М34 прогона 1).
+ * этот день: без своего нажатия оно уходило корню, к сегодняшнему.
  */
 @Composable
 private fun MoreLine(date: LocalDate, rest: Int, colors: Palette) {
@@ -376,11 +372,14 @@ internal fun weekTitle(days: List<DayDto>, today: LocalDate): String {
     // над списком, который начинается со вторника, сбивает с толку.
     val dates = days
         .mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }
-        .filterNot { it.isBefore(today) }
+        .filterNot { it.isBefore(today) || it.isAfter(today.plusDays(WEEK_AHEAD)) }
     val from = dates.minOrNull()
     val to = dates.maxOrNull()
     return if (from == null || to == null) "Неделя" else formatWeekRange(from, to)
 }
+
+/** Недельный виджет — сегодня и шесть дней вперёд. */
+internal const val WEEK_AHEAD = 6L
 
 /** Шапка с логотипом и группой плюс отступы — то, что списку не достаётся. */
 private val HEADER_SPACE = 62.dp
@@ -412,8 +411,8 @@ internal data class WeekFit(val open: Int, val shown: Int)
  *
  * Сегодняшний — даже ценой хвоста недели в «и ещё N дней»: сводки всех семи
  * дней резервировались первыми, и в понедельник–среду виджет объявленной
- * высоты не разворачивал ни одного дня — ни пар, ни подсветки идущей
- * (третий аудит, М30 прогона 1). Пустой сегодняшний день ради «пар нет»
+ * высоты не разворачивал ни одного дня — ни пар, ни подсветки идущей.
+ * Пустой сегодняшний день ради «пар нет»
  * хвост не сворачивает — сводка скажет то же. [heights] — высота каждого дня
  * парами.
  */
@@ -514,7 +513,7 @@ private fun EmptyLine(date: LocalDate, colors: Palette, absent: Boolean = false)
         if (absent) "выходной" else "пар нет",
         maxLines = 1,
         style = TextStyle(fontSize = 11.sp, color = colors.textDim),
-        // Свой день, а не сегодняшний (М34 прогона 1).
+        // Свой день, а не сегодняшний.
         modifier = GlanceModifier.padding(start = 4.dp, bottom = 2.dp)
             .clickable(actionStartActivity(openDay(context, date))),
     )
@@ -559,7 +558,7 @@ private fun LessonLine(
                 color = if (dim) colors.textDim else colors.text,
             ),
             // Колонка растёт со шрифтом: «09:00» в sp, колонка в dp, и с
-            // крупным шрифтом видно было «09:…» (М28 прогона 2).
+            // крупным шрифтом видно было «09:…».
             modifier = GlanceModifier.width(42.dp * fontScale()),
         )
         Text(
@@ -572,12 +571,23 @@ private fun LessonLine(
             ),
             modifier = GlanceModifier.defaultWeight(),
         )
+        // У отменённой — «отменена», а не прежний кабинет: тонкое зачёркивание
+        // серого за секунду не видно, и оставался номер кабинета, куда идти не
+        // надо (разбор текстов 27.09).
         Text(
-            if (lesson.isOnline) onlineLabel(lesson) else lesson.room?.trim().orEmpty(),
+            when {
+                lesson.isCancelled -> "отменена"
+                lesson.isOnline -> onlineLabel(lesson)
+                else -> lesson.room?.trim().orEmpty()
+            },
             maxLines = 1,
             style = TextStyle(
                 fontSize = 11.sp,
-                color = if (lesson.isOnline) colors.accent else colors.textDim,
+                color = when {
+                    lesson.isCancelled -> colors.error
+                    lesson.isOnline -> colors.accent
+                    else -> colors.textDim
+                },
             ),
             modifier = GlanceModifier.padding(start = 4.dp),
         )
@@ -600,6 +610,9 @@ private fun weekDays(days: List<DayDto>, today: LocalDate): List<WeekDay> {
         // Прожитые дни в недельном виджете не показываем: места мало, а к
         // пятнице понедельник занимает верх экрана и вытесняет нужное.
         if (date.isBefore(today)) return@mapNotNull null
+        // И не дальше недели вперёд: на телефоне теперь две недели, а
+        // виджет — «Неделя» (27.09).
+        if (date.isAfter(today.plusDays(WEEK_AHEAD))) return@mapNotNull null
         WeekDay(date, formatWeekDay(date), date == today, day.lessons, day.absent)
     }
 }

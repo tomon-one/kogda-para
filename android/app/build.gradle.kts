@@ -21,8 +21,8 @@ android {
         targetSdk = 37
         // Правила имени — в docs/versions.md. versionCode просто растёт:
         // по нему приложение узнаёт о новой сборке на сервере.
-        versionCode = 83
-        versionName = "pr-Зерно.0.10.0"
+        versionCode = 1
+        versionName = "pr-Зерно.0.1.0"
     }
 
     signingConfigs {
@@ -52,6 +52,9 @@ android {
 
     buildTypes {
         debug {
+            // Отдельный идентификатор: отладочная ставится рядом с рабочей и
+            // не трогает её данные.
+            applicationIdSuffix = ".debug"
             // По умолчанию отладочная сборка ходит туда же, куда и рабочая.
             // Чтобы отлаживать против сервера на своём компьютере, пропишите
             // WHENSCLASS_BASE_URL в local.properties — тогда пригодится
@@ -88,15 +91,14 @@ android {
     }
 
     // Интерфейс только русский: строки библиотек на 80 языках — около
-    // 100 КБ в каждой загрузке (третий аудит, М44 прогона 2).
+    // 100 КБ в каждой загрузке.
     androidResources {
         localeFilters += listOf("ru", "en")
     }
 
     // Тесты — в поясе, который не колледжа: машина Tomon живёт в
     // Asia/Novosibirsk, и возврат любого места к часам телефона все тесты
-    // пропускали, а в другом поясе DayFormatTest вечером падал сам (третий
-    // аудит, М61 прогона 2).
+    // пропускали, а в другом поясе DayFormatTest вечером падал сам.
     testOptions {
         unitTests.all { it.systemProperty("user.timezone", "UTC") }
     }

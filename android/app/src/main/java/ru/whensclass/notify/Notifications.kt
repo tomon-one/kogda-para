@@ -27,16 +27,19 @@ object Notifications {
     const val CHANNEL_LESSON = "lesson_soon"
     const val CHANNEL_CHANGES = "schedule_changes"
     const val CHANNEL_UPDATE = "app_update"
+    // Свои каналы у сбоя сервера и у пропажи подгруппы: раньше они шли
+    // каналом изменений, и выключить одно, не тронув другое, было нельзя.
+    const val CHANNEL_SERVER = "server_down"
+    const val CHANNEL_SUBGROUP = "subgroup_gone"
 
     private const val ID_LESSON = 1
     private const val ID_CHANGES = 2
     private const val ID_UPDATE = 3
     // Своё для «сервер лежит»: с общим ID_CHANGES новое уведомление об
-    // изменениях перезаписывало непрочитанное о сбое и наоборот (второй
-    // аудит, М12).
+    // изменениях перезаписывало непрочитанное о сбое и наоборот.
     private const val ID_SERVER = 4
     // Своё для «подгруппы нет в таблице»: с общим ID_CHANGES оно затирало
-    // непрочитанное «Расписание изменилось» (третий аудит, М15 прогона 1).
+    // непрочитанное «Расписание изменилось».
     private const val ID_SUBGROUP = 5
 
     fun ensureChannels(context: Context) {
@@ -53,9 +56,21 @@ object Notifications {
                 CHANNEL_CHANGES,
                 "Изменения в расписании",
                 NotificationManager.IMPORTANCE_DEFAULT,
-            // Этим каналом идут и сбой сервера, и пропажа подгруппы: выключая
-            // его, человек должен знать, что выключает.
-            ).apply { description = "Отмены и замены, пропажа подгруппы, сбои сервера" },
+            ).apply { description = "Отмены и замены на сегодня и завтра" },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_SERVER,
+                "Сбои сервера",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply { description = "Сервер не обновляет расписание дольше двух часов" },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_SUBGROUP,
+                "Соседняя подгруппа",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply { description = "Соседней подгруппы не стало в таблице" },
         )
         manager.createNotificationChannel(
             NotificationChannel(
@@ -83,35 +98,35 @@ object Notifications {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun lessonSoon(context: Context, title: String, text: String, day: String?) {
-        show(context, CHANNEL_LESSON, ID_LESSON, title, text, day)
+    /** `until` — конец пары: к нему напоминание снимается само. */
+    fun lessonSoon(context: Context, title: String, text: String, day: String?, until: Long? = null) {
+        show(context, CHANNEL_LESSON, ID_LESSON, title, text, day, until = until)
     }
 
     /**
      * `until` — когда снять само: новость про сегодняшний день к полуночи
      * устаревает, и наутро висящее «Завтра: добавилась пара» читалось бы как
-     * новость о послезавтра (третий аудит, М71 прогона 2).
+     * новость о послезавтра.
      */
     fun changes(context: Context, title: String, text: String, until: Long? = null) {
         show(context, CHANNEL_CHANGES, ID_CHANGES, title, text, day = null, until = until)
     }
 
     fun subgroupGone(context: Context, title: String, text: String) {
-        show(context, CHANNEL_CHANGES, ID_SUBGROUP, title, text, day = null)
+        show(context, CHANNEL_SUBGROUP, ID_SUBGROUP, title, text, day = null)
     }
 
     /**
-     * Сервер лежит дольше двух часов — канал тот же, что у изменений, id свой.
+     * Сервер лежит дольше двух часов — свой канал и свой id.
      * true — показано: засчитывать сбой объявленным можно только тогда, иначе
-     * после выдачи разрешения посреди сбоя уведомление не приходило никогда
-     * (третий аудит, М32 прогона 1).
+     * после выдачи разрешения посреди сбоя уведомление не приходило никогда.
      */
     fun serverDown(context: Context, title: String, text: String): Boolean =
-        show(context, CHANNEL_CHANGES, ID_SERVER, title, text, day = null) && !channelOff(context, CHANNEL_CHANGES)
+        show(context, CHANNEL_SERVER, ID_SERVER, title, text, day = null) && !channelOff(context, CHANNEL_SERVER)
 
     /**
      * Сервер починился — снять «не обновляется»: оно висело в шторке рядом со
-     * свежими данными сколько угодно (М8 прогона 2).
+     * свежими данными сколько угодно.
      */
     fun serverBack(context: Context) {
         runCatching { NotificationManagerCompat.from(context).cancel(ID_SERVER) }
@@ -155,7 +170,7 @@ object Notifications {
 
         val intent = Intent(context, MainActivity::class.java)
             // SINGLE_TOP — живой экран получает onNewIntent, а не
-            // пересоздаётся (третий аудит, М32 прогона 2).
+            // пересоздаётся.
             .addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP,

@@ -15,8 +15,7 @@ import org.junit.Test
 /**
  * Загрузка обновления: что видит человек, когда не вышло, и чего телефон не
  * делает по одному слову сервера. До 26.09.2026 тестов на AppUpdate не было
- * вовсе, и мёртвую ветку «сервер занят» ничто не поймало (третий аудит, В27,
- * М53–М56 прогона 1).
+ * вовсе, и мёртвую ветку «сервер занят» ничто не поймало.
  */
 class AppUpdateTest {
 
@@ -39,6 +38,18 @@ class AppUpdateTest {
             runCatching { exchange.responseBody.use { out -> repeat(10_000) { out.write(chunk) } } }
             exchange.close()
         }
+        server.createContext("/repos/tomon-one/kogda-para/releases") { exchange ->
+            val body = """[
+              {"tag_name":"pr-Зерно.0.1.3","draft":true,
+               "assets":[{"name":"kogda-para-4.apk","size":3,"browser_download_url":"https://github.com/x/4"}]},
+              {"tag_name":"pr-Зерно.0.1.2","draft":false,
+               "assets":[{"name":"kogda-para-3.apk","size":2500000,
+                          "browser_download_url":"https://github.com/tomon-one/kogda-para/releases/download/t/kogda-para-3.apk"}]},
+              {"tag_name":"pr-Зерно.0.1.1","assets":[{"name":"kogda-para-2.apk","size":1,"browser_download_url":"u"}]}
+            ]""".toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
         server.createContext("/apk") { exchange ->
             val body = ByteArray(1000)
             exchange.sendResponseHeaders(200, body.size.toLong())
@@ -46,7 +57,7 @@ class AppUpdateTest {
         }
         server.start()
         dir = Files.createTempDirectory("whensclass-update").toFile()
-        api = ScheduleApi(dir, base)
+        api = ScheduleApi(dir, base, githubApi = base)
     }
 
     @After
@@ -81,10 +92,30 @@ class AppUpdateTest {
 
     @Test
     fun `качаем только со своего сервера`() {
-        assertTrue(api.isOurs("$base/download/kogda-para-82.apk"))
-        assertFalse(api.isOurs("https://evil.example/download/kogda-para-82.apk"))
-        assertFalse(api.isOurs("http://127.0.0.1:1/download/kogda-para-82.apk"))
+        assertTrue(api.isOurs("$base/download/kogda-para-2.apk"))
+        assertFalse(api.isOurs("https://evil.example/download/kogda-para-2.apk"))
+        assertFalse(api.isOurs("http://127.0.0.1:1/download/kogda-para-2.apk"))
         assertFalse(api.isOurs("не адрес"))
+        assertTrue(api.isOurs("https://github.com/tomon-one/kogda-para/releases/download/t/kogda-para-2.apk"))
+        assertFalse(api.isOurs("https://github.com/someone/else/releases/download/t/kogda-para-2.apk"))
+        assertFalse(api.isOurs("http://github.com/tomon-one/kogda-para/releases/download/t/kogda-para-2.apk"))
+    }
+
+    @Test
+    fun `сервер молчит — сборка берётся из выпусков GitHub, черновики не в счёт`() {
+        val release = api.githubRelease()!!
+        assertEquals(3, release.versionCode)
+        assertEquals("pr-Зерно.0.1.2", release.versionName)
+        assertEquals(2_500_000L, release.size)
+        assertTrue(api.isOurs(release.url))
+    }
+
+    @Test
+    fun `выпуск без файла сборки не в счёт`() {
+        val noApk = GithubRelease("pr-Зерно.0.1.5", assets = listOf(GithubAsset("notes.txt", 10, "u")))
+        val apk = GithubRelease("pr-Зерно.0.1.4", assets = listOf(GithubAsset("kogda-para-4.apk", 10, "u")))
+        assertEquals(4, newestOnGithub(listOf(noApk, apk))?.versionCode)
+        assertEquals(null, newestOnGithub(listOf(noApk)))
     }
 
     @Test
@@ -99,7 +130,7 @@ class AppUpdateTest {
         assertTrue(
             updateFailure(
                 javax.net.ssl.SSLHandshakeException("Trust anchor for certification path not found."),
-            ).startsWith("защищённое соединение не удалось"),
+            ).startsWith("эта сеть не пускает к серверу"),
         )
         assertEquals("связь оборвалась, попробуйте ещё раз", updateFailure(java.io.IOException("unexpected end of stream")))
         assertEquals("сервер ответил 404", updateFailure(HttpFailure(404, "загрузку")))
@@ -107,7 +138,7 @@ class AppUpdateTest {
 
     @Test
     fun `объявленный номер с потолка не глушит настоящие сборки`() {
-        // Один ответ с 2147483647 раньше навсегда выключал объявления (М53).
+        // Один ответ с 2147483647 раньше навсегда выключал объявления.
         assertTrue(shouldAnnounce(release = 82, installed = 81, announced = Int.MAX_VALUE))
         assertFalse(shouldAnnounce(release = 82, installed = 81, announced = 82))
         assertFalse(shouldAnnounce(release = 81, installed = 81, announced = 0))
@@ -116,7 +147,7 @@ class AppUpdateTest {
     @Test
     fun `подпись с ротацией ключа принимается, чужая — нет`() {
         // Установлена сборка со старым ключом; новая подписана новым с
-        // историей [старый, новый] — Android её поставит, и мы тоже (М55).
+        // историей [старый, новый] — Android её поставит, и мы тоже.
         assertTrue(signedAlike(installedCurrent = setOf("старый"), archiveAll = setOf("старый", "новый")))
         assertTrue(signedAlike(setOf("старый"), setOf("старый")))
         assertFalse(signedAlike(setOf("старый"), setOf("чужой")))

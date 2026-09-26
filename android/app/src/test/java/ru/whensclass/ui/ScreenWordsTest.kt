@@ -6,14 +6,15 @@ import org.junit.Test
 import ru.whensclass.data.DayDto
 import ru.whensclass.data.HttpFailure
 
-/** Слова и позиция экрана расписания. Третий аудит: М33 прогона 1; М25, М78 прогона 2. */
+/** Слова и позиция экрана расписания. */
 class ScreenWordsTest {
 
     @Test
     fun `503 — расписания ещё нет, а не «сервер занят»`() {
         assertEquals("Сервер занят, попробуйте через минуту", refreshFailure(HttpFailure(429, "/v1/meta")))
         assertEquals(
-            "На сервере пока нет расписания. Не появится за несколько минут — напишите @toomonn",
+            "Сервер сейчас не отдаёт это расписание, на экране прежнее. Не пройдёт за час — " +
+                "напишите автору в Telegram: @toomonn",
             refreshFailure(HttpFailure(503, "/v1/meta")),
         )
         assertEquals("Не удалось обновить: нет связи с сервером", refreshFailure(java.io.IOException()))
