@@ -692,7 +692,7 @@ private fun DayCard(
     val past = date != null && date.isBefore(today)
     // Момент — параметром от часов со звонками (rememberNow в ScheduleDays):
     // раньше он брался при компоновке карточки, и подсветка со звонком не
-    // двигалась, пока экран открыт (дефект 7 в handoff).
+    // двигалась, пока экран открыт.
     val current = if (isToday) currentLessonNumber(bells, today, now) else null
 
     Surface(
@@ -1220,8 +1220,8 @@ private fun OnlineLink(url: String) {
 }
 
 /**
- * «https://my.mts-link.ru/j/100000001/20000000028» -> «20000000028»: хвост
- * к хосту, строкой «my.mts-link.ru · …/20000000028».
+ * «https://my.mts-link.ru/j/100000004/20000000626» -> «20000000626»: хвост
+ * к хосту, строкой «my.mts-link.ru · …/20000000626».
  *
  * И хост, и хвост. По хвосту отличают три пары подряд в одной комнате от трёх
  * разных: расходятся последние цифры. А по хосту видно, куда ведёт ссылка:

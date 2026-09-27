@@ -1,5 +1,6 @@
 package ru.whensclass.ui
 
+import android.appwidget.AppWidgetManager
 import android.content.Intent
 import android.widget.Toast
 import android.os.Build
@@ -39,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +58,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ru.whensclass.BuildConfig
 import ru.whensclass.data.ReleaseDto
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import kotlinx.coroutines.launch
+import ru.whensclass.widget.NextLessonWidgetReceiver
+import ru.whensclass.widget.ScheduleWidgetReceiver
 import ru.whensclass.widget.ThemeChoice
+import ru.whensclass.widget.WeekWidgetReceiver
 import ru.whensclass.widget.formatDurationShort
 
 /**
@@ -183,6 +191,8 @@ fun SettingsScreen(
             }
         }
 
+        PinWidgets()
+
         Section("Оформление") {
             ThemeOption("Как в системе", ThemeChoice.SYSTEM, theme, onTheme)
             ThemeOption("Тёмная", ThemeChoice.DARK, theme, onTheme)
@@ -246,6 +256,9 @@ fun SettingsScreen(
             }
 
             SwitchRow("Сообщать о новых версиях", notifyUpdates, onNotifyUpdates)
+            if (notifyUpdates && notifications && phone.updateChannelOff) {
+                ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_UPDATE, "Сообщения о новых версиях")
+            }
             // Магазина нет, обновление никто не принесёт.
             Hint("Приложение проверяет это раз в час вместе с расписанием.")
 
@@ -505,6 +518,44 @@ private fun OwnTimeDialog(current: Int, onDismiss: () -> Unit, onPick: (Int) -> 
     )
 }
 
+/**
+ * Виджет на домашний экран одной кнопкой, без поиска в списке лончера: ради
+ * виджетов приложение и ставят. Лончер спрашивает, куда поставить. Не умеет
+ * он закреплять по просьбе приложения — раздела нет, виджет добавляют из
+ * списка, как написано в инструкции.
+ */
+@Composable
+private fun PinWidgets() {
+    val context = LocalContext.current
+    val supported = remember {
+        AppWidgetManager.getInstance(context).isRequestPinAppWidgetSupported
+    }
+    if (!supported) return
+    val scope = rememberCoroutineScope()
+    fun pin(receiver: Class<out GlanceAppWidgetReceiver>) {
+        scope.launch {
+            val asked = runCatching {
+                GlanceAppWidgetManager(context).requestPinGlanceAppWidget(receiver)
+            }.getOrDefault(false)
+            if (!asked) {
+                Toast.makeText(
+                    context,
+                    "Лончер не дал добавить виджет — добавьте его из списка виджетов",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+    Section("Виджеты") {
+        Hint("Добавить на домашний экран — лончер спросит, куда поставить.")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionButton(label = "День", onClick = { pin(ScheduleWidgetReceiver::class.java) })
+            ActionButton(label = "Неделя", onClick = { pin(WeekWidgetReceiver::class.java) })
+        }
+        ActionButton(label = "Ближайшая пара", onClick = { pin(NextLessonWidgetReceiver::class.java) })
+    }
+}
+
 /** Пояснение под выключателем. */
 @Composable
 private fun Hint(text: String) {
@@ -635,13 +686,18 @@ private fun ThemeOption(
 private fun ExactAlarms(allowed: Boolean, reminders: Boolean) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val context = LocalContext.current
+    // runCatching, как у остальных переходов: на части прошивок такого экрана
+    // нет, и голый вызов ронял приложение.
     val open = {
-        context.startActivity(
-            Intent(
-                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                Uri.parse("package:${context.packageName}"),
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+        Unit
     }
     Row(
         modifier = Modifier
@@ -774,11 +830,13 @@ private fun NotificationsDenied(allowed: Boolean) {
         ActionButton(
             label = "Разрешить",
             onClick = {
-                context.startActivity(
-                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
             },
         )
     }

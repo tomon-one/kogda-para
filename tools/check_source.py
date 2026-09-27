@@ -34,7 +34,7 @@ import datetime as dt  # noqa: E402
 
 from whensclass.config import settings  # noqa: E402
 from whensclass.domain.models import SourceFormatChanged  # noqa: E402
-from whensclass.parser.csv_schedule import _check_shift, parse_export, shift_seed  # noqa: E402
+from whensclass.parser.csv_schedule import check_shift, parse_export, shift_seed  # noqa: E402
 from whensclass.service import alerts  # noqa: E402
 from whensclass.service.refresher import _limits, _today  # noqa: E402
 from whensclass.sources import gsheets, sheet_index  # noqa: E402
@@ -79,7 +79,7 @@ def check_cert(quiet: bool) -> None:
         alerts.notify(
             "canary-cert",
             f"Когда пара?: сертификат {host} кончается через {left} дн. — продление "
-            "не дошло до nginx? docs/deploy.md, «Сертификат».",
+            "не дошло до nginx? руководство по серверу, «Сертификат».",
         )
 
 
@@ -102,6 +102,16 @@ def main() -> int:
     except LookupError as exc:
         print(f"БЕДА: не нашёл лист на {today}: {exc}")
         return 2
+    except gsheets.SheetClosed as exc:
+        # Закрытая таблица при поиске листа падала трассировкой: ловился только
+        # «не нашёл».
+        print(f"БЕДА: таблица колледжа закрыта — {exc}")
+        alerts.notify("canary-closed", f"Когда пара?: таблица колледжа закрыта — {exc}")
+        return 2
+    except Exception as exc:
+        # Сеть и прочее — сказать, но не падать: служба о сети скажет сама.
+        print(f"БЕДА: список листов не получен: {type(exc).__name__}: {exc}")
+        return 2
 
     try:
         text = gsheets.fetch_sheet_csv(gid=gid, title=title or None)
@@ -112,7 +122,7 @@ def main() -> int:
         )
         store = SnapshotStore(state)
         previous = store.snapshot if store.load() else None
-        _check_shift(snapshot, seed=shift_seed(previous, snapshot), previous=previous)
+        check_shift(snapshot, seed=shift_seed(previous, snapshot), previous=previous)
     except SourceFormatChanged as exc:
         print(f"БЕДА: формат таблицы изменился — {exc}")
         print("Сверьтесь с docs/source-format.md: там записано, как было.")

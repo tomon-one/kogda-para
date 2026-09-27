@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 import zoneinfo
 from contextlib import asynccontextmanager
 
@@ -65,6 +66,12 @@ async def lifespan(app: FastAPI):
             "лист читается только по gid, по имени служба его не найдёт"
         )
 
+    if settings.exit_ssh and not re.fullmatch(r"[^@\s]+@[^:\s]+:\d+", settings.exit_ssh):
+        log.error(
+            "WHENSCLASS_EXIT_SSH=%r — не вида пользователь@хост:порт: запасной путь к Google "
+            "через exit работать не будет", settings.exit_ssh,
+        )
+
     store = SnapshotStore(directory)
     refresher = Refresher(store, directory)
     app.state.store = store
@@ -95,8 +102,8 @@ async def lifespan(app: FastAPI):
     # И между делом поглядываем, не появился ли лист новее. Ночного поиска
     # мало: неделю выкладывают среди дня, а узнать об этом лучше в тот же
     # час — переход между листами это самое опасное место в службе.
-    # С ключом такая проверка стоит одного маленького запроса, без него —
-    # выгрузки всей книги, поэтому и заводится только с ключом.
+    # С ключом такая проверка стоит одного маленького запроса; без ключа
+    # списка листов нет вовсе, поэтому и заводится только с ключом.
     if settings.sheets_api_key:
         scheduler.add_job(
             refresher.look_for_new_sheet,
