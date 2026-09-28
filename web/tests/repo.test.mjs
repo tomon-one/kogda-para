@@ -1,0 +1,330 @@
+// Обновление расписания против поддельного сервера: когда качать, когда
+// «уже свежее», пропажа группы через час, «не отвечает» через полчаса.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import * as repo from '../assets/js/repo.js';
+import * as store from '../assets/js/store.js';
+
+// Понедельник, 28 сентября 2026, 12:00 по Новосибирску.
+const MONDAY_NOON = Date.UTC(2026, 8, 28, 5, 0, 0);
+const HOUR = 3600 * 1000;
+
+let clock = MONDAY_NOON;
+const realNow = Date.now;
+Date.now = () => clock;
+
+let server;
+let requests;
+
+function reply(status, body) {
+  return Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) });
+}
+
+globalThis.fetch = (url) => {
+  requests.push(url);
+  const handler = server(url);
+  if (handler === 'down') return Promise.reject(new TypeError('Failed to fetch'));
+  return reply(handler[0], handler[1]);
+};
+
+function schedule(id, name, gen, extra) {
+  return Object.assign({
+    v: 1, g: id, gn: name, gen, cov: ['2026-09-28', '2026-10-03'], bells: { 1: ['09:00', '10:30'] },
+    days: [{ d: '2026-09-28', l: [{ n: 1, s: 'Физика', r: '101' }] }],
+  }, extra || {});
+}
+
+function reset() {
+  ['role', 'group', 'teacher', 'second', 'schedule', 'gen', 'fetchedAt', 'window', 'partial', 'server',
+    'unreachable', 'gone', 'secondGone', 'lastOk', 'extras', 'extraSchedules'].forEach(store.remove);
+  clock = MONDAY_NOON;
+  requests = [];
+}
+
+function healthy(gen, routes) {
+  return (url) => {
+    if (url === '/v1/meta') return [200, { v: 1, gen, status: 'ok', src_url: 'https://sheet#gid=1' }];
+    for (const [prefix, answer] of routes) if (url.indexOf(prefix) === 0) return answer;
+    return [404, { error: 'нет' }];
+  };
+}
+
+test.after(() => { Date.now = realNow; });
+
+test('первый заход качает, второй с тем же gen — нет', async () => {
+  reset();
+  server = healthy('G1', [['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]]]);
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  assert.equal((await repo.refresh(false)).kind, 'updated');
+  assert.ok(requests.includes('/v1/schedule/isp-1?from=2026-09-28&days=14'));
+  assert.equal(store.get('window'), '2026-09-28/14');
+  assert.equal(repo.saved().gn, 'ИСП-1');
+
+  requests = [];
+  clock += HOUR;
+  assert.equal((await repo.refresh(false)).kind, 'fresh');
+  assert.deepEqual(requests, ['/v1/meta']);
+  assert.equal(repo.fetchedAt(), clock);
+
+  // Принудительное — качает и при том же gen.
+  requests = [];
+  assert.equal((await repo.refresh(true)).kind, 'updated');
+  assert.equal(requests.length, 2);
+});
+
+test('новая неделя — перезапрос при том же gen', async () => {
+  reset();
+  server = healthy('G1', [['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1', {
+    days: [{ d: '2026-09-28', l: [] }, { d: '2026-10-05', l: [] }],
+  })]]]);
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  await repo.refresh(false);
+  clock += 7 * 24 * HOUR;
+  requests = [];
+  assert.equal((await repo.refresh(false)).kind, 'updated');
+  assert.ok(requests.includes('/v1/schedule/isp-1?from=2026-10-05&days=14'));
+});
+
+test('404 — пропажа только повтором через час и при здоровом сервере', async () => {
+  reset();
+  server = healthy('G1', []);
+  repo.selectGroup({ id: 'old', name: 'Старая' });
+  let result = await repo.refresh(true);
+  assert.equal(result.kind, 'failed');
+  assert.equal(repo.gone(), false);
+  clock += 59 * 60 * 1000;
+  assert.equal((await repo.refresh(true)).kind, 'failed');
+  clock += 60 * 1000;
+  assert.equal((await repo.refresh(true)).kind, 'gone');
+  assert.equal(repo.gone(), true);
+  // Новый выбор снимает отметку.
+  repo.selectGroup({ id: 'new', name: 'Новая' });
+  assert.equal(repo.gone(), false);
+});
+
+test('сервер молчит — сбой через полчаса цепочки', async () => {
+  reset();
+  server = () => 'down';
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  await repo.refresh(false);
+  assert.equal(repo.serverBroken(), false);
+  clock += 29 * 60 * 1000;
+  await repo.refresh(false);
+  assert.equal(repo.serverBroken(), false);
+  clock += 60 * 1000;
+  await repo.refresh(false);
+  assert.equal(repo.serverState().status, 'unreachable');
+  assert.equal(repo.serverState().since, new Date(MONDAY_NOON).toISOString());
+  // Ответил — снова ok.
+  server = healthy('G1', [['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]]]);
+  await repo.refresh(false);
+  assert.equal(repo.serverBroken(), false);
+  assert.equal(repo.serverState().src_url, 'https://sheet#gid=1');
+});
+
+test('переименование группы — выбор переписывается', async () => {
+  reset();
+  server = healthy('G2', [['/v1/schedule/old?', [200, schedule('new', 'Новое имя', 'G2')]]]);
+  repo.selectGroup({ id: 'old', name: 'Старое имя' });
+  await repo.refresh(true);
+  assert.deepEqual(store.get('group'), { id: 'new', name: 'Новое имя' });
+});
+
+test('другие группы: отдельно от своей, без ответа — прежний снимок, пропажа через час', async () => {
+  reset();
+  const theirs = schedule('isp-2', 'ИСП-2', 'G1', { days: [{ d: '2026-09-28', l: [{ n: 2, s: 'Химия', r: '5' }] }] });
+  server = healthy('G1', [
+    ['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]],
+    ['/v1/schedule/isp-2?', [200, theirs]],
+  ]);
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  await repo.refresh(true);
+  repo.addExtras([{ id: 'isp-2', name: 'ИСП-2' }, { id: 'isp-1', name: 'ИСП-1' }, { id: 'isp-2', name: 'ИСП-2' }]);
+  assert.deepEqual(repo.extras(), [{ id: 'isp-2', name: 'ИСП-2' }], 'своя и повтор — не добавляются');
+  // Снимка новой группы нет — перезапрос и при том же gen.
+  requests = [];
+  await repo.refresh(false);
+  assert.ok(requests.some((u) => u.indexOf('/v1/schedule/isp-2?') === 0));
+  // Своё — только своё; на экране — вместе, с отметками.
+  assert.equal(repo.saved().days[0].l.length, 1);
+  assert.deepEqual(repo.shown().days[0].l.map((l) => l.slots), [[0], [1]]);
+
+  // Первое 404 группы — своё обновилось, её прежний снимок на месте.
+  server = healthy('G1', [['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]]]);
+  await repo.refresh(true);
+  assert.equal(repo.shown().days[0].l.length, 2);
+  assert.equal(repo.extras()[0].gone, undefined);
+
+  // Через час то же — группы нет в таблице: выбор остаётся, её пар не видно.
+  clock += HOUR;
+  await repo.refresh(true);
+  assert.equal(repo.extras()[0].gone, true);
+  assert.equal(repo.shown().days[0].l.length, 1);
+  assert.deepEqual(repo.shown().groupNames, ['ИСП-1', 'ИСП-2']);
+
+  // Вернулась — отметка снята.
+  server = healthy('G1', [
+    ['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]],
+    ['/v1/schedule/isp-2?', [200, theirs]],
+  ]);
+  await repo.refresh(true);
+  assert.deepEqual(repo.extras(), [{ id: 'isp-2', name: 'ИСП-2' }]);
+
+  // Убрать — сразу, вместе со снимком.
+  repo.removeExtra('isp-2');
+  assert.deepEqual(repo.extras(), []);
+  assert.equal(store.get('extraSchedules'), null);
+  assert.equal(repo.shown().days[0].l.length, 1);
+});
+
+test('не больше шести групп вместе со своей; новая своя уходит из остальных', () => {
+  reset();
+  repo.selectGroup({ id: 'g0', name: 'Г/0' });
+  repo.addExtras([1, 2, 3, 4, 5, 6, 7].map((i) => ({ id: 'g' + i, name: 'Г/' + i })));
+  assert.deepEqual(repo.extras().map((g) => g.id), ['g1', 'g2', 'g3', 'g4', 'g5']);
+  repo.selectGroup({ id: 'g3', name: 'Г/3' });
+  assert.deepEqual(repo.extras().map((g) => g.id), ['g1', 'g2', 'g4', 'g5']);
+});
+
+test('снимок с соседней подгруппой до веб-0.2.0 переводится один раз', () => {
+  reset();
+  store.set('role', 'student');
+  store.set('group', { id: 'isp-1', name: 'ИСП-1' });
+  store.set('second', { id: 'isp-2', name: 'ИСП-2' });
+  store.set('secondGone', { since: 5, confirmed: false });
+  store.set('schedule', schedule('isp-1', 'ИСП-1', 'G1', { days: [{ d: '2026-09-28', l: [
+    { n: 1, s: 'Физика', r: '101' },
+    { n: 2, s: 'Химия', r: '5', gr: 'ИСП-2' },
+  ] }] }));
+  store.set('partial', false);
+  repo.migrateGroups();
+  assert.deepEqual(repo.extras(), [{ id: 'isp-2', name: 'ИСП-2', gone: false, goneSince: 5 }]);
+  assert.equal(repo.saved().days[0].l.length, 1);
+  assert.equal(store.get('second'), null);
+  assert.equal(store.get('partial'), null);
+  // Второй раз — ничего: своё добавленное не трогается.
+  repo.addExtras([{ id: 'isp-3', name: 'ИСП-3' }]);
+  repo.migrateGroups();
+  assert.equal(repo.extras().length, 2);
+});
+
+test('своя группа, выбранная соседкой в прежней версии, в остальные не переносится', () => {
+  reset();
+  store.set('role', 'student');
+  store.set('group', { id: 'isp-1', name: 'ИСП-1' });
+  store.set('second', { id: 'isp-1', name: 'ИСП-1' });
+  repo.migrateGroups();
+  assert.deepEqual(repo.extras(), []);
+  assert.equal(store.get('second'), null);
+});
+
+test('смена группы стирает прежнее расписание, повторный выбор — нет', async () => {
+  reset();
+  server = healthy('G1', [['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]]]);
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  await repo.refresh(true);
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  assert.ok(repo.saved());
+  repo.selectGroup({ id: 'isp-9', name: 'ИСП-9' });
+  assert.equal(repo.saved(), null);
+  assert.equal(repo.fetchedAt(), 0);
+});
+
+test('ответ на прежний выбор не записывается', async () => {
+  reset();
+  let release;
+  const slow = new Promise((resolve) => { release = resolve; });
+  server = (url) => url === '/v1/meta' ? [200, { gen: 'G1', status: 'ok' }] : [200, schedule('isp-1', 'ИСП-1', 'G1')];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (url) => (url === '/v1/meta' ? realFetch(url) : slow.then(() => realFetch(url)));
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  const pending = repo.refresh(true);
+  await new Promise((r) => setTimeout(r, 0));
+  repo.selectGroup({ id: 'isp-9', name: 'ИСП-9' });
+  release();
+  await pending;
+  globalThis.fetch = realFetch;
+  assert.equal(repo.saved(), null);
+});
+
+test('404 при сбое сервера — не пропажа: опечатку в таблице не путать с переименованием', async () => {
+  reset();
+  server = (url) => url === '/v1/meta' ? [200, { gen: 'G1', status: 'stale', since: '2026-09-28T01:00:00Z' }] : [404, {}];
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  await repo.refresh(true);
+  clock += 2 * HOUR;
+  assert.equal((await repo.refresh(true)).kind, 'failed');
+  assert.equal(repo.gone(), false);
+});
+
+test('чужое расписание: 404 — «нет в таблице», а не «нет связи»', async () => {
+  reset();
+  server = healthy('G1', [['/v1/schedule/isp-2?', [200, schedule('isp-2', 'ИСП-2', 'G1')]]]);
+  assert.equal((await repo.otherSchedule('groups', 'nope')).notFound, true);
+  assert.equal((await repo.otherSchedule('groups', 'isp-2')).schedule.gn, 'ИСП-2');
+  server = () => 'down';
+  assert.deepEqual(await repo.otherSchedule('groups', 'isp-2'), {});
+});
+
+test('поле не того типа не ломает страницу: приводится при записи и при чтении', async () => {
+  reset();
+  const odd = schedule('isp-1', 'ИСП-1', 'G1', {
+    bells: { 1: '09:00' },
+    days: [null, { d: '2026-09-28', l: [{ n: 1, s: 'Физика', r: 101, t: 'Иванов' }, { s: 'без номера' }] }],
+  });
+  server = healthy('G1', [['/v1/schedule/isp-1?', [200, odd]]]);
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  assert.equal((await repo.refresh(true)).kind, 'updated');
+  const saved = repo.saved();
+  assert.deepEqual(saved.days, [{ d: '2026-09-28', l: [{ n: 1, s: 'Физика', r: '101' }] }]);
+  assert.deepEqual(saved.bells, {});
+  // Испорченное в хранилище — забывается, а не роняет.
+  store.set('schedule', { days: 'мусор' });
+  assert.equal(repo.saved(), null);
+  assert.equal(store.get('schedule'), null);
+  // Не похоже на расписание вовсе — обновление не удалось, прежнее не тронуто.
+  store.set('schedule', odd);
+  server = healthy('G2', [['/v1/schedule/isp-1?', [200, { error: 'странное' }]]]);
+  assert.equal((await repo.refresh(true)).kind, 'failed');
+  assert.equal(repo.saved().gn, 'ИСП-1');
+});
+
+test('закреплённые за переименованием — без повторов', async () => {
+  reset();
+  store.set('pinnedGroups', ['old', 'new']);
+  store.set('pinnedTeachers', []);
+  server = healthy('G1', [['/v1/schedule/old?', [200, schedule('new', 'Новое', 'G1')]]]);
+  await repo.followRenamedPins([{ id: 'new', name: 'Новое' }], []);
+  assert.deepEqual(repo.pinned('groups'), ['new']);
+  repo.togglePin('groups', 'new');
+  assert.deepEqual(repo.pinned('groups'), []);
+});
+
+test('редкие заходы: сбой — от последнего ответа сервера, а не от цепочки неудач', async () => {
+  reset();
+  server = healthy('G1', [['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]]]);
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  await repo.refresh(true);
+  const answered = clock;
+  // Двое суток спустя сервер молчит. Одна неудача — ещё не сбой (своя сеть
+  // могла пропасть); повтор через минуту — «не отвечает», с давностью от
+  // последнего ответа.
+  clock += 48 * HOUR;
+  server = () => 'down';
+  await repo.refresh(false);
+  assert.equal(repo.serverBroken(), false);
+  clock += 60 * 1000;
+  await repo.refresh(false);
+  assert.equal(repo.serverState().status, 'unreachable');
+  assert.equal(repo.serverState().since, new Date(answered).toISOString());
+});
+
+test('meta сорвался, а расписание пришло — сервер отвечает, «не отвечает» снимается', async () => {
+  reset();
+  store.set('server', { status: 'unreachable', since: '2026-09-28T01:00:00Z' });
+  server = (url) => url === '/v1/meta' ? 'down' : [200, schedule('isp-1', 'ИСП-1', 'G1')];
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  assert.equal((await repo.refresh(true)).kind, 'updated');
+  assert.equal(repo.serverBroken(), false);
+});

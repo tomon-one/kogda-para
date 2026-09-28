@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Когда пара?</title>
+<meta name="description" content="Расписание НГОК: пары группы или преподавателя на эту и следующую неделю">
+<meta name="build" content="__BUILD__">
+<!-- Превью ссылки в мессенджерах: адреса только полные. У tested og:url
+     переписывает скрипт выкладки. Картинка — с GitHub: Telegram до сервера
+     в России достаёт через раз, страницу ещё забирает, картинку — нет. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Когда пара?">
+<meta property="og:title" content="Когда пара?">
+<meta property="og:description" content="Расписание НГОК: пары группы или преподавателя на эту и следующую неделю">
+<meta property="og:url" content="https://kogda-para-nsk.ru/">
+<meta property="og:image" content="https://raw.githubusercontent.com/tomon-one/kogda-para/master/web/assets/og.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Значок и название «Когда пара?»">
+<meta property="og:locale" content="ru_RU">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f1f2f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Когда пара?">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/icon-192.png" sizes="192x192" type="image/png">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="stylesheet" href="assets/app.css">
+<script src="assets/boot.js"></script>
+<script type="module" src="assets/js/main.js"></script>
+<!-- Все модули — сразу, а не по мере импортов: без этого до первого экрана
+     четыре круга по сети (аудит сайта, W2). Браузер без modulepreload
+     строки пропустит. -->
+<link rel="modulepreload" href="assets/js/time.js">
+<link rel="modulepreload" href="assets/js/format.js">
+<link rel="modulepreload" href="assets/js/schedule.js">
+<link rel="modulepreload" href="assets/js/search.js">
+<link rel="modulepreload" href="assets/js/store.js">
+<link rel="modulepreload" href="assets/js/api.js">
+<link rel="modulepreload" href="assets/js/repo.js">
+<link rel="modulepreload" href="assets/js/version.js">
+<link rel="modulepreload" href="assets/js/ui/dom.js">
+<link rel="modulepreload" href="assets/js/ui/days.js">
+<link rel="modulepreload" href="assets/js/ui/lists.js">
+<link rel="modulepreload" href="assets/js/ui/today.js">
+<link rel="modulepreload" href="assets/js/ui/settings.js">
+<link rel="modulepreload" href="assets/js/ui/welcome.js">
+<link rel="modulepreload" href="assets/js/ui/report.js">
+</head>
+<body>
+<div id="app"><p class="boot">Загрузка…</p></div>
+<div id="live" class="sr-only" role="status" aria-live="polite"></div>
+<noscript><p class="boot">Сайту нужен JavaScript: включите его в настройках браузера.</p></noscript>
+</body>
+</html>

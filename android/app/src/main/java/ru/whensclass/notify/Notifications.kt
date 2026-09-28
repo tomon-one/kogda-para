@@ -27,10 +27,26 @@ object Notifications {
     const val CHANNEL_LESSON = "lesson_soon"
     const val CHANNEL_CHANGES = "schedule_changes"
     const val CHANNEL_UPDATE = "app_update"
-    // Свои каналы у сбоя сервера и у пропажи подгруппы: раньше они шли
-    // каналом изменений, и выключить одно, не тронув другое, было нельзя.
+    // Свои каналы у сбоя сервера и у пропажи другой группы: раньше они шли
+    // каналом изменений, и выключить одно, не тронув другое, было нельзя. Id
+    // канала пропажи — от «соседней подгруппы» сборок до 0.1.4: новый id
+    // оставил бы у людей прежний канал висеть в настройках телефона.
     const val CHANNEL_SERVER = "server_down"
     const val CHANNEL_SUBGROUP = "subgroup_gone"
+
+    /**
+     * Названия каналов, как их показывает телефон: ими же говорят настройки
+     * («Уведомления «…» выключены») и отчёт.
+     */
+    private val NAMES = mapOf(
+        CHANNEL_LESSON to "Скоро пара",
+        CHANNEL_CHANGES to "Изменения в расписании",
+        CHANNEL_SERVER to "Сбои сервера",
+        CHANNEL_SUBGROUP to "Другие группы",
+        CHANNEL_UPDATE to "Новые версии",
+    )
+
+    fun channelName(channel: String): String = NAMES[channel] ?: channel
 
     private const val ID_LESSON = 1
     private const val ID_CHANGES = 2
@@ -38,7 +54,7 @@ object Notifications {
     // Своё для «сервер лежит»: с общим ID_CHANGES новое уведомление об
     // изменениях перезаписывало непрочитанное о сбое и наоборот.
     private const val ID_SERVER = 4
-    // Своё для «подгруппы нет в таблице»: с общим ID_CHANGES оно затирало
+    // Своё для «группы нет в таблице»: с общим ID_CHANGES оно затирало
     // непрочитанное «Расписание изменилось».
     private const val ID_SUBGROUP = 5
 
@@ -47,35 +63,35 @@ object Notifications {
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_LESSON,
-                "Скоро пара",
+                channelName(CHANNEL_LESSON),
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply { description = "Напоминание перед началом занятия" },
         )
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_CHANGES,
-                "Изменения в расписании",
+                channelName(CHANNEL_CHANGES),
                 NotificationManager.IMPORTANCE_DEFAULT,
             ).apply { description = "Отмены и замены на сегодня и завтра" },
         )
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_SERVER,
-                "Сбои сервера",
+                channelName(CHANNEL_SERVER),
                 NotificationManager.IMPORTANCE_DEFAULT,
             ).apply { description = "Сервер не обновляет расписание дольше двух часов" },
         )
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_SUBGROUP,
-                "Соседняя подгруппа",
+                channelName(CHANNEL_SUBGROUP),
                 NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply { description = "Соседней подгруппы не стало в таблице" },
+            ).apply { description = "Одной из выбранных групп не стало в таблице" },
         )
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_UPDATE,
-                "Новые версии",
+                channelName(CHANNEL_UPDATE),
                 NotificationManager.IMPORTANCE_LOW,
             ).apply { description = "Вышла новая сборка приложения" },
         )
