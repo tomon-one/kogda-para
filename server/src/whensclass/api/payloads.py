@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from ..config import settings
 from ..domain.models import Lesson, SheetPlace, Snapshot, a1_column
-from ..domain.teachers import TeacherIndex
+from ..domain.teachers import TeacherIndex, spelling_twin
 
 API_VERSION = 1
 
@@ -132,19 +132,37 @@ def group_published(snapshot: Snapshot, group_id: str, today: date | None) -> li
 def teacher_published(
     snapshot: Snapshot, index: TeacherIndex, teacher_id: str, today: date | None
 ) -> list[date]:
-    """Дни, выложенные преподавателю: дописаны все его группы.
+    """Дни, выложенные преподавателю: дописаны все его нынешние группы.
 
     День преподавателя собран из чужих колонок: вписана одна группа из его
     шести — у него «одна пара в понедельник» без признака, что остальное не
-    выложено. Поэтому его край — самый ранний
-    из краёв его групп. Группы — все, у кого он ведёт хоть одну пару в листе.
+    выложено. Поэтому его край — самый ранний из краёв его групп.
+
+    Группы — его, чья колонка жива: у группы есть пары (у кого угодно) с
+    понедельника этой недели. Группа, ушедшая на практику (колонка пуста до
+    конца листа), отрезала всем её преподавателям дни после своего края,
+    включая сегодняшние (четвёртый аудит, В15 прогона 1). А считать только
+    группы, где он ведёт пары на этой неделе, мало: у кого на неделе пары лишь
+    в группе, заполненной вперёд, недописанные недели выдавались выложенными —
+    с «Пар нет» (прогон 2). Живых групп нет — все, как раньше. Сегодня и
+    прожитые дни не отрезаются никогда, как в `published`.
     """
     sheet = published(snapshot, today)
     groups = index.groups.get(teacher_id)
-    if today is None or not groups:
+    if today is None or not groups or not sheet:
         return sheet
-    edges = [_group_edge(snapshot, group, sheet) for group in groups]
-    return _upto(snapshot, None if None in edges else min(edges))
+    monday = today - timedelta(days=today.weekday())
+    current = [g for g in sorted(groups) if _alive_since(snapshot, g, monday)]
+    edges = [_group_edge(snapshot, group, sheet) for group in current or sorted(groups)]
+    edge = min(today, sheet[-1])
+    if None not in edges:
+        edge = max(edge, min(edges))
+    return _upto(snapshot, edge)
+
+
+def _alive_since(snapshot: Snapshot, group: str, since: date) -> bool:
+    """Есть ли у группы пары в `since` или позже — колонка не опустела."""
+    return any(lessons for day, lessons in snapshot.schedule.get(group, {}).items() if day >= since)
 
 
 def _cov(dates: list[date]) -> list[str] | None:
@@ -200,6 +218,41 @@ def teachers_payload(index: TeacherIndex, generated: datetime) -> dict:
             for tid, name in sorted(index.names.items(), key=lambda x: x[1])
         ],
     }
+
+
+def teacher_answer(
+    snapshot: Snapshot,
+    index: TeacherIndex,
+    known_teacher,
+    teacher_id: str,
+    start: date,
+    days: int,
+    generated: datetime,
+    bells: dict[str, list[str]] | None = None,
+    today: date | None = None,
+) -> dict | None:
+    """Ответ /v1/teacher. None — такого преподавателя нет.
+
+    Краткая запись «Фамилия И. О.», сведённая к полному имени, отвечает
+    расписанием полного. Кого нет в этом листе, но кто был в прежних
+    (`known_teacher`, 60 дней), — днями без пар: отпуск, неделя без часов, а не
+    «вас больше нет». Колледж исправил опечатку в имени — 404: пустые дни
+    говорили бы «пар нет», а человек найдёт себя под верным именем. Тем же
+    путём считают уведомления сайта (четвёртый аудит, М41 прогона 1).
+    """
+    def build(tid: str, known_name: str | None = None) -> dict | None:
+        return teacher_payload(snapshot, index, tid, start, days, generated,
+                               bells=bells, known_name=known_name, today=today)
+
+    body = build(teacher_id)
+    if body is None and (full := index.aliases.get(teacher_id)):
+        body = build(full)
+    if body is not None:
+        return body
+    name = known_teacher(teacher_id)
+    if not name or spelling_twin(index, name):
+        return None
+    return build(teacher_id, known_name=name)
 
 
 def teacher_payload(

@@ -90,11 +90,29 @@ def test_unreachable_sheet_breaks_the_lookup(tmp_path, monkeypatch):
         sheets,
         {
             "расписание групп 01.-05.09": ("2026-09-02", "2026-09-12"),
-            "расписание групп 14.-19.09": ConnectionError,
+            "расписание групп 14.-19.09": RuntimeError,
         },
     )
 
     with pytest.raises(LookupError, match="добраться не вышло"):
+        si.resolve_for(DAY, tmp_path)
+
+
+def test_sheet_unread_only_by_network_is_a_network_failure(tmp_path, monkeypatch):
+    """Сеть легла в момент поиска: это сетевой сбой с получасом льготы, а не
+    «лист не нашёлся» со stale сразу (М39 прогона 1 аудита 4)."""
+    import httpx
+
+    sheets = visible("расписание групп 01.-05.09", "расписание групп 14.-19.09")
+    setup_lookup(
+        monkeypatch,
+        sheets,
+        {
+            "расписание групп 01.-05.09": ("2026-09-02", "2026-09-12"),
+            "расписание групп 14.-19.09": httpx.ConnectError,
+        },
+    )
+    with pytest.raises(httpx.ConnectError):
         si.resolve_for(DAY, tmp_path)
 
 
@@ -201,6 +219,24 @@ def test_unreadable_candidate_is_not_remembered_as_a_miss(tmp_path, monkeypatch)
     for _ in range(2):
         with pytest.raises(si.SheetNotFound, match="добраться не вышло"):
             si.resolve_for(DAY, tmp_path)
+
+
+def test_unfilled_group_sheet_is_not_published_rather_than_unreachable(tmp_path, monkeypatch):
+    """Каркас дат без пар (колледж заводит лист на каникулах) — лист
+    прочитан: это «ещё не выложено», а не «добраться не вышло» со stale у всех
+    (В14 прогона 1 аудита 4). Поиск берёт ближайший известный лист."""
+    from whensclass.domain.models import SheetTooSmall
+
+    sheets = visible("расписание групп 01.-05.09", "расписание групп 14.-19.09")
+    setup_lookup(
+        monkeypatch,
+        sheets,
+        {
+            "расписание групп 01.-05.09": ("2026-09-02", "2026-09-12"),
+            "расписание групп 14.-19.09": SheetTooSmall,
+        },
+    )
+    assert si.resolve_for(DAY, tmp_path) == ("расписание групп 01.-05.09", "1")
 
 
 def test_new_sheet_with_two_dates_is_found(tmp_path, monkeypatch, fixture_csv):
@@ -327,3 +363,28 @@ def test_sheets_api_unreachable_is_a_network_failure(monkeypatch):
     with pytest.raises(httpx.ConnectError):
         si.list_sheets()
     assert si._api_failures == 0
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_google_busy_while_looking_for_the_next_sheet_keeps_the_current(tmp_path, monkeypatch, status):
+    """429 или 5xx от Google при поиске следующего листа — следующий не
+    главнее текущего: отдаём что есть, а не роняем заход (прогон 2 аудита 4)."""
+    import httpx
+
+    from whensclass.sources import gsheets
+
+    index = si.SheetIndex(tmp_path)
+    index.remember("расписание групп 21.-03.10", "111", dt.date(2026, 9, 21), dt.date(2026, 10, 3))
+    monkeypatch.setattr(si, "list_sheets", lambda: [
+        SheetInfo(title="расписание групп 21.-03.10", gid="111", hidden=False),
+        SheetInfo(title="расписание групп 05.10-17.10", gid="222", hidden=False),
+    ])
+    request = httpx.Request("GET", "https://docs.google.com/x")
+    error = httpx.HTTPStatusError(str(status), request=request, response=httpx.Response(status, request=request))
+
+    def fetch(gid=None, title=None):
+        raise error
+    monkeypatch.setattr(gsheets, "fetch_sheet_csv", fetch)
+    got = si.resolve_window(dt.date(2026, 9, 28), 12, tmp_path, deep=True)
+    assert [gid for _, gid in got] == ["111"]
+

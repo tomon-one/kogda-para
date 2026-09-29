@@ -14,7 +14,15 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore("whensclass")
+// Испорченный файл настроек — начать с пустого, а не падать на каждом старте:
+// без обработчика CorruptionException получали все читатели, и выхода, кроме
+// «Очистить данные», не было (четвёртый аудит, М66 прогона 1).
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
+    "whensclass",
+    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler {
+        androidx.datastore.preferences.core.emptyPreferences()
+    },
+)
 
 /** За сколько минут напоминать о паре, пока человек не выбрал своё время. */
 const val DEFAULT_NOTIFY_BEFORE = 20
@@ -80,31 +88,37 @@ class ScheduleStore(private val context: Context) {
 
     /** О каком сбое (по его `since`) телефон уже сказал уведомлением. */
     /**
-     * С какого момента сервер не отвечает вовсе, хотя сеть у телефона есть.
-     * Запоминается первый раз и держится, пока сервер не ответит.
+     * Неудача связи с сервером при живой сети: с какого момента он молчит
+     * ([Unreachable.since] — для текста «Сбой с …», держится до первого
+     * удачного ответа, М49) и с какого — подряд, без перерывов дольше
+     * [UNREACHABLE_STREAK_GAP] ([Unreachable.run] — для решения «не отвечает»).
+     * Вечерняя неудача и утренняя через ночь без проверок — не сбой: без
+     * второго счёта одна утренняя давала красное на виджетах (прогон 2).
      */
-    suspend fun noteUnreachable(now: java.time.Instant): java.time.Instant {
+    suspend fun noteUnreachable(now: java.time.Instant): Unreachable {
         var first = now
+        var run = now
         context.dataStore.edit { prefs ->
-            val known = prefs[KEY_UNREACHABLE_SINCE]
-                ?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
-            val last = prefs[KEY_UNREACHABLE_LAST]
-                ?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
-            // Неудачи — подряд: между двумя случайными с разницей в несколько
-            // часов сервер отвечал, и они не складываются в «не отвечает с
-            // утра».
-            val streak = known != null && last != null &&
-                java.time.Duration.between(last, now) < UNREACHABLE_STREAK_GAP
-            if (streak) first = known!! else prefs[KEY_UNREACHABLE_SINCE] = now.toString()
+            fun instant(key: Preferences.Key<String>) =
+                prefs[key]?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
+            val known = instant(KEY_UNREACHABLE_SINCE)
+            val last = instant(KEY_UNREACHABLE_LAST)
+            val started = instant(KEY_UNREACHABLE_RUN)
+            if (known != null) first = known else prefs[KEY_UNREACHABLE_SINCE] = now.toString()
+            val streak = last != null && java.time.Duration.between(last, now) < UNREACHABLE_STREAK_GAP
+            if (streak && started != null) run = started else prefs[KEY_UNREACHABLE_RUN] = now.toString()
             prefs[KEY_UNREACHABLE_LAST] = now.toString()
         }
-        return first
+        return Unreachable(first, run)
     }
+
+    data class Unreachable(val since: java.time.Instant, val run: java.time.Instant)
 
     suspend fun clearUnreachable() {
         context.dataStore.edit {
             it.remove(KEY_UNREACHABLE_SINCE)
             it.remove(KEY_UNREACHABLE_LAST)
+            it.remove(KEY_UNREACHABLE_RUN)
         }
     }
 
@@ -611,6 +625,26 @@ class ScheduleStore(private val context: Context) {
         context.dataStore.edit { it[KEY_GROUPS] = body }
     }
 
+    /**
+     * Когда списки групп и преподавателей пришли свежими целиком. Раньше они
+     * качались на каждый новый экран и каждое ⟳; сайт берёт их раз в 12 часов
+     * (четвёртый аудит, М23 прогона 1).
+     */
+    suspend fun listsFetchedAt(): Long =
+        context.dataStore.data.first()[KEY_LISTS_AT]?.toLongOrNull() ?: 0L
+
+    suspend fun setListsFetchedAt(millis: Long) {
+        context.dataStore.edit { it[KEY_LISTS_AT] = millis.toString() }
+    }
+
+    /** Когда фон последний раз спрашивал GitHub о выпусках ([AppUpdate.announceIfNew]). */
+    suspend fun githubCheckedAt(): Long =
+        context.dataStore.data.first()[KEY_GITHUB_AT]?.toLongOrNull() ?: 0L
+
+    suspend fun setGithubCheckedAt(millis: Long) {
+        context.dataStore.edit { it[KEY_GITHUB_AT] = millis.toString() }
+    }
+
     /** Список преподавателей: полторы сотни имён, качать их каждый раз незачем. */
     val teachersJson: Flow<String?> = context.dataStore.data.map { it[KEY_TEACHERS] }
 
@@ -682,6 +716,8 @@ class ScheduleStore(private val context: Context) {
         val KEY_GROUP_ID = stringPreferencesKey("group_id")
         val KEY_SERVER_SINCE = stringPreferencesKey("server_since")
         val KEY_STALE_NOTIFIED = stringPreferencesKey("stale_notified")
+        val KEY_LISTS_AT = stringPreferencesKey("lists_at")
+        val KEY_GITHUB_AT = stringPreferencesKey("github_at")
         val KEY_PENDING_CHANGES = stringPreferencesKey("pending_changes")
         val KEY_UNREACHABLE_SINCE = stringPreferencesKey("unreachable_since")
         val KEY_GONE_SINCE = stringPreferencesKey("gone_since")
@@ -696,6 +732,7 @@ class ScheduleStore(private val context: Context) {
         val KEY_GROUP2_GONE_SINCE = stringPreferencesKey("group2_gone_since")
         val KEY_GROUP2_GONE = stringPreferencesKey("group2_gone")
         val KEY_UNREACHABLE_LAST = stringPreferencesKey("unreachable_last")
+        val KEY_UNREACHABLE_RUN = stringPreferencesKey("unreachable_run")
         val KEY_DRAW_COUNTED = stringPreferencesKey("draw_counted")
         /**
          * Неудачи, разделённые таким перерывом, — не одна беда. Три часа, а не

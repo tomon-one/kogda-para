@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -69,10 +70,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,7 +86,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,6 +122,9 @@ import ru.whensclass.widget.shortenName
 
 /** Ширина колонки времени: «09:00–10:30» должно помещаться в одну строку. */
 private val TIME_COLUMN = 92.dp
+
+/** Уже этого (ширина экрана в dp, делённая на шрифт) — время над названием, а не сбоку. */
+private const val STACK_BELOW_DP = 340
 
 /**
  * Расписание на неделю вперёд.
@@ -541,6 +554,7 @@ private fun Explanation(title: String, text: String, sourceUrl: String? = null, 
             ActionButton(
                 label = "Открыть таблицу колледжа",
                 onClick = { openLink(context, url) },
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
@@ -556,10 +570,10 @@ private fun TabButton(tab: Tab, current: Tab, onPick: (Tab) -> Unit) {
                 tab.title,
                 style = MaterialTheme.typography.labelLarge,
                 maxLines = 1,
-                softWrap = false,
-                // На разделённом экране «Преподавателям» в свою колонку не
-                // влезает, и без многоточия непонятно, что подпись урезана.
+                // Тесно (крупный шрифт, разделённый экран) — «Преподавателям»
+                // сначала мельчает, а многоточие — только если и так не влезло.
                 overflow = TextOverflow.Ellipsis,
+                autoSize = FIT,
                 // Неготовые разделы видно, но они приглушены.
                 color = if (tab.ready) MaterialTheme.colorScheme.onSurface
                 else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -629,17 +643,42 @@ fun ScheduleDays(
         if (days.any { it.date >= want }) wanted = null
     }
 
+    // Экран открыт и никто его не трогал [IDLE_MILLIS] — в пустой сегодняшний
+    // день другая строка ([freeDay]). Счёт — пока экран на виду; касание или
+    // прокрутка — сначала.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val visible = lifecycle.currentStateFlow.collectAsState().value
+        .isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    var touches by remember { mutableIntStateOf(0) }
+    var idle by remember { mutableStateOf(false) }
+    LaunchedEffect(touches, visible) {
+        idle = false
+        if (visible) {
+            kotlinx.coroutines.delay(IDLE_MILLIS)
+            idle = true
+        }
+    }
+
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize().pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    touches++
+                }
+            }
+        },
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         header?.let { item(key = "header") { it() } }
-        items(days, key = { it.date }) { day ->
+        itemsIndexed(days, key = { _, day -> day.date }) { index, day ->
             DayCard(
                 day, schedule.bells, now, teacher = schedule.isTeacher,
                 groups = schedule.groupNames, groupsByName = groupsByName,
+                nextFree = days.getOrNull(index + 1)?.let { freeOwnDay(it, schedule.groupNames) } == true,
+                idle = idle,
             )
         }
     }
@@ -702,6 +741,10 @@ private fun DayCard(
     /** Выбранные группы по порядку, первая — своя; пусто — группа одна. */
     groups: List<String> = emptyList(),
     groupsByName: Boolean = true,
+    /** Следующий день — будний и тоже без своих пар ([freeOwnDay]). */
+    nextFree: Boolean = false,
+    /** Экран давно не трогали ([IDLE_MILLIS]). */
+    idle: Boolean = false,
 ) {
     val today = now.toLocalDate()
     val date = remember(day.date) { runCatching { LocalDate.parse(day.date) }.getOrNull() }
@@ -726,12 +769,24 @@ private fun DayCard(
 
             if (day.lessons.isEmpty()) {
                 Text(
-                    if (day.absent) absentDay(day.date) else freeDay(day.date),
+                    if (day.absent) absentDay(day.date) else freeDay(day.date, teacher, nextFree, now, idle),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
                 )
             } else {
+                // Своих пар нет, а у выбранных групп есть: «пар нет» — над их
+                // серыми строками, как пишет виджет. Без неё беглый взгляд
+                // видел пары в субботу (четвёртый аудит, М9 прогона 1).
+                if (groups.isNotEmpty() && day.lessons.none { 0 in it.slots }) {
+                    Text(
+                        freeDay(day.date, teacher, nextFree, now, idle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+                    )
+                    HorizontalDivider()
+                }
                 day.lessons.forEachIndexed { index, lesson ->
                     // Линия во всю ширину карточки — расписание, а не плитки.
                     if (index > 0) HorizontalDivider()
@@ -773,14 +828,36 @@ private fun DayCard(
  * поэтому у одного и того же дня она всегда одна: подмигнуть — не то же самое,
  * что мельтешить.
  */
-private fun freeDay(date: String): String {
+internal fun freeDay(
+    date: String,
+    teacher: Boolean = false,
+    /** Следующий день — будний, пришёл с сервера и тоже без своих пар. */
+    nextFree: Boolean = false,
+    now: java.time.LocalDateTime? = null,
+    /** Экран открыт [IDLE_MILLIS] без касаний. */
+    idle: Boolean = false,
+): String {
     val day = runCatching { LocalDate.parse(date) }.getOrNull()
         ?: return "Пар нет"
     // Заголовок карточки день уже назвал, поэтому повторять его тут нечем.
     // В воскресенье пар не бывает никогда — радоваться нечему, это просто
     // так устроено, и слово выбрано соответствующее.
-    return if (day.dayOfWeek == DayOfWeek.SUNDAY) "Выходной"
-    else FREE[day.dayOfYear % FREE.size]
+    if (day.dayOfWeek == DayOfWeek.SUNDAY) return "Выходной"
+    // Преподавателю — только прежние фразы: новые пишутся студенту.
+    if (!teacher) {
+        if (idle && now != null && now.toLocalDate() == day) return "Непросто решить, чем занять свободный день, да?"
+        if (nextFree) return "Пар нет. Повезло дважды"
+        if (now != null && now.toLocalDate() == day && now.hour < 12) return "Пар нет. Можно открыть шторы"
+    }
+    val phrases = if (teacher) FREE else FREE + FREE_STUDENT
+    return phrases[day.dayOfYear % phrases.size]
+}
+
+/** День будний, пришёл с сервера и без своих пар — для «повезло дважды». */
+internal fun freeOwnDay(day: DayDto, groups: List<String>): Boolean {
+    val date = runCatching { LocalDate.parse(day.date) }.getOrNull() ?: return false
+    if (day.absent || date.dayOfWeek == DayOfWeek.SUNDAY) return false
+    return if (groups.isEmpty()) day.lessons.isEmpty() else day.lessons.none { 0 in it.slots }
 }
 
 /**
@@ -801,6 +878,12 @@ private val FREE = listOf(
     "Пар нет. Совсем",
     "Пусто. Так тоже бывает",
 )
+
+/** Ещё одна — только студенту. */
+private val FREE_STUDENT = listOf("Пар нет. Можно одичать")
+
+/** Сколько экран стоит нетронутым, пока строка свободного дня не сменится. */
+internal const val IDLE_MILLIS = (5 * 60 + 8) * 1000L
 
 @Composable
 private fun DayHeader(title: String, isToday: Boolean, past: Boolean = false) {
@@ -857,64 +940,37 @@ private fun LessonRow(
     val main = if (past || foreign) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
     // Колонка растёт со шрифтом: «09:00–10:30» в sp, колонка в dp, и с
     // крупным шрифтом конец пары уходил в многоточие.
-    val timeColumn = TIME_COLUMN * LocalDensity.current.fontScale.coerceAtLeast(1f)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(
-                when {
-                    isNow -> MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
-                    foreign -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                    else -> MaterialTheme.colorScheme.surface
-                }
-            )
-            .height(IntrinsicSize.Min)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Column(modifier = Modifier.width(timeColumn)) {
-            Text(
-                "${lesson.number} пара",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-            lessonTime(bells, lesson.number)?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (isNow) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isNow) MaterialTheme.colorScheme.primary else main,
-                    maxLines = 1,
-                    // Колонка времени шириной ровно под «09:00–10:30» при
-                    // обычном шрифте. С крупным системным диапазон перестаёт
-                    // помещаться, и обрыв без многоточия читается как другое
-                    // время.
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (isNow) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    NowDot()
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        "идёт сейчас",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            if (groups.isNotEmpty()) GroupMarks(lesson.slots, groups, groupsByName, Modifier.padding(top = 6.dp))
-        }
-
-        VerticalDivider(
-            modifier = Modifier.fillMaxHeight().padding(start = 12.dp, end = 12.dp),
+    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val timeColumn = TIME_COLUMN * scale
+    // Тесно (крупный шрифт или крупный масштаб экрана) — время строкой над
+    // названием: сбоку оно оставляло названию ~170 dp, и «алгоритмизации»
+    // рвалось посреди слова без дефиса (tested 603, шрифт 1,3).
+    val stacked = LocalConfiguration.current.screenWidthDp / scale < STACK_BELOW_DP
+    val background = Modifier
+        .fillMaxWidth()
+        .background(
+            when {
+                isNow -> MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
+                // В тёмной теме — белый 7 % поверх карточки, как на сайте:
+                // surfaceVariant отличался от неё на 1,07:1, «серый фон»
+                // из подсказки был не виден (М14).
+                foreign -> if (MaterialTheme.colorScheme.surface.luminance() < 0.5f)
+                    Color.White.copy(alpha = 0.07f).compositeOver(MaterialTheme.colorScheme.surface)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                else -> MaterialTheme.colorScheme.surface
+            },
         )
-
-        Column(modifier = Modifier.weight(1f)) {
+    val subject: @Composable () -> Unit = {
+        Column {
             Text(
                 lesson.subject,
-                style = MaterialTheme.typography.bodyLarge,
+                // Перенос — по слогам с дефисом и по дефису в слове: без него
+                // «Оперативно-розыскная» рвалась «Оперативно-розыскна / я» без
+                // всякого знака (TECNO, 29.09; четвёртый аудит).
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    hyphens = Hyphens.Auto,
+                    lineBreak = LineBreak.Paragraph,
+                ),
                 fontWeight = FontWeight.Medium,
                 color = main,
                 textDecoration = if (lesson.isCancelled) TextDecoration.LineThrough else null,
@@ -994,6 +1050,93 @@ private fun LessonRow(
                 }
             }
 
+        }
+    }
+    if (stacked) {
+        Column(modifier = background.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "${lesson.number} пара",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                lessonTime(bells, lesson.number)?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isNow) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isNow) MaterialTheme.colorScheme.primary else main,
+                        maxLines = 1,
+                    )
+                }
+                if (isNow) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        NowDot()
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "идёт сейчас",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                if (groups.isNotEmpty()) GroupMarks(lesson.slots, groups, groupsByName)
+            }
+            Spacer(Modifier.height(6.dp))
+            subject()
+        }
+    } else {
+        Row(
+            modifier = background
+                .height(IntrinsicSize.Min)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.width(timeColumn)) {
+                Text(
+                    "${lesson.number} пара",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                lessonTime(bells, lesson.number)?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isNow) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isNow) MaterialTheme.colorScheme.primary else main,
+                        maxLines = 1,
+                        // Колонка времени шириной ровно под «09:00–10:30» при
+                        // обычном шрифте. С крупным системным диапазон перестаёт
+                        // помещаться, и обрыв без многоточия читается как другое
+                        // время.
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (isNow) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        NowDot()
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "идёт сейчас",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                if (groups.isNotEmpty()) GroupMarks(lesson.slots, groups, groupsByName, Modifier.padding(top = 6.dp))
+            }
+
+            VerticalDivider(
+                modifier = Modifier.fillMaxHeight().padding(start = 12.dp, end = 12.dp),
+            )
+
+            Box(modifier = Modifier.weight(1f)) { subject() }
         }
     }
 }
@@ -1086,6 +1229,7 @@ private fun ServerBroken(
                 ActionButton(
                     label = "Открыть таблицу колледжа",
                     onClick = { openLink(context, url) },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -1127,7 +1271,7 @@ private fun Gone(groupName: String, teacherMode: Boolean, onRepick: () -> Unit) 
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            ActionButton(label = "Выбрать заново", onClick = onRepick)
+            ActionButton(label = "Выбрать заново", onClick = onRepick, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -1299,7 +1443,14 @@ private fun LinkButton(label: String, onClick: () -> Unit) {
         // непонятно, куда именно нажимать.
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
     ) {
-        Text(label, style = MaterialTheme.typography.labelMedium)
+        // Хост ссылки бывает длинным: в одну строку с многоточием, кнопка
+        // остаётся своей высоты.
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
     }
 }
 

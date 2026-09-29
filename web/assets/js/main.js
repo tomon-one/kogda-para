@@ -9,7 +9,7 @@ import * as push from './push.js';
 import { h, clear, closeDialog, dialog, snackbar, externalLink } from './ui/dom.js';
 import { HttpError, NetError } from './api.js';
 import { collegeNow, parseIso } from './time.js';
-import { currentLessonNumber, dayIndex, parseTime } from './schedule.js';
+import { MAX_GROUPS, currentLessonNumber, dayIndex, parseTime } from './schedule.js';
 import { mainScreen, refreshLabel } from './ui/today.js';
 import { pickerScreen } from './ui/lists.js';
 import { settingsScreen } from './ui/settings.js';
@@ -162,15 +162,24 @@ var app = {
   addExtras: function (groups) {
     repo.addExtras(groups);
     render();
+    // Фокус — на «Убрать» той же группы: кнопка «Добавить» ушла, и фокус падал
+    // на body (четвёртый аудит, М15 прогона 1).
+    if (groups.length) focusKey('remove:' + groups[0].id);
     refresh(true, false);
   },
   removeExtra: function (id) {
+    var list = repo.extras();
+    var at = list.map(function (g) { return g.id; }).indexOf(id);
+    var next = list[at + 1] || list[at - 1];
     repo.removeExtra(id);
     render();
+    // На соседнюю «Убрать» или на «Добавить другую группу» (М15).
+    focusKey(next ? 'remove:' + next.id : 'add-group');
   },
   tally: function () { return store.get('tally') || { opens: 0, since: 0 }; },
   render: function () { render(); },
   pushBlocker: push.blocker,
+  pushBehind: function () { return push.behind(pushSubject()); },
   pushChoice: push.choice,
   pushEnabled: push.enabled,
   /** Включить, поменять или выключить уведомления; ответ — снаружи, строкой внизу. */
@@ -191,8 +200,33 @@ var PUSH_FAILS = {
   network: 'Нет связи с сервером — уведомления не включились',
   timeout: 'Сервер не ответил — уведомления не включились',
   server: 'Сервер не принял подписку',
+  busy: 'Сервер занят, попробуйте через минуту',
   off: 'На сервере уведомления ещё не настроены',
 };
+
+var pushRetry = null;
+var pushTries = 0;
+
+/**
+ * Служба должна знать нынешнюю подписку и группу. Не вышло — повторить через
+ * минуту, до пяти раз: после смены группы неудачная пересылка ждала
+ * перезагрузки страницы, и всё это время приходило о прежней группе
+ * (четвёртый аудит, В3 прогона 1).
+ */
+function syncPush(again) {
+  clearTimeout(pushRetry);
+  if (again) pushTries = 0;
+  push.sync(pushSubject()).then(function (result) {
+    if (result !== 'failed') {
+      pushTries = 0;
+      // Строка «сервер ещё не знает» в настройках — убрать.
+      if (result === true && app.route.screen === 'settings') render();
+      return;
+    }
+    if (++pushTries > 5) return;
+    pushRetry = setTimeout(syncPush, 60 * 1000);
+  });
+}
 
 /** Чьё расписание присылать: своя группа или сам преподаватель. */
 function pushSubject() {
@@ -213,7 +247,8 @@ function pick(mode, row) {
     else repo.selectGroup(row);
     state.wanted = collegeNow().date;
     // Уведомления — о новой своей группе, а не о прежней.
-    push.sync(pushSubject());
+    pushTries = 0;
+    syncPush();
     home();
   }
   refresh(true, false);
@@ -247,8 +282,12 @@ function onRoute() {
     route = { screen: 'pick', mode: 'group' };
     history.replaceState({ steps: stepsNow(), pending: pending }, '', location.pathname + location.search + '#pick');
   }
-  if (route.screen === 'pick' && route.mode === 'extra' && repo.isTeacher()) {
+  // Больше шести групп не выбрать: жест «вперёд» открывал «7-я группа», а
+  // нажатие молча ничего не добавляло (М19).
+  if (route.screen === 'pick' && route.mode === 'extra' &&
+      (repo.isTeacher() || repo.extras().length >= MAX_GROUPS - 1)) {
     route = { screen: 'settings' };
+    history.replaceState({ steps: stepsNow() }, '', location.pathname + location.search + '#settings');
   }
   var wasOwn = app.route.screen === 'main' && !app.route.kind;
   var isOwn = route.screen === 'main' && !route.kind;
@@ -372,6 +411,13 @@ function findBySignature(signature) {
     if (sig && !sig.key && sig.cls === signature.cls && sig.label === signature.label) found.push(all[i]);
   }
   return found.length === 1 ? found[0] : null;
+}
+
+/** Фокус — на кнопку с этим data-key, если она есть. */
+function focusKey(key) {
+  var el = findBySignature({ key: key });
+  if (!el) return;
+  try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
 }
 
 function restoreFocus(signature) {
@@ -558,6 +604,7 @@ function loadOther(kind, id) {
 }
 
 function failText(result) {
+  if (result.kind === 'partial') return partialText(result.missed, result.fresh || []);
   if (result.kind === 'gone') {
     return repo.isTeacher() ? 'Вас больше нет в таблице — выберите себя заново'
       : 'Группы больше нет в таблице — выберите заново';
@@ -576,6 +623,25 @@ function failText(result) {
       : 'Не удалось обновить: нет связи с сервером';
   }
   return 'Не удалось обновить: сервер прислал непонятный ответ';
+}
+
+/**
+ * Своё пришло, другие группы — не все. Про прежние пары — только если они
+ * есть: у только что добавленной группы их нет (partialText в MainActivity.kt).
+ */
+function partialText(missed, fresh) {
+  var one = missed.length === 1;
+  var names = missed.join(', ');
+  var isNew = function (name) { return fresh.indexOf(name) >= 0; };
+  if (missed.every(isNew)) {
+    return one ? 'Не загрузилась группа ' + names + ': её пары придут со следующим обновлением'
+      : 'Не загрузились группы ' + names + ': их пары придут со следующим обновлением';
+  }
+  if (!missed.some(isNew)) {
+    return one ? 'Не обновилась группа ' + names + ': на экране её прежние пары'
+      : 'Не обновились группы ' + names + ': на экране их прежние пары';
+  }
+  return 'Не обновились группы ' + names + ': пары придут со следующим обновлением';
 }
 
 var flashTimer = null;
@@ -626,7 +692,12 @@ function refresh(force, manual) {
     } else if (result.kind !== 'nogroup') {
       state.refreshFailed = false;
     }
-    if (manual && (result.kind === 'failed' || result.kind === 'gone')) snackbar(failText(result));
+    // Другие группы не все: крестик с их именами и повтор через минуту (В4).
+    state.partial = result.kind === 'partial' ? result.missed : null;
+    if (state.partial) retrySoon();
+    if (manual && (result.kind === 'failed' || result.kind === 'gone' || result.kind === 'partial')) {
+      snackbar(failText(result));
+    }
     state.refreshing = repo.isRefreshing();
     if (state.refreshing) {
       render();
@@ -710,6 +781,9 @@ setInterval(tick, 10000);
 // Раз в час, пока страница открыта, — как фоновое обновление у приложения.
 setInterval(function () {
   if (document.visibilityState !== 'hidden') refresh(false, false);
+  // Смена группы так и не дошла до службы — пробовать снова, а не до
+  // перезагрузки: всё это время приходило бы о прежней (прогон 2).
+  if (push.behind(pushSubject())) syncPush(true);
 }, 60 * 60 * 1000);
 
 document.addEventListener('visibilitychange', function () {
@@ -726,6 +800,7 @@ document.addEventListener('visibilitychange', function () {
   if (emptyList(state.groups) || emptyList(state.teachers)) loadLists(true);
   // Вернулись на страницу — сверить, не прошло ли и минуты.
   if (Date.now() - state.lastRefresh > 60000) refresh(false, false);
+  if (push.behind(pushSubject())) syncPush(true);
 });
 
 window.addEventListener('popstate', function () {
@@ -853,4 +928,14 @@ testNotice();
 if (repo.chosen()) refresh(false, false);
 registerWorker();
 // Служба должна знать нынешнюю подписку: браузер мог сменить её сам.
-push.sync(pushSubject());
+syncPush();
+// Нажатие на уведомление по открытой странице — к своему расписанию, а не к
+// открытому чужому (сервис-воркер, notificationclick; М10).
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', function (event) {
+    if (event.data && event.data.t === 'own' && repo.chosen()) {
+      state.wanted = collegeNow().date;
+      home();
+    }
+  });
+}

@@ -14,9 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -24,11 +22,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -37,7 +32,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -49,12 +43,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.Box
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -72,7 +60,6 @@ import ru.whensclass.widget.NextLessonWidgetReceiver
 import ru.whensclass.widget.ScheduleWidgetReceiver
 import ru.whensclass.widget.ThemeChoice
 import ru.whensclass.widget.WeekWidgetReceiver
-import ru.whensclass.widget.formatDurationShort
 
 /**
  * Настройки и короткий честный рассказ о данных.
@@ -114,6 +101,8 @@ fun SettingsScreen(
     onNotifyServer: (Boolean) -> Unit = {},
     onNotifyGroupsGone: (Boolean) -> Unit = {},
     focusUpdate: Boolean,
+    /** Прокрутили к «Версии» — больше не нужно (М63). */
+    onUpdateFocused: () -> Unit = {},
     checkingUpdate: Boolean,
     updateChecked: Boolean,
     updateFailed: Boolean,
@@ -130,14 +119,14 @@ fun SettingsScreen(
     sheetUrl: () -> String?,
     onBack: () -> Unit,
 ) {
-    var askOwnTime by rememberSaveable { mutableStateOf(false) }
-    if (askOwnTime) {
-        OwnTimeDialog(
+    var askMinutes by rememberSaveable { mutableStateOf(false) }
+    if (askMinutes) {
+        ReminderDialog(
             current = notifyBefore,
-            onDismiss = { askOwnTime = false },
+            onDismiss = { askMinutes = false },
             onPick = {
                 onNotifyBefore(it)
-                askOwnTime = false
+                askMinutes = false
             },
         )
     }
@@ -147,8 +136,14 @@ fun SettingsScreen(
 
     // Пришли по значку обновления — сразу прокручиваем к нему: раздел стоит
     // внизу, и искать его глазами не надо.
+    // Один раз за приход: раньше любая правка выше «Версии» (добавить
+    // группу, включить напоминания, вернуться из выбора) снова уносила экран
+    // вниз (четвёртый аудит, М63 прогона 1).
     LaunchedEffect(focusUpdate, updateOffset) {
-        if (focusUpdate && updateOffset > 0) scroll.animateScrollTo(updateOffset)
+        if (focusUpdate && updateOffset > 0) {
+            scroll.animateScrollTo(updateOffset)
+            onUpdateFocused()
+        }
     }
 
     Scaffold(
@@ -188,18 +183,24 @@ fun SettingsScreen(
             val marks = if (teacherMode || extraGroups.isEmpty()) null
             else if (groupsByName) shortLabels(listOf(groupName.orEmpty()) + extraGroups.map { it.name })
             else (1..extraGroups.size + 1).map { it.toString() }
+            // Значок, повторяющий название целиком, только сжимал его, а чтецу он
+            // не нужен — как у строк других групп (М16, М20, прогон 2).
+            val ownMark = marks?.getOrNull(0)?.takeIf { it != groupName }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (marks != null) GroupMark(marks[0], own = true, modifier = Modifier.widthIn(max = MARK_IN_ROW))
+                if (ownMark != null) {
+                    GroupMark(ownMark, own = true, modifier = Modifier.widthIn(max = MARK_IN_ROW).clearAndSetSemantics {})
+                }
                 Text(
                     groupName ?: "не выбрано",
                     style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.weight(1f).padding(start = if (marks != null) 10.dp else 0.dp, end = 8.dp),
+                    modifier = Modifier.weight(1f).padding(start = if (ownMark != null) 10.dp else 0.dp, end = 8.dp),
                 )
                 ActionButton(
                     label = if (teacherMode) "Выбрать заново" else "Сменить",
                     onClick = onChangeGroup,
-                    modifier = Modifier.widthIn(min = GROUP_BUTTON),
+                    modifier = Modifier.width(ROW_BUTTON),
                     top = 0.dp,
+                    side = 8.dp,
                 )
             }
 
@@ -213,7 +214,9 @@ fun SettingsScreen(
                     key(group.id) {
                         GroupRow(
                             name = group.name + if (group.gone) " — нет в таблице" else "",
-                            mark = marks?.getOrNull(index + 1),
+                            // Значок, повторяющий название целиком (не подгруппа
+                            // своей), только сжимал само название в столбик (М16).
+                            mark = marks?.getOrNull(index + 1)?.takeIf { it != group.name },
                             action = "Убрать",
                             onAction = { onRemoveGroup(group.id) },
                         )
@@ -237,6 +240,7 @@ fun SettingsScreen(
                         label = if (extraGroups.isEmpty() && subgroups.isEmpty()) "Добавить группу"
                         else "Добавить другую группу",
                         onClick = onAddGroup,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                     )
                 }
                 if (extraGroups.isEmpty()) {
@@ -255,8 +259,8 @@ fun SettingsScreen(
                     )
                     // Что значат значки — здесь, где их выбирают (Tomon 28.09).
                     Hint(
-                        "Под временем пары — группы, у которых она есть: ваша закрашена, " +
-                            "остальные бледные. Пары, которых у вашей группы нет, — на сером фоне. " +
+                        "Под часами пары — группы, у которых она есть: ваша закрашена, " +
+                            "остальные более бледные. Пары, которых у вашей группы нет, — на сером фоне. " +
                             "Виджеты, напоминания и уведомления об изменениях — только о вашей группе.",
                     )
                 }
@@ -276,22 +280,17 @@ fun SettingsScreen(
                 // каждой паре, и человек вправе знать об этом до того, как
                 // решит, что напоминания сломались.
                 Text(
-                    "О первой паре дня — всегда. О следующих — только если " +
-                        "напоминание приходится на перемену, а не на пару.",
+                    "Напоминание о первой паре дня или между парами.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 10.dp),
                 )
-                // Одной строкой с выпадающим списком: одиннадцать фишек в три
-                // ряда занимали полэкрана ради одной настройки (просьба Tomon
-                // 27.09). Разброс по-прежнему большой: кому-то хватит десяти
-                // минут, кому-то ехать через весь город, а кому-то ровно сорок
-                // семь — для того «Своё время…».
-                MinutesPicker(
-                    current = notifyBefore,
-                    onPick = onNotifyBefore,
-                    onOwn = { askOwnTime = true },
-                )
+                // Строка с кнопкой, выбор — в своём окне (Tomon 29.09): одиннадцать
+                // фишек прямо в карточке занимали полэкрана (27.09), а
+                // стандартное выпадающее меню выглядело чужим. Разброс большой:
+                // кому-то хватит десяти минут, кому-то ехать через весь город,
+                // а кому-то ровно сорок семь — для того своё время.
+                MinutesRow(current = notifyBefore, onOpen = { askMinutes = true })
             }
 
             // У каждого вида уведомлений — свой выключатель и свой канал:
@@ -307,8 +306,7 @@ fun SettingsScreen(
             if (notifyServer && notifications && phone.serverChannelOff) {
                 ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_SERVER)
             }
-            Hint("Если расписание не обновляется дольше двух часов — один раз за сбой; " +
-                "уведомление уберётся само, когда сервер починится.")
+            Hint("Если расписание не обновляется дольше двух часов.")
 
             // Только студенту с другими выбранными группами: остальным
             // этого уведомления не бывает.
@@ -317,7 +315,7 @@ fun SettingsScreen(
                 if (notifyGroupsGone && notifications && phone.subgroupChannelOff) {
                     ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_SUBGROUP)
                 }
-                Hint("Если одной из выбранных групп не стало в таблице — один раз.")
+                Hint("Если одной из выбранных групп не стало в таблице.")
             }
 
             SwitchRow("Сообщать о новых версиях", notifyUpdates, onNotifyUpdates)
@@ -359,6 +357,7 @@ fun SettingsScreen(
             val context = LocalContext.current
             ActionButton(
                 label = "Открыть таблицу колледжа",
+                modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     val url = sheetUrl()
                     if (url == null) {
@@ -406,10 +405,24 @@ fun SettingsScreen(
                     // Заранее: иначе системный запрет «установка из этого
                     // источника» для самой «Когда пара?» выглядел подозрительно,
                     // и осторожный человек отказывал.
+                    // Имя — как у этого приложения: у tested оно своё (М64).
+                    val name = LocalContext.current.getString(ru.whensclass.R.string.app_name)
                     Text(
-                        "В первый раз Android попросит разрешить «Когда пара?» установку " +
+                        "В первый раз Android попросит разрешить «$name» установку " +
                             "приложений: так она ставит обновление самой себе. Другие " +
                             "приложения она не ставит.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                if (remember { Vendor.current() } == Vendor.SAMSUNG) {
+                    // С One UI 6.1.1 «Автоблокировка» запрещает установку из
+                    // файлов, и обновление молча не вставало (четвёртый аудит,
+                    // В24 прогона 1).
+                    Text(
+                        "Samsung может не дать поставить: тогда выключите на время " +
+                            "«Настройки» → «Безопасность и конфиденциальность» → «Автоблокировка».",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp),
@@ -419,6 +432,7 @@ fun SettingsScreen(
                     label = if (installing) "Скачивается…" else "Обновить приложение",
                     onClick = onUpdate,
                     enabled = !installing,
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 updateError?.let { why ->
                     Text(
@@ -455,6 +469,7 @@ fun SettingsScreen(
                     },
                     onClick = onCheckUpdate,
                     enabled = !checkingUpdate,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -479,6 +494,10 @@ fun SettingsScreen(
                         "серверу уходит, чьё именно: иначе его неоткуда взять. " +
                         "Всё для вашего удобства."
                 } + "\n\n" +
+                    // GitHub — запасной путь к новой версии, когда сервер не
+                    // отвечает: он видит адрес телефона (четвёртый аудит, М81).
+                    "Когда сервер не отвечает, приложение спрашивает у GitHub, не вышла ли новая " +
+                    "версия, и берёт её оттуда: GitHub видит адрес телефона.\n\n" +
                     "Что написано в таблице колледжа, то и покажет приложение: за " +
                     "ошибки, замены и опоздавшие обновления автор не отвечает.\n\n" +
                     "Если однажды что-то сломается, автор постарается починить, но " +
@@ -504,14 +523,20 @@ fun SettingsScreen(
             // ведёт «Сменить» (Tomon 28.09).
             Link("Сайт для айфона и браузера", "https://kogda-para-nsk.ru")
             Link("Нашли ошибку? Напишите автору в Telegram", "https://t.me/toomonn")
-            ReportLink(loadDiagnostics, modifier = Modifier.fillMaxWidth())
+            ReportLink(loadDiagnostics, modifier = Modifier.fillMaxWidth(), asLink = true)
             Link("Исходный код", "https://github.com/tomon-one/kogda-para")
             Link("GitHub автора", "https://github.com/tomon-one")
+            ShareLink(modifier = Modifier.fillMaxWidth())
             Text(
                 "Создано Tomon",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 12.dp),
+            )
+            Text(
+                "Собрано задолго до рассвета",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -541,9 +566,6 @@ private fun Link(text: String, url: String) {
     )
 }
 
-/** Ширина кнопок раздела «Группа»: «Сменить» и «Добавить» — одного размера. */
-private val GROUP_BUTTON = 112.dp
-
 /** Самый широкий значок группы у названия в разделе «Группа». */
 private val MARK_IN_ROW = 88.dp
 
@@ -562,7 +584,10 @@ private fun GroupRow(
     ) {
         // Длинное название в значке — многоточием: целиком оно и так рядом,
         // а значок во всю строку сжимал его до столбика (Tomon 28.09).
-        if (mark != null) GroupMark(mark, own = false, modifier = Modifier.widthIn(max = MARK_IN_ROW))
+        // Чтецу значок не нужен: название рядом, а «слэш два» перед ним — шум (М20).
+        if (mark != null) {
+            GroupMark(mark, own = false, modifier = Modifier.widthIn(max = MARK_IN_ROW).clearAndSetSemantics {})
+        }
         Column(modifier = Modifier.weight(1f).padding(start = if (mark != null) 10.dp else 0.dp, end = 8.dp)) {
             Text(name, style = MaterialTheme.typography.bodyLarge)
             if (note != null) {
@@ -576,56 +601,14 @@ private fun GroupRow(
         ActionButton(
             label = action,
             onClick = onAction,
-            modifier = Modifier.widthIn(min = GROUP_BUTTON),
+            modifier = Modifier.width(ROW_BUTTON),
             top = 0.dp,
+            side = 8.dp,
+            // Несколько одинаковых «Убрать» — какую группу уберёт нажатие,
+            // чтец не говорил (М20).
+            spoken = "$action $name",
         )
     }
-}
-
-/** Насколько заранее можно попросить напоминание. */
-private val NOTIFY_OPTIONS = listOf(10, 15, 20, 30, 45, 60, 90, 120, 180, 240)
-private const val MIN_NOTIFY = 10
-private const val MAX_NOTIFY = 240
-
-/**
- * Своё время напоминания.
- *
- * Границы взяты из здравого смысла: меньше десяти минут предупреждать поздно,
- * дольше четырёх часов — уже не про эту пару.
- */
-@Composable
-private fun OwnTimeDialog(current: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
-    var value by remember { mutableStateOf(current.takeIf { it > 0 }?.toString().orEmpty()) }
-    val minutes = value.toIntOrNull()
-    val valid = minutes != null && minutes in MIN_NOTIFY..MAX_NOTIFY
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("За сколько предупредить") },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = value,
-                    onValueChange = { new -> value = new.filter { it.isDigit() }.take(3) },
-                    label = { Text("Минут") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
-                Text(
-                    // Поле принимает минуты, ими и говорим: «до четырёх часов»
-                    // заставляло считать в уме.
-                    "От $MIN_NOTIFY до $MAX_NOTIFY минут (${MAX_NOTIFY / 60} часа)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { minutes?.let(onPick) }, enabled = valid) { Text("Сохранить") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
-    )
 }
 
 /**
@@ -658,20 +641,20 @@ private fun PinWidgets() {
     }
     Section("Виджеты") {
         Hint("Добавить на домашний экран — лаунчер спросит, куда поставить.")
-        // Три кнопки одним рядом и одной ширины (Tomon 28.09); «Ближайшая
-        // пара» переносится на две строки, соседи тянутся за ней по высоте.
+        // Три кнопки одним рядом, одной ширины и высоты (Tomon 28.09, 29.09):
+        // «Ближайшая пара» на узком экране мельчает, а не растягивает ряд.
         Row(
-            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val tile = Modifier.weight(1f).fillMaxHeight()
-            ActionButton(label = "День", onClick = { pin(ScheduleWidgetReceiver::class.java) }, modifier = tile, side = 6.dp)
-            ActionButton(label = "Неделя", onClick = { pin(WeekWidgetReceiver::class.java) }, modifier = tile, side = 6.dp)
+            val tile = Modifier.weight(1f)
+            ActionButton(label = "День", onClick = { pin(ScheduleWidgetReceiver::class.java) }, modifier = tile, side = 4.dp)
+            ActionButton(label = "Неделя", onClick = { pin(WeekWidgetReceiver::class.java) }, modifier = tile, side = 4.dp)
             ActionButton(
                 label = "Ближайшая пара",
                 onClick = { pin(NextLessonWidgetReceiver::class.java) },
                 modifier = tile,
-                side = 6.dp,
+                side = 4.dp,
             )
         }
     }
@@ -691,7 +674,12 @@ private fun PinWidgets() {
 private fun BackgroundWork(phone: ru.whensclass.notify.PhoneState, exactAlarms: Boolean, reminders: Boolean) {
     val vendor = remember { Vendor.current() }
     val steps = remember(vendor) { vendor?.let { Background.steps(it) }.orEmpty() }
-    val exact = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    // Строка «Точное время» — только там, где его выдаёт человек: на Android 12.
+    // С 13-го приложение получает его при установке (USE_EXACT_ALARM, В22), и
+    // строка с вечной галочкой только занимала бы место; не выдано вдруг —
+    // показать.
+    val exact = Build.VERSION.SDK_INT in Build.VERSION_CODES.S..Build.VERSION_CODES.S_V2 ||
+        (Build.VERSION.SDK_INT > Build.VERSION_CODES.S_V2 && !exactAlarms)
     if (vendor == null && !exact && phone.backgroundLimits.isEmpty() && phone.zoneWarning == null) return
     val context = LocalContext.current
     Section("Работа в фоне") {
@@ -711,7 +699,9 @@ private fun BackgroundWork(phone: ru.whensclass.notify.PhoneState, exactAlarms: 
                         ).show()
                     }
                 }
-                Hint(step.hint)
+                // Имя — как у этого приложения: у tested оно своё, и на экране
+                // марки с двумя приложениями человек включал основное (М64).
+                Hint(step.hint.replace("«Когда пара?»", "«${context.getString(ru.whensclass.R.string.app_name)}»"))
             }
             if (vendor.pinInRecents) {
                 Hint(
@@ -722,7 +712,7 @@ private fun BackgroundWork(phone: ru.whensclass.notify.PhoneState, exactAlarms: 
         }
         // После шагов марки: это разрешение, а не выключатель, и нужно оно не
         // только напоминаниям — звонок для виджетов, подсветка идущей пары,
-        // ждёт того же, а на Android 14+ его по умолчанию нет. Посреди
+        // ждёт того же. Посреди
         // выключателей уведомлений оно рвало их ряд (просьба Tomon 27.09).
         if (exact) ExactAlarms(exactAlarms, reminders)
         if (vendor != null) {
@@ -770,63 +760,6 @@ private fun Hint(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/**
- * «За сколько предупредить · 20 мин ▾» — одной строкой. Выбранное в списке
- * отмечено галочкой и для экранного чтеца.
- */
-@Composable
-private fun MinutesPicker(current: Int, onPick: (Int) -> Unit, onOwn: () -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clickable(onClickLabel = "Выбрать время") { open = true },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text("За сколько предупредить", style = MaterialTheme.typography.bodyLarge)
-        Box {
-            Text(
-                formatDurationShort(current) + " ▾",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold,
-            )
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                NOTIFY_OPTIONS.forEach { minutes ->
-                    MinutesItem(formatDurationShort(minutes), selected = minutes == current) {
-                        open = false
-                        onPick(minutes)
-                    }
-                }
-                val own = current !in NOTIFY_OPTIONS
-                MinutesItem(
-                    if (own) "Своё: ${formatDurationShort(current)}…" else "Своё время…",
-                    selected = own,
-                ) {
-                    open = false
-                    onOwn()
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MinutesItem(label: String, selected: Boolean, onClick: () -> Unit) {
-    DropdownMenuItem(
-        text = { Text(label) },
-        onClick = onClick,
-        trailingIcon = if (selected) {
-            { Icon(Icons.Default.Check, contentDescription = null) }
-        } else {
-            null
-        },
-        modifier = Modifier.semantics { this.selected = selected },
-    )
-}
-
 @Composable
 private fun Section(
     title: String,
@@ -864,31 +797,46 @@ private fun Section(
  * открывался чужой экран. Галочка слева от значка говорит, что там сейчас,
  * значок — что нажатие уводит наружу.
  *
- * До Android 12 разрешения не существовало — там раздел просто не нужен.
+ * До Android 12 разрешения не существовало, с 13-го оно выдаётся при
+ * установке (USE_EXACT_ALARM) — строка нужна только Android 12.
  */
 @Composable
 private fun ExactAlarms(allowed: Boolean, reminders: Boolean) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val context = LocalContext.current
     // runCatching, как у остальных переходов: на части прошивок такого экрана
-    // нет, и голый вызов ронял приложение.
+    // нет, и голый вызов ронял приложение. Не открылся — сказать и открыть
+    // свойства приложения, как у шагов марки: раньше нажатие молчало (В22).
     val open = {
-        runCatching {
+        val opened = runCatching {
             context.startActivity(
                 Intent(
                     Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                     Uri.parse("package:${context.packageName}"),
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
+        }.isSuccess
+        if (!opened) {
+            Toast.makeText(
+                context,
+                "Экран «Будильники и напоминания» не открылся — ищите его в свойствах приложения",
+                Toast.LENGTH_LONG,
+            ).show()
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
         }
         Unit
     }
     ExternalRow("Точное время", checked = allowed, onClick = open)
-    val what = if (reminders) "напоминание и подсветку на виджетах" else "подсветку на виджетах"
+    val what = if (reminders) "напоминание и выделение на виджетах" else "выделение на виджетах"
     Text(
         if (allowed) {
-            if (reminders) "Напоминание придёт минута в минуту, подсветка на виджетах сменится со звонком."
-            else "Подсветка идущей пары на виджетах сменится со звонком."
+            if (reminders) "Напоминание придёт правильно, выделение на виджетах сменится со звонком."
+            else "Выделение идущей пары на виджетах сменится со звонком."
         } else {
             "Без него система может сдвинуть $what. Нажмите — разрешение " +
                 "выдаётся в настройках телефона."
@@ -911,12 +859,13 @@ private fun ChannelOff(channel: String) {
             // Названием канала, как его покажет телефон: «Другие группы
             // выключены» читалось как «выключены группы» (разбор 28.09).
             "Уведомления «${ru.whensclass.notify.Notifications.channelName(channel)}» выключены " +
-                "в настройках телефона — не придёт ни одно.",
+                "в настройках телефона.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
         )
         ActionButton(
             label = "Включить",
+            modifier = Modifier.fillMaxWidth(),
             onClick = {
                 runCatching {
                     context.startActivity(
@@ -954,6 +903,7 @@ private fun PhoneLimits(phone: ru.whensclass.notify.PhoneState) {
             )
             ActionButton(
                 label = "Открыть настройки приложения",
+                modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     runCatching {
                         context.startActivity(
@@ -1002,6 +952,7 @@ private fun NotificationsDenied(allowed: Boolean) {
         )
         ActionButton(
             label = "Разрешить",
+            modifier = Modifier.fillMaxWidth(),
             onClick = {
                 runCatching {
                     context.startActivity(

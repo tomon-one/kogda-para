@@ -121,6 +121,20 @@ def test_room_zero_or_one_means_not_assigned_yet():
     assert parse_lesson(1, "Информатика", "10", "").room == "10"
 
 
+@pytest.mark.parametrize("room", ["Элжур", "элжур", "Эл. журнал", "Электронный журнал"])
+def test_journal_in_room_column_is_a_cancellation(room):
+    """«Элжур» — задание в электронном журнале вместо пары, «грубо говоря
+    отмена» (Tomon 29.09), а не кабинет: иначе переход с онлайна объявлялся
+    «снова очная» (четвёртый аудит, В7 прогона 1)."""
+    lesson = parse_lesson(2, "Физика (Лек)", room, "Иванов Иван Иванович")
+    assert lesson.cancelled and lesson.room is None and not lesson.online
+    assert lesson.note == "задание в электронном журнале"
+    assert lesson.subject == "Физика" and lesson.teachers == ("Иванов Иван Иванович",)
+    reason = parse_lesson(2, "Физика (Пр) Отмена Преподаватель заболел", room, "Иванов И. И.")
+    assert reason.cancelled and reason.subject == "Физика"
+    assert reason.note == "Преподаватель заболел; задание в электронном журнале"
+
+
 def test_room_that_only_starts_with_online_stays_a_room():
     """Сверяем ячейку целиком: «онлайн-центр» был бы зданием, а не вебинаром."""
     lesson = parse_lesson(1, "Информатика", "онлайн-центр", "")
@@ -233,7 +247,7 @@ def test_cancellation_at_the_start_keeps_the_subject():
     """
     lesson = parse_lesson(1, "Отмена крепостного права (Лек)", "", "")
     assert lesson is not None
-    assert lesson.subject == "крепостного права"
+    assert lesson.subject == "Крепостного права"
     assert lesson.kind == "Лек"
     assert lesson.cancelled is True
     assert lesson.note is None
@@ -428,3 +442,59 @@ def test_dash_or_no_is_nothing(subject, room):
     assert parse_lesson(1, subject, room, "") is None
     lesson = parse_lesson(1, "Физика", room or "-", "")
     assert lesson.room is None
+
+
+@pytest.mark.parametrize("subject, teacher, why", [
+    ("Иностранный язык, Английский (Пр) Отмена Преподаватель заболел. Куратрский час",
+     "Иванова И. И.", "Преподаватель заболел"),
+    ("Иностранный язык (Пр) Отмена преподаватель заболел Кураторский час",
+     "Иванова И. И.", "преподаватель заболел"),
+    ("История экскурсионной деятельности в России (Лек)",
+     "замена, кураторский часМатвеев Александр Игоревич", None),
+])
+def test_curator_hour_written_off_template_is_a_replacement(subject, teacher, why):
+    """Кураторский час вместо пары, записанный не по шаблону, уходил отменой
+    с часом в причине или показывался прежней лекцией (М29 прогона 1 аудита 4)."""
+    lesson = parse_lesson(4, subject, "", teacher)
+    assert lesson.subject == "Кураторский час" and not lesson.cancelled
+    assert lesson.note.endswith("вместо: " + subject.split(" (")[0].split(" Отмена")[0])
+    assert (why is None) or lesson.note.startswith(why)
+    assert all("час" not in t for t in lesson.teachers)
+
+
+def test_first_letter_is_capital_for_every_lesson():
+    """Заглавную делали только у замен, и «кураторский час» с «Кураторский
+    час» были разными предметами (М30). Адрес вместо названия не трогается."""
+    assert parse_lesson(4, "кураторский час", "", "").subject == "Кураторский час"
+    assert parse_lesson(4, "ОБЖ (Лек)", "", "").subject == "ОБЖ"
+
+
+def test_curator_placeholder_is_not_a_teacher():
+    """«Куратор» — должность, а не человек: в /v1/teachers ему не место (М31)."""
+    assert parse_lesson(4, "Кураторский час (Пр)", "", "Куратор").teachers == ()
+    assert parse_lesson(4, "Физика", "", "Кураторова А. А.").teachers == ("Кураторова А. А.",)
+
+
+@pytest.mark.parametrize("room, note", [
+    ("Ссылка: https://my.mts-link.ru/j/1", "Ссылка:"),
+    ("https://my.mts-link.ru/j/1 (пароль 1234)", "(пароль 1234)"),
+    ("https://a.ru/1\nhttps://b.ru/2", None),
+])
+def test_text_next_to_a_link_is_not_a_room(room, note):
+    """Рядом со ссылкой место — только кабинет или «онлайн N»: «Ссылка:» и
+    вторая ссылка делали онлайн-пару очной с кабинетом-словом (прогон 2 аудита 4)."""
+    lesson = parse_lesson(number=1, subject_raw="Физика (Лек)", room_raw=room, teacher_raw="")
+    assert (lesson.room, lesson.online, lesson.note) == (None, True, note)
+
+
+def test_role_before_a_name_is_dropped_not_the_name():
+    """«Куратор Иванова Анна Петровна» — человек, а «Куратор» целиком —
+    заглушка (М31; прогон 2 аудита 4)."""
+    from whensclass.parser.cells import split_teachers
+
+    assert split_teachers("Куратор") == ()
+    assert split_teachers("Вакансия (ждём)") == ()
+    assert split_teachers("Куратор Иванова Анна Петровна") == ("Иванова Анна Петровна",)
+    assert split_teachers("куратор: Иванова А. П.") == ("Иванова А. П.",)
+    assert split_teachers("Кураторова Анна Петровна") == ("Кураторова Анна Петровна",)
+

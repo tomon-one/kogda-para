@@ -19,7 +19,7 @@ import httpx
 
 from ..api.payloads import filled_until
 from ..config import settings
-from ..domain.models import SourceFormatChanged
+from ..domain.models import SheetTooSmall, SourceFormatChanged
 from ..parser.csv_schedule import Limits, parse_csv
 from ..service import alerts
 from . import gsheets
@@ -227,7 +227,8 @@ def list_sheets() -> list[SheetInfo]:
         raise SheetNotFound(f"Sheets API не ответил: {_api_error(exc)}") from exc
     if _api_failures >= API_FAILURES_TO_ALERT:
         alerts.forget("key")
-        alerts.notify("key-ok", "Sheets API снова отвечает: ключ работает.",
+        # Тот же процесс, без перезапуска: ключ не меняли, Google вернулся сам.
+        alerts.notify("key-ok", "Само исправилось. Sheets API снова отвечает: ключ работает.",
                       force=True, good=True)
     _api_failures = 0
     _last_list, _last_list_at = sheets, dt.datetime.now(dt.timezone.utc)
@@ -291,7 +292,9 @@ def resolve_window(
         except SheetNotFound:
             log.info("следующий лист ещё не опубликован, отдаём что есть")
             return sheets
-        except httpx.TransportError as exc:
+        except (httpx.HTTPError, OSError) as exc:
+            # И 429 или 5xx от Google, и ошибка чтения кандидата: следующий
+            # лист не главнее текущего, заход не валится (прогон 2 аудита 4).
             log.info("следующий лист не посмотрелся (%s), отдаём что есть", type(exc).__name__)
             return sheets
     if following:
@@ -397,6 +400,10 @@ def resolve_for(
     # окажется не покрыт, разница принципиальная: «колледж ещё не выложил» —
     # это одно, а «мы не смогли посмотреть» — совсем другое.
     unread: list[str] = []
+    # Кого из них не прочла сеть: если только сеть, это сетевой сбой (льгота
+    # полчаса, тревога «таблица не прочиталась»), а не «лист не нашёлся» —
+    # stale сразу и тревога звала смотреть лист (четвёртый аудит, М39 прогона 1).
+    network: dict[str, Exception] = {}
 
     for sheet in candidates(list_sheets(), day):
         if sheet.gid is None:
@@ -418,6 +425,13 @@ def resolve_for(
             # Закрытую таблицу поиск выдавал за «добраться не вышло», и
             # владелец шёл смотреть сеть и ключ, а не доступ. Наверх — как в заходе по gid.
             raise
+        except SheetTooSmall as exc:
+            # Каркас дат без пар или один-два дня — лист прочитан, колледж его
+            # только заводит (каникулы, начало семестра). Это «ещё не
+            # выложено», а не «добраться не вышло»: раньше такой лист уводил
+            # службу в stale с красным у всех (четвёртый аудит, В14 прогона 1).
+            log.info("лист %r ещё не заполнен: %s", sheet.title, exc)
+            continue
         except SourceFormatChanged as exc:
             # «Не похож на расписание групп» — обычно честный отказ: в книге
             # лежат и календарный график, и расписание аудиторий. Но если так
@@ -435,6 +449,8 @@ def resolve_for(
             # сбой при чтении календарного графика уводил бы службу в stale.
             if _LOOKS_LIKE_GROUPS.search(sheet.title):
                 unread.append(sheet.title)
+                if _is_network(exc):
+                    network[sheet.title] = exc
             log.warning("лист %r не прочитался: %s", sheet.title, exc)
             continue
 
@@ -454,6 +470,8 @@ def resolve_for(
     # прежний снимок останется под видом свежего, приложение скажет «колледж
     # ещё не выложил» — а проверить это утверждение мы как раз и не смогли.
     # Пусть лучше служба уйдёт в stale и скажет, что беда у нас.
+    if unread and set(unread) <= set(network):
+        raise network[unread[-1]]
     if unread:
         raise SheetNotFound(
             f"лист на {day.isoformat()} не нашёлся, а до "
@@ -463,6 +481,13 @@ def resolve_for(
 
     _remember_miss(state_dir, day)
     return _fallback(index, day)
+
+
+def _is_network(exc: Exception) -> bool:
+    """Сеть или Google на минуту: обрыв, таймаут, ssh до exit, 429 и 5xx."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code == 429 or exc.response.status_code >= 500
+    return isinstance(exc, (httpx.TransportError, OSError))
 
 
 def _fallback(index: SheetIndex, day: dt.date) -> tuple[str, str | None]:

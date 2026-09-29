@@ -25,6 +25,7 @@ from ..domain.models import (
     SheetPlace,
     SheetTooSmall,
     Snapshot,
+    ChangedAgainstPrevious,
     SourceFormatChanged,
     a1_column,
 )
@@ -92,6 +93,11 @@ SPILL_REJECT = 5
 # группы за версию, у сдвига — 4–6.
 NAME_SUBJECTS_REJECT = 3
 VERTICAL_DAYS_REJECT = 3
+# Съехала неделя одной колонки — не отказ, а подозрение с тревогой: 25.09
+# 17:32 колледж так переставил неделю КП-923 (с КП-1124 у них одна колонка) и
+# трое суток правил её поверх, а отказ залипал на всём листе (четвёртый аудит,
+# В12 прогона 1). Отказ — когда так съехали хотя бы две колонки.
+VERTICAL_SHIFTED_COLUMNS_REJECT = 2
 # То же на одном дне у многих групп: честно — до 4 групп за день (14.09
 # 13:40), у сдвига в последний день листа — 21 и 135.
 VERTICAL_GROUPS_REJECT = 10
@@ -477,7 +483,8 @@ def _validate(
     """Проверяет, что разобранное похоже на расписание, а не на обломки."""
     if len(snapshot.dates) < limits.min_dates:
         raise SheetTooSmall(
-            f"нашёл всего {len(snapshot.dates)} дней, ожидал не меньше {limits.min_dates}"
+            f"нашёл всего {len(snapshot.dates)} дней, ожидал не меньше {limits.min_dates}",
+            starts=min(snapshot.dates, default=None),
         )
     for k, (a, b) in enumerate(zip(seen_order, seen_order[1:])):
         if b <= a:
@@ -503,7 +510,8 @@ def _validate(
     total = snapshot.total_lessons()
     if total < limits.min_lessons:
         raise SheetTooSmall(
-            f"нашёл всего {total} пар, ожидал не меньше {limits.min_lessons}"
+            f"нашёл всего {total} пар, ожидал не меньше {limits.min_lessons}",
+            starts=min(snapshot.dates, default=None),
         )
     # Сдвиг по содержимому здесь не проверяется: его зовут явно служба (с
     # историей прежнего снимка) и канарейка. Раньше он шёл дважды — здесь без
@@ -552,7 +560,8 @@ def check_shift(
     даты, что есть в обоих.
 
     Возвращает подозрения, которые отказом не стали: «у многих групп
-    незнакомые предметы» (`_warn_strangers`) — их служба шлёт тревогой.
+    незнакомые предметы» (`_warn_strangers`) и неделя одной группы, съехавшая
+    по вертикали (`_check_vertical`), — их служба шлёт тревогой.
     """
     seed = seed or {}
     first: dict[int, str] = {}
@@ -561,11 +570,11 @@ def check_shift(
     order = [first[c] for c in sorted(first)]
     names = {g.id: g.name for g in snapshot.groups}
     _check_name_subjects(snapshot)
+    suspicions: list[str] = []
     if previous is not None:
         _judge_against_previous(snapshot, previous, order, names)
-        _check_vertical(snapshot, previous, names)
+        suspicions += _check_vertical(snapshot, previous, names)
     history = {gid: set(seed.get(gid, ())) for gid in snapshot.schedule}
-    suspicions: list[str] = []
     for day in snapshot.dates:
         _judge_neighbours(snapshot, day, history, order, names)
         suspicions += _warn_strangers(snapshot, day, history)
@@ -584,7 +593,8 @@ def _shift_message(votes: int, start: str, day: date, k: int, how: str) -> str:
 
 
 def _series(
-    order: list[str], k: int, score, threshold: int, names: dict[str, str], day: date, how: str
+    order: list[str], k: int, score, threshold: int, names: dict[str, str], day: date, how: str,
+    error: type[SourceFormatChanged] = SourceFormatChanged,
 ) -> None:
     """Серия групп подряд, у которых `score(i, j)` — «чужого больше своего»."""
     votes, start = 0, None
@@ -597,9 +607,7 @@ def _series(
             votes += 1
             start = start or gid
             if votes >= threshold:
-                raise SourceFormatChanged(
-                    _shift_message(votes, names.get(start, start), day, k, how)
-                )
+                raise error(_shift_message(votes, names.get(start, start), day, k, how))
         elif own > theirs:
             votes, start = 0, None
 
@@ -646,14 +654,76 @@ def _judge_against_previous(
             )
 
         for k in SHIFT_OFFSETS:
-            _series(order, k, score, PREV_RUN_REJECT, names, day, "против прежней версии")
+            _series(
+                order, k, score, PREV_RUN_REJECT, names, day, "против прежней версии",
+                ChangedAgainstPrevious,
+            )
 
 
-def _check_vertical(snapshot: Snapshot, previous: Snapshot, names: dict[str, str]) -> None:
-    """Отказ, если пары группы на нескольких днях съехали на номер-два против
-    прежней версии: так выглядит «удалить ячейки, сдвиг вверх» в её блоке."""
+def neighbour_runs(snapshot: Snapshot, previous: Snapshot, since: date, min_run: int = 2) -> set[str]:
+    """Группы в сериях подряд (от `min_run`), получивших на выложенном дне (от
+    `since`) пары соседа против прежней версии, — та же мерка, что у отказа
+    (`_judge_against_previous`), но с порогом ниже.
+
+    Сдвиг у двух–пяти соседних групп отказом не ловится, а с 28.09 уходил им
+    уведомлением сайта с парами соседа (четвёртый аудит, М32 прогона 1). На
+    честном архиве 14–28.09 такая серия длиннее одной группы не встретилась ни
+    разу — рассылка таким группам не шлёт, владельцу тревога.
+    """
+    first: dict[int, str] = {}
+    members: dict[int, list[str]] = {}
+    for group in snapshot.groups:
+        first.setdefault(group.column, group.id)
+        members.setdefault(group.column, []).append(group.id)
+    order = [first[c] for c in sorted(first)]
+    found: set[str] = set()
+    for day in sorted(set(snapshot.dates) & set(previous.dates)):
+        if day < since:
+            continue
+        new = {gid: _slots(snapshot, gid, day) for gid in order}
+        old = {gid: _slots(previous, gid, day) for gid in order}
+        for k in SHIFT_OFFSETS:
+            run: list[str] = []
+            for i, gid in enumerate(order):
+                j = i + k
+                if not 0 <= j < len(order):
+                    continue
+                mine, theirs = old[gid], old[order[j]]
+                lessons = new[gid].items()
+                t = sum(1 for n, x in lessons if theirs.get(n) == x and mine.get(n) != x)
+                o = sum(1 for n, x in lessons if mine.get(n) == x and theirs.get(n) != x)
+                if t > o:
+                    run.append(gid)
+                elif o > t:  # ничья серию не рвёт, как в `_series`
+                    if len(run) >= min_run:
+                        found.update(run)
+                    run = []
+            if len(run) >= min_run:
+                found.update(run)
+    # Колонку делят несколько групп («ДП-923 и ДП-1124») — пары соседа у всех
+    # них, а не только у первой (прогон 2 аудита 4).
+    column_of = {gid: c for c, gid in first.items()}
+    return {gid for f in found for gid in members[column_of[f]]}
+
+
+def vertical_groups(snapshot: Snapshot, previous: Snapshot) -> set[str]:
+    """Группы колонки, чьи пары съехали по вертикали, — то, что
+    `_check_vertical` в одной колонке пропускает подозрением. Лист принят, а
+    уведомление с парами не на своих номерах ушло бы в том же заходе, раньше,
+    чем владелец прочтёт тревогу (прогон 2 аудита 4)."""
+    column = {g.id: g.column for g in snapshot.groups}
+    shifted = {column.get(gid) for gid in _vertical_shifts(snapshot, previous)[1]}
+    return {g.id for g in snapshot.groups if g.column in shifted}
+
+
+def _vertical_shifts(
+    snapshot: Snapshot, previous: Snapshot
+) -> tuple[dict[tuple[date, int], list[str]], dict[str, tuple[int, list[date]]]]:
+    """(день и шаг → группы, съехавшие в этот день; группа → шаг и дни, если
+    съехала не меньше чем на VERTICAL_DAYS_REJECT днях)."""
     common = sorted(set(snapshot.dates) & set(previous.dates))
     same_day: dict[tuple[date, int], list[str]] = {}
+    shifted: dict[str, tuple[int, list[date]]] = {}
     for gid in snapshot.schedule:
         for step in (-2, -1, 1, 2):
             days = []
@@ -670,19 +740,39 @@ def _check_vertical(snapshot: Snapshot, previous: Snapshot, names: dict[str, str
                     days.append(day)
                     same_day.setdefault((day, step), []).append(gid)
             if len(days) >= VERTICAL_DAYS_REJECT:
-                raise SourceFormatChanged(
-                    f"у группы {names.get(gid, gid)} пары съехали на {abs(step)} "
-                    f"{'номер' if abs(step) == 1 else 'номера'} "
-                    f"{'вверх' if step > 0 else 'вниз'} на {len(days)} днях с {days[0]} — "
-                    "похоже на сдвиг ячеек по вертикали"
-                )
+                shifted[gid] = (step, days)
+                break  # одна группа — одна строка, даже если сошлись два шага
+    return same_day, shifted
+
+
+def _check_vertical(snapshot: Snapshot, previous: Snapshot, names: dict[str, str]) -> list[str]:
+    """Пары групп на нескольких днях съехали на номер-два против прежней
+    версии: так выглядит «удалить ячейки, сдвиг вверх» в блоке. Отказ — в
+    двух колонках и больше или у многих групп в один день; в одной колонке
+    (у групп, которые её делят, это одна правка) — подозрение, строкой."""
+    column = {g.id: g.column for g in snapshot.groups}
+    same_day, found = _vertical_shifts(snapshot, previous)
+    shifted: dict[object, str] = {}
+    for gid, (step, days) in found.items():
+        shifted.setdefault(
+            column.get(gid, gid),
+            f"у группы {names.get(gid, gid)} пары съехали на {abs(step)} "
+            f"{'номер' if abs(step) == 1 else 'номера'} "
+            f"{'вверх' if step > 0 else 'вниз'} на {len(days)} днях с {days[0]} — "
+            "похоже на сдвиг ячеек по вертикали"
+        )
     for (day, step), gids in sorted(same_day.items()):
         if len(gids) >= VERTICAL_GROUPS_REJECT:
-            raise SourceFormatChanged(
+            raise ChangedAgainstPrevious(
                 f"{day} у {len(gids)} групп, начиная с {names.get(gids[0], gids[0])}, пары "
                 f"съехали на {abs(step)} {'номер' if abs(step) == 1 else 'номера'} — похоже "
                 "на сдвиг ячеек по вертикали"
             )
+    if len(shifted) >= VERTICAL_SHIFTED_COLUMNS_REJECT:
+        raise ChangedAgainstPrevious("; ".join(list(shifted.values())[:2]))
+    for message in shifted.values():
+        log.warning("%s — в одной колонке, лист принят, но присмотреться", message)
+    return list(shifted.values())
 
 
 def _same_but_number(a: Lesson, b: Lesson) -> bool:

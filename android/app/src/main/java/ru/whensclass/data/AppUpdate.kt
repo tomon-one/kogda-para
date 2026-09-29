@@ -154,6 +154,12 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         const val APK = "application/vnd.android.package-archive"
         /** Больше этого сборка не бывает: она весит около 2,5 МБ. */
         const val MAX_SIZE = 64L * 1024 * 1024
+        /** Экран проверяет сборку не чаще раза в полчаса ([checkForScreen]). */
+        const val CHECK_EVERY_MILLIS = 30L * 60 * 1000
+        /** Не дозвонился — экран спросит снова не раньше чем через столько. */
+        const val FAILED_EVERY_MILLIS = 10L * 60 * 1000
+        /** Фон спрашивает GitHub не чаще раза в шесть часов ([announceIfNew]). */
+        const val GITHUB_EVERY_MILLIS = 6L * 60 * 60 * 1000
     }
 
     /**
@@ -170,17 +176,45 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         data object Failed : Check
     }
 
-    suspend fun check(): Check = withContext(Dispatchers.IO) {
+    /** Последняя проверка — экрана, кнопки или фона: когда и что ответили. */
+    @Volatile private var lastCheck: Pair<Long, Check>? = null
+
+    /** Когда экран сам спрашивал GitHub — не чаще раза в полчаса. */
+    @Volatile private var screenGithubAt = 0L
+
+    /**
+     * Проверка для экрана: при открытии, по возвращении в приложение не чаще
+     * [CHECK_EVERY_MILLIS], по уведомлению о версии — всегда. Раньше экран
+     * проверял один раз при создании: нажатие на «Вышла версия» по живому
+     * экрану открывало настройки с прежними сведениями — без «Обновить» или
+     * с прежней сборкой (четвёртый аудит, В28 прогона 1), а поворот экрана
+     * спрашивал /v1/app заново (М23). Не пора — прежний ответ.
+     */
+    suspend fun checkForScreen(force: Boolean): Check {
+        val now = System.currentTimeMillis()
+        val cached = lastCheck
+        // Ответ помнится и от кнопки «Проверить» и от фона: иначе возврат в
+        // приложение затирал найденную ими сборку прежним «последняя версия»
+        // (прогон 2). Неудача — десять минут: при лежащем сервере каждое
+        // возвращение ходило на GitHub, где у адреса оператора 60 запросов в час.
+        if (!force && cached != null) {
+            val fresh = if (cached.second == Check.Failed) FAILED_EVERY_MILLIS else CHECK_EVERY_MILLIS
+            if (now - cached.first in 0 until fresh) return cached.second
+        }
+        val github = force || now - screenGithubAt !in 0 until CHECK_EVERY_MILLIS
+        return check(github) { screenGithubAt = now }
+    }
+
+    suspend fun check(github: Boolean = true, askedGithub: () -> Unit = {}): Check = withContext(Dispatchers.IO) {
         // Сервер не ответил — спросить выпуски на GitHub: сборка с починкой
         // или новым адресом сервера должна дойти и тогда, когда сервер лежит.
         val release = runCatching { api.release() }.getOrNull()
-            ?: runCatching { api.githubRelease() }.getOrNull()
-            ?: return@withContext Check.Failed
-        if (release.versionCode > BuildConfig.VERSION_CODE) {
-            Check.Available(release)
-        } else {
-            Check.UpToDate
-        }
+            ?: (if (github) { askedGithub(); runCatching { api.githubRelease() }.getOrNull() } else null)
+        when {
+            release == null -> Check.Failed
+            release.versionCode > BuildConfig.VERSION_CODE -> Check.Available(release)
+            else -> Check.UpToDate
+        }.also { lastCheck = System.currentTimeMillis() to it }
     }
 
     /**
@@ -192,7 +226,16 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
      */
     suspend fun announceIfNew(store: ScheduleStore) {
         if (!store.notifyUpdatesEnabled()) return
-        val release = (check() as? Check.Available)?.release ?: return
+        // На GitHub из фона — не чаще раза в шесть часов: без ключа там 60
+        // запросов в час на адрес, а за адресом оператора их делят все его
+        // абоненты, и запас срабатывал через раз (четвёртый аудит, М48
+        // прогона 1). Экран и кнопка «Проверить» ходят туда как раньше.
+        val now = System.currentTimeMillis()
+        val github = now - store.githubCheckedAt() !in 0 until GITHUB_EVERY_MILLIS
+        var asked = false
+        val release = (check(github) { asked = true } as? Check.Available)?.release
+        if (asked) runCatching { store.setGithubCheckedAt(now) }
+        if (release == null) return
         if (!shouldAnnounce(release.versionCode, BuildConfig.VERSION_CODE, store.announcedVersion())) return
 
         val shown = Notifications.newVersion(
