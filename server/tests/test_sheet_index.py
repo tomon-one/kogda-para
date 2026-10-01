@@ -1,13 +1,12 @@
 """Поиск листа: день, не покрытый ни одним листом.
 
 Воскресений в листах колледжа нет, поэтому день между двумя листами не покрыт
-ничем. Раньше это роняло поиск, служба уходила в stale на сутки и отдавала
-пустую неделю — при том что новый лист уже был опубликован и найден.
+ничем — и это не повод уходить в stale.
 """
 
 import datetime as dt
 
-from whensclass.sources.sheet_index import SheetIndex
+from whensclass.sources.sheet_memory import SheetIndex
 
 
 def index_with(tmp_path, *ranges):

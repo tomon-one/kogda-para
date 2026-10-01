@@ -55,10 +55,8 @@ class DayFormatTest {
 
     @Test
     fun `подсветка живёт от звонка до звонка`() {
-        // 14 сентября 2026 недельный виджет с 15:50 до ночи подсвечивал
-        // четвёртую пару: момент считался внутри пропускаемой функции.
-        // Сам расчёт при этом верен — теперь момент приходит снаружи, и
-        // проверить его можно на любом часе.
+        // Момент приходит снаружи (см. currentLessonNumber), поэтому расчёт
+        // можно проверить на любом часе.
         val bells = mapOf("4" to listOf("14:20", "15:50"), "5" to listOf("16:00", "17:30"))
         val day = LocalDate.of(2026, 9, 14)
         assertEquals(4, currentLessonNumber(bells, day, day.atTime(14, 20)))
@@ -93,7 +91,7 @@ class DayFormatTest {
     @Test
     fun `время обновления показывается по-человечески`() {
         // «Проверено»: время ставится при каждой удачной проверке, даже когда
-        // ничего не обновилось (разбор текстов 27.09).
+        // ничего не обновилось.
         assertEquals("ещё не проверялось", formatFetchedAt(0))
         assertTrue(formatFetchedAt(System.currentTimeMillis()).startsWith("проверено в"))
     }
@@ -180,5 +178,16 @@ class DayFormatTest {
             millisOf(java.time.LocalDateTime.of(2026, 9, 8, 9, 0)),
         )
         assertEquals("UTC", java.util.TimeZone.getDefault().id)
+    }
+
+    @Test
+    fun `пары считаются по номерам — блок пополам не вторая пара`() {
+        val lessons = listOf(
+            LessonDto(number = 1, subject = "Право"),
+            LessonDto(number = 4, subject = "Немецкий"),
+            LessonDto(number = 4, subject = "Английский"),
+        )
+        assertEquals(2, numbers(lessons))
+        assertEquals("2 пары", pairsCount(numbers(lessons)))
     }
 }

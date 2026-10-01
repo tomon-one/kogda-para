@@ -6,7 +6,8 @@ import json
 import pytest
 
 from whensclass.config import settings
-from whensclass.parser.csv_schedule import FIXTURE, parse_csv
+from whensclass.parser.csv_schedule import FIXTURE
+from whensclass.parser.export import parse_csv
 from whensclass.service import alerts
 from whensclass.service.refresher import Refresher
 from whensclass.storage.snapshot_store import SnapshotStore
@@ -98,13 +99,12 @@ def test_failure_state_survives_restart_and_recovery_reports_duration(tmp_path, 
     assert not (tmp_path / "failing.json").exists()
     url, body = sent.bodies[-1]
     assert "снова обновляется" in body["message"] and body["priority"] == 3
-    # Лежали минуты — говорим в минутах: «лежало 0.0 ч» было в учебной
-    # тревоге 14 сентября 2026.
+    # Лежали минуты — говорим в минутах, а не «лежало 0.0 ч».
     assert " мин, с " in body["message"]
 
 
 def test_recovery_duration_is_human():
-    from whensclass.service.refresher import _lying
+    from whensclass.service.failing import _lying
 
     assert _lying(dt.timedelta(minutes=2)) == "2 мин"
     assert _lying(dt.timedelta(minutes=59, seconds=59)) == "59 мин"

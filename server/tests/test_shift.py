@@ -1,11 +1,8 @@
 """Детектор сдвига: обе стороны порогов — абсолютными числами.
 
-Раньше сдвиги проходили при ok, а тесты держали детектор с одной стороны и
-от его же констант:
-все атаки были «сосед справа», окно считалось от SHIFT_RUN_REJECT, а честная
-сторона не мерилась вовсе. Здесь пороги — числами, атаки — в обе стороны, а
-честная сторона — на паре живых версий листа 18.09.2026 (17:00 и 21:20, в
-21:20 впервые пришла неделя 21–26.09).
+Пороги — числами, а не от констант детектора; атаки — в обе стороны, а не
+только «сосед справа»; честная сторона — на паре живых версий листа
+18.09.2026 (17:00 и 21:20, в 21:20 впервые пришла неделя 21–26.09).
 """
 
 import copy
@@ -20,15 +17,9 @@ import pytest
 from conftest import FIXTURES
 from test_invariants import synthetic_sheet
 from whensclass.domain.models import Lesson, SourceFormatChanged
-from whensclass.parser.csv_schedule import (
-    FIXTURE,
-    check_shift,
-    collapse_export,
-    parse_export,
-    parse_sheet,
-    read_csv,
-    shift_seed,
-)
+from whensclass.parser.csv_schedule import FIXTURE, parse_sheet
+from whensclass.parser.export import collapse_export, parse_export, read_csv
+from whensclass.parser.shift import check_shift, shift_seed
 
 # Строки листа с неделей 21–26.09 в версии 18.09 21:20 (как в Sheets).
 NEW_WEEK = (214, 285)
@@ -57,7 +48,7 @@ def test_history_rejects_six_groups_and_passes_five(k):
 
 def test_left_neighbour_is_the_block_insertion():
     """Вставка блока — самая частая правка колледжа — даёт группе пары соседа
-    слева. До 26.09 в тестах её не было вовсе."""
+    слева."""
     honest = synthetic_sheet()
     ids = [g.id for g in honest.groups]
     tail = shifted(honest, range(10, len(ids)), -1)
@@ -102,8 +93,8 @@ def test_vertical_shift_on_three_days():
     """«удалить ячейки, сдвиг вверх» в блоке
     группы — её пары съезжают на номер до конца листа. Один-два дня —
     законная перестановка, три — сдвиг. У одной группы это подозрение, а не
-    отказ: 25.09 колледж так переставил неделю КП-923 и держал её трое суток
-    (четвёртый аудит, В12 прогона 1). У двух групп — отказ."""
+    отказ: 25.09 колледж так переставил неделю КП-923 и держал её трое суток.
+    У двух групп — отказ."""
     honest = synthetic_sheet()
     gid, other = honest.groups[4].id, honest.groups[-2].id
     assert not any("по вертикали" in x for x in
@@ -137,13 +128,13 @@ def test_teacher_names_in_place_of_subjects_are_a_row_shift():
     for g in honest.groups[:2]:
         first, *rest = two.schedule[g.id][day]
         two.schedule[g.id][day] = [
-            dataclasses.replace(first, subject="Шелби Скотт Андреевич"), *rest
+            dataclasses.replace(first, subject="Шелби Скотт Шеппардович"), *rest
         ]
     check_shift(two)
     three = copy.deepcopy(two)
     first, *rest = three.schedule[honest.groups[2].id][day]
     three.schedule[honest.groups[2].id][day] = [
-        dataclasses.replace(first, subject="Пейдж М. А."), *rest
+        dataclasses.replace(first, subject="Пейдж М. И."), *rest
     ]
     with pytest.raises(SourceFormatChanged, match="вместо названия ФИО"):
         check_shift(three)
@@ -160,6 +151,37 @@ def test_cells_in_the_empty_columns_of_a_block_are_a_shift(fixture_csv):
     parse_sheet(one, "фикстура", FIXTURE)
     for i in lesson_rows[:10]:
         rows[i][2:2] = [""]
+    with pytest.raises(SourceFormatChanged, match="пустых колонок"):
+        parse_sheet(rows, "фикстура", FIXTURE)
+
+
+def test_halved_block_is_two_lessons_not_a_shift(fixture_csv):
+    """Блок, поделённый пополам (подгруппы с разными языками: название и
+    аудитория слева, название и аудитория справа), — две пары с одним
+    номером, а не вставка ячеек, сколько бы таких строк ни было."""
+    rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
+    lesson_rows = [i for i, r in enumerate(rows) if len(r) > 1 and r[1].strip().isdigit()]
+    for i in lesson_rows[:6]:
+        rows[i][2:6] = ["Иностранный язык, немецкий (Пр)", "55/1",
+                        "Иностранный язык, английский (Пр)", "467"]
+        rows[i + 1][2:6] = ["Пикулина Л. Е.", "", "Здорик И. Р.", ""]
+    snapshot = parse_sheet(rows, "фикстура", FIXTURE)
+    halves = [
+        sorted((l.room, l.teachers) for l in lessons if l.number == 1)
+        for by_date in snapshot.schedule.values()
+        for lessons in by_date.values()
+        if any(l.room == "55/1" for l in lessons)
+    ]
+    assert halves and halves[0] == [("467", ("Здорик И. Р.",)), ("55/1", ("Пикулина Л. Е.",))]
+
+
+def test_two_cell_insertion_is_still_a_shift(fixture_csv):
+    """Вставка на две ячейки тоже кладёт название в +2, но в +3 у неё пусто —
+    это не половинки."""
+    rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
+    lesson_rows = [i for i, r in enumerate(rows) if len(r) > 1 and r[1].strip().isdigit()]
+    for i in lesson_rows[:10]:
+        rows[i][2:2] = ["", ""]
     with pytest.raises(SourceFormatChanged, match="пустых колонок"):
         parse_sheet(rows, "фикстура", FIXTURE)
 
@@ -225,7 +247,7 @@ def test_live_edit_with_one_inserted_block_is_rejected(live):
 
 
 def test_live_one_cell_insertion_is_rejected_by_the_parse(live):
-    """Вставка одной ячейки на строках одного дня — все группы получали
+    """Вставка одной ячейки на строках одного дня — все группы получают
     номера аудиторий соседа вместо предметов."""
     _, _, text, today = live
     with pytest.raises(SourceFormatChanged, match="пустых колонок"):
@@ -234,8 +256,8 @@ def test_live_one_cell_insertion_is_rejected_by_the_parse(live):
 
 def test_lesson_numbers_are_part_of_the_vertical_check():
     """Сверка по вертикали сравнивает пары без номера: у съехавшей он другой."""
-    a = Lesson(number=3, subject="Физика", teachers=("Марс И. А.",), room="272")
-    from whensclass.parser.csv_schedule import _same_but_number
+    a = Lesson(number=3, subject="Физика", teachers=("Марс И. Ш.",), room="272")
+    from whensclass.parser.shift import _same_but_number
 
     assert _same_but_number(a, dataclasses.replace(a, number=2))
     assert not _same_but_number(a, dataclasses.replace(a, number=2, room="273"))

@@ -6,7 +6,8 @@ import pytest
 
 from whensclass.api.payloads import teacher_payload, teachers_payload
 from whensclass.domain.teachers import build_index, teacher_id
-from whensclass.parser.csv_schedule import FIXTURE, parse_csv
+from whensclass.parser.csv_schedule import FIXTURE
+from whensclass.parser.export import parse_csv
 
 GENERATED = dt.datetime(2026, 9, 7, 3, 32, 11, tzinfo=dt.timezone.utc)
 
@@ -86,15 +87,15 @@ def _two_groups(first, second):
 
 
 def test_same_slot_in_different_states_stays_apart():
-    """Отменили пару у одной группы — у другой она идёт. Раньше склейка по
-    времени раздавала обеим состояние одной."""
+    """Отменили пару у одной группы — у другой она идёт: склейка по времени не
+    раздаёт обеим состояние одной."""
     from whensclass.domain.models import Lesson
 
-    kept = Lesson(number=2, subject="Физкультура", teachers=("Уэллс Д. Д.",), room="Спортзал")
-    cancelled = Lesson(number=2, subject="Физкультура", teachers=("Уэллс Д. Д.",),
+    kept = Lesson(number=2, subject="Физкультура", teachers=("Уэллс Д. Р.",), room="Спортзал")
+    cancelled = Lesson(number=2, subject="Физкультура", teachers=("Уэллс Д. Р.",),
                        room="Спортзал", cancelled=True)
     snapshot, day = _two_groups(kept, cancelled)
-    entries = build_index(snapshot).days(teacher_id("Уэллс Д. Д."))[day]
+    entries = build_index(snapshot).days(teacher_id("Уэллс Д. Р."))[day]
     assert sorted((e.group_name, e.lesson.cancelled) for e in entries) == [("А-1", False), ("А-2", True)]
     assert {e.column for e in entries} == {2, 6}
 
@@ -102,11 +103,11 @@ def test_same_slot_in_different_states_stays_apart():
 def test_same_lesson_for_two_groups_is_still_one_entry():
     from whensclass.domain.models import Lesson
 
-    one = Lesson(number=2, subject="Физкультура", teachers=("Уэллс Д. Д.",), room="Спортзал")
+    one = Lesson(number=2, subject="Физкультура", teachers=("Уэллс Д. Р.",), room="Спортзал")
     longer = Lesson(number=2, subject="Физкультура / Адаптивная физкультура",
-                    teachers=("Уэллс Д. Д.",), room="Спортзал")
+                    teachers=("Уэллс Д. Р.",), room="Спортзал")
     snapshot, day = _two_groups(one, longer)
-    [entry] = build_index(snapshot).days(teacher_id("Уэллс Д. Д."))[day]
+    [entry] = build_index(snapshot).days(teacher_id("Уэллс Д. Р."))[day]
     assert entry.group_name == "А-1, А-2" and entry.lesson.subject.startswith("Физкультура / ")
 
 
@@ -156,9 +157,8 @@ def test_spelling_twin_is_the_same_surname_and_initials():
 
 def test_group_missing_from_the_next_sheet_gets_no_foreign_column_and_no_free_days():
     """Группы нет в следующем листе (переименовали
-    или убрали). Её дни там были «пар нет», а колонка — из чужого листа, где
-    на этом месте другая группа. Теперь дни второго листа за краем её `cov`,
-    а колонки у ссылки на второй лист нет."""
+    или убрали): дни второго листа — за краем её `cov`, а не «пар нет», и
+    колонки у ссылки на второй лист нет — там на этом месте другая группа."""
     from whensclass.api.payloads import schedule_payload
     from whensclass.domain.models import GroupRef, Lesson, SheetPlace, Snapshot
 
@@ -184,7 +184,7 @@ def test_group_missing_from_the_next_sheet_gets_no_foreign_column_and_no_free_da
 
 
 def test_names_without_surname_do_not_become_teachers():
-    """«Елена Сергеевна» и «СПТ» были в /v1/teachers."""
+    """«Елена Сергеевна» и «СПТ» в /v1/teachers не попадают."""
     from whensclass.domain.models import GroupRef, Lesson, Snapshot
 
     day = dt.date(2026, 9, 17)
@@ -199,8 +199,8 @@ def test_names_without_surname_do_not_become_teachers():
 
 def test_initials_are_merged_into_the_single_full_name():
     """«Мисюрова Е.С.» и «Мисюрова Евгения
-    Сергеевна» — один человек, пары делились между двумя id. Краткая запись
-    сводится к полной, а её id отвечает полной (новый g перепишет выбор)."""
+    Сергеевна» — один человек, а не пары, поделённые между двумя id. Краткая
+    запись сводится к полной, а её id отвечает полной (новый g перепишет выбор)."""
     from whensclass.domain.models import GroupRef, Lesson, Snapshot
 
     d1, d2 = dt.date(2026, 9, 7), dt.date(2026, 9, 14)

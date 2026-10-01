@@ -31,9 +31,9 @@ export function mainScreen(app) {
   var screen = h('div', { class: 'screen main' + (teacherMode && !route.kind ? ' with-bottom' : '') },
     head, secondTabs(), content);
 
-  // Сбой и пропажа — на любой вкладке, как в приложении: чужое расписание во
-  // время сбоя иначе выглядело свежим (аудит сайта, W6). На своём — у
-  // сегодняшнего дня, куда страница прокручивается.
+  // Сбой и пропажа — на любой вкладке, как в приложении: иначе чужое
+  // расписание во время сбоя выглядело бы свежим. На своём — у сегодняшнего
+  // дня, куда страница прокручивается.
   if (route.kind) {
     var top = plates(app);
     if (top) content.appendChild(top);
@@ -63,7 +63,7 @@ export function mainScreen(app) {
 
 /**
  * Почему у ⟳ крестик, а не галочка; null — всё хорошо. Та же строка уходит
- * чтецу экрана, чтобы он не сказал «обновлено» при крестике (аудит, прогон 2).
+ * чтецу экрана, чтобы он не сказал «обновлено» при крестике.
  */
 export function refreshLabel(app) {
   if (app.state.refreshFailed) return 'Не удалось обновить расписание';
@@ -103,7 +103,7 @@ function topbar(app, own) {
     label = 'Обновить расписание';
   }
   // Пока крутится — не disabled, а aria-disabled и пропуск нажатий:
-  // выключенная кнопка теряет фокус клавиатуры (аудит, прогон 2).
+  // выключенная кнопка теряет фокус клавиатуры.
   var refresh = h('button', {
     type: 'button', class: 'icon-button', 'aria-label': label, title: label, 'data-key': 'refresh',
     'aria-disabled': spinning ? 'true' : null,
@@ -161,8 +161,8 @@ function plates(app) {
         (app.saved() ? 'На экране — последнее, что было.' : 'Выберите заново.')),
       actionButton('Выбрать заново', function () { app.go(teacherMode ? 'pick/self' : 'pick'); })));
   }
-  // Другая группа пропала из таблицы: её пары просто исчезали без слова, а
-  // приложение в этот момент присылает уведомление (четвёртый аудит, М17).
+  // Другая группа пропала из таблицы — сказать об этом, а не убирать её пары
+  // молча (приложение тут присылает уведомление).
   var goneExtras = teacherMode ? [] : app.extras().filter(function (g) { return g.gone; });
   if (goneExtras.length) {
     var names = goneExtras.map(function (g) { return g.name; });
@@ -197,8 +197,8 @@ function plates(app) {
  */
 function explainMissing(app, schedule, loading, fallback) {
   // Своё — 404 от здорового сервера, а сохранённого нет: сказать сразу, а не
-  // «проверьте интернет» (аудит, прогон 2). Час подтверждения нужен только,
-  // чтобы не прятать сохранённое.
+  // «проверьте интернет». Час подтверждения нужен, только чтобы не прятать
+  // сохранённое.
   if (!schedule && !loading && fallback !== null && app.goneSuspected() && !app.gone()) {
     var teacherMode = app.isTeacher();
     return explanation(teacherMode ? 'Вас с таким именем нет в таблице' : 'Группы с таким названием нет в таблице',

@@ -65,8 +65,8 @@ def _replaces(lesson: dict) -> str | None:
 
 def _split(url: str) -> urllib.parse.SplitResult | None:
     """Разбор адреса, как у браузера: «\\» — это «/» (WHATWG URL). Кривой адрес
-    («https://[…», полноширинная «／») — None, а не исключение: оно роняло
-    сводку изменений всем подписчикам (четвёртый аудит, В27 прогона 1)."""
+    («https://[…», полноширинная «／») — None, а не исключение: оно уронило бы
+    сводку изменений всем подписчикам."""
     try:
         parts = urllib.parse.urlsplit(url.strip().replace("\\", "/"))
         parts.hostname, parts.port  # noqa: B018 — бросают на кривом хосте и порте
@@ -78,7 +78,7 @@ def _split(url: str) -> urllib.parse.SplitResult | None:
 def known_webinar(url: str) -> bool:
     # «\» браузер читает как «/» и ведёт на хост до неё, а java.net.URI в
     # приложении такой адрес не разбирает вовсе: и там и тут он чужой
-    # (format.js, аудит сайта W1; четвёртый аудит, М24 прогона 1).
+    # (format.js).
     if "\\" in url:
         return False
     parts = _split(url)
@@ -110,8 +110,8 @@ def _distance(a: str, b: str) -> int:
 def same_subject(a: str, b: str) -> bool:
     """Та же пара под чуть другим названием: исправили опечатку, регистр или
     точку («Обествознание» → «Обществознание»), или у одной записи полное
-    «А / Б», у другой — только «А». Раньше это уходило строками «убрали» и
-    «добавилась» (четвёртый аудит, М35 прогона 1). ScheduleDiff.sameSubject."""
+    «А / Б», у другой — только «А»: это не «убрали» и «добавилась».
+    ScheduleDiff.sameSubject."""
     if a == b:
         return True
     na, nb = _norm(a), _norm(b)
@@ -194,8 +194,7 @@ def _compare_number(
 
     # Группы на этом номере до и после: у преподавателя записи склеены из
     # групп, и к паре присоединяется или уходит группа — «добавилась» и
-    # «убрали» только о ней, а не о всей записи (четвёртый аудит, М34
-    # прогона 1).
+    # «убрали» только о ней, а не о всей записи.
     before_groups = set().union(*(groups_of(x) for x in was)) if was else set()
     after_groups = set().union(*(groups_of(x) for x in now)) if now else set()
 
@@ -296,7 +295,7 @@ def _compare_number(
         if teacher and gone.get("gr"):
             # Все её группы на номере остались при той же паре — запись просто
             # склеилась с другой. При другом предмете у тех же групп это
-            # замена, и «убрали» прежний нужен (прогон 2 аудита 4).
+            # замена, и «убрали» прежний нужен.
             kept = set().union(*(groups_of(x) for x in now if same_subject(x["s"], gone["s"]))) \
                 if now else set()
             left = groups_of(gone) - kept
@@ -319,8 +318,7 @@ def change_lines(old: dict | None, fresh: dict, today: dt.date) -> list[list[str
         if day in soon:
             out.append([day, f"{day_label(dt.date.fromisoformat(day))}: {text}"])
     # Строки идут по дням, сначала сегодня: обрезка внутри одной правки
-    # режет завтрашний хвост, а не срочное сегодняшнее (четвёртый аудит, М33
-    # прогона 1).
+    # режет завтрашний хвост, а не срочное сегодняшнее.
     return out[:MAX_LINES]
 
 
@@ -337,10 +335,16 @@ def reminders(payload: dict, minutes: int, day: dt.date) -> list[dict]:
     own = None if teacher else payload.get("gn")
     out: list[dict] = []
     busy_until: dt.datetime | None = None
-    for lesson in sorted(today["l"], key=lambda x: x["n"]):
-        if _cancelled(lesson):
-            continue
-        bells = BELLS.get(str(lesson["n"]))
+    # Блок пополам — две пары одного номера в разных кабинетах: какая из них
+    # своя, неизвестно, и напоминание называет обе.
+    by_number: dict[int, list[dict]] = {}
+    for lesson in today["l"]:
+        if not _cancelled(lesson):
+            by_number.setdefault(lesson["n"], []).append(lesson)
+    for number in sorted(by_number):
+        same = by_number[number]
+        lesson = same[0]
+        bells = BELLS.get(str(number))
         if not bells:
             continue
         start = dt.datetime.combine(day, dt.time.fromisoformat(bells[0]))
@@ -349,35 +353,52 @@ def reminders(payload: dict, minutes: int, day: dt.date) -> list[dict]:
         busy_until = dt.datetime.combine(day, dt.time.fromisoformat(bells[1]))
         if during_previous:
             continue
+        subject = " / ".join(x["s"] for x in same)
         out.append({
             "at": fire,
             "start": start,
             "end": busy_until,
-            "number": lesson["n"],
-            "title": f"{start:%H:%M} — {lesson['s']}",
-            "subject": lesson["s"],
-            "text": reminder_text(lesson, own),
+            "number": number,
+            "title": f"{start:%H:%M} — {subject}",
+            "subject": subject,
+            "text": reminder_text(lesson, own) if len(same) == 1
+            else "\n".join(_pair_line(x, own) for x in same),
         })
     return out
 
 
-def reminder_text(lesson: dict, own_group: str | None) -> str:
-    """Место первым: напоминание читают по пути (LessonAlarms.text)."""
+def _place(lesson: dict) -> str | None:
     if _online(lesson):
         room = (lesson.get("r") or "").strip()
-        place = "Онлайн" + (f", комната {room}" if room else "")
-    else:
-        label = room_label(lesson.get("r"))
-        place = label[0].upper() + label[1:] if label else None
-    kind = kind_name(lesson.get("k"))
+        return "Онлайн" + (f", комната {room}" if room else "")
+    label = room_label(lesson.get("r"))
+    return label[0].upper() + label[1:] if label else None
+
+
+def _groups(lesson: dict, own_group: str | None) -> str | None:
     groups = (lesson.get("gr") or "").strip()
-    parts = [
-        place,
-        f"{lesson['n']} пара" + (f", {kind.lower()}" if kind else ""),
-        (lesson.get("t") or [None])[0],
-        groups if groups and groups != own_group else None,
-    ]
+    return groups if groups and groups != own_group else None
+
+
+def _sentences(parts: list[str | None]) -> str:
     text = ""
     for part in (p for p in parts if p):
         text = part if not text else text + (" " if text.endswith(".") else ". ") + part
     return text
+
+
+def reminder_text(lesson: dict, own_group: str | None) -> str:
+    """Место первым: напоминание читают по пути (LessonAlarms.text)."""
+    kind = kind_name(lesson.get("k"))
+    return _sentences([
+        _place(lesson),
+        f"{lesson['n']} пара" + (f", {kind.lower()}" if kind else ""),
+        (lesson.get("t") or [None])[0],
+        _groups(lesson, own_group),
+    ])
+
+
+def _pair_line(lesson: dict, own_group: str | None) -> str:
+    """Строка одной из пар номера: место и предмет; номер и время — в заголовке."""
+    head = " — ".join(p for p in (_place(lesson), lesson["s"]) if p)
+    return _sentences([head, (lesson.get("t") or [None])[0], _groups(lesson, own_group)])

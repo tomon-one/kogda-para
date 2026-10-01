@@ -22,7 +22,7 @@
 Архив: `<архив>/<gid>/<дата>-<время>-<хеш>[-rejected].csv.gz`, время —
 Новосибирск. Отвергнутые лежат с `.txt` причины рядом. Каталог только для
 чтения. Где он: `WHENSCLASS_ARCHIVE`, иначе копия состояния сервера
-`~/WhensClass-state/history`, иначе локальный архив автора.
+`~/WhensClass-state/history`.
 """
 
 from __future__ import annotations
@@ -51,12 +51,6 @@ def _archive() -> pathlib.Path:
     chosen = os.environ.get("WHENSCLASS_ARCHIVE")
     if chosen:
         return pathlib.Path(chosen)
-    for candidate in (
-        pathlib.Path.home() / "WhensClass-state" / "history",
-        pathlib.Path.home() / ".claude/projects/-home-tomon-WhensClass/audit/archive",
-    ):
-        if candidate.is_dir():
-            return candidate
     return pathlib.Path.home() / "WhensClass-state" / "history"
 
 
@@ -79,10 +73,8 @@ def stamp(path: pathlib.Path) -> tuple[dt.date, str]:
     return dt.date.fromisoformat(name[:10]), f"{name[11:13]}:{name[13:15]}"
 
 
-# Каталог состояния стенда — на диске и с уборкой. 24 сентября 2026 он
-# создавался в /tmp и не удалялся: стенд запустили 1423
-# раза, 5,8 ГБ снимков легли в tmpfs, то есть в память, и забили zram
-# машины владельца целиком.
+# Каталог состояния стенда — на диске и с уборкой: /tmp — это tmpfs, то есть
+# память, и тысяча запусков стенда забьёт её гигабайтами снимков.
 SCRATCH = pathlib.Path.home() / ".cache" / "whensclass-replay"
 
 

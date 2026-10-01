@@ -16,7 +16,7 @@ import zoneinfo
 from fastapi import APIRouter, Query, Request, Response
 
 from ..config import settings
-from ..push.service import BadSubscription, parse_keys, parse_subscription
+from ..push.subscription import BadSubscription, parse_keys, parse_subscription
 from ..service.bells import BELLS
 from ..service.refresher import state_dir
 from .etag import etag_for, matches
@@ -31,8 +31,8 @@ from .payloads import (
 )
 from .releases import CHANNELS, latest_release
 
-# GET и HEAD: nginx пропускает оба, а сторожа по коду ответа ходят HEAD-ом —
-# на @router.get служба отвечала им 405.
+# Маршруты — на GET и HEAD: nginx пропускает оба, а сторожа по коду ответа
+# ходят HEAD-ом и на голый @router.get получили бы 405.
 router = APIRouter()
 log = logging.getLogger(__name__)
 
@@ -47,9 +47,9 @@ def _today() -> dt.date:
 
 JSON = "application/json; charset=utf-8"
 # Хранить можно, отдавать без спроса — нет: каждый раз сверять ETag (304 и
-# ноль байт, если ничего не изменилось). С max-age=300 OkHttp в телефоне пять
-# минут отдавал расписание из кэша как свежее, и ручное обновление сразу после
-# нового gen в /v1/meta приносило старое с галочкой «обновлено». Чинится здесь, а не в приложении: так и у уже установленных сборок.
+# ноль байт, если ничего не изменилось). С max-age OkHttp в телефоне отдаёт
+# расписание из кэша как свежее, и ручное обновление приносит старое. Решается
+# здесь, а не в приложении: так и у уже установленных сборок.
 CACHE = "public, no-cache"
 
 
@@ -69,9 +69,8 @@ def _state(request: Request):
 
 
 # Дальше года от сегодняшнего дня спрашивать незачем: приложение просит неделю
-# от понедельника. А без границы ?from=9999-12-31 падал на переполнении даты с
-# ответом 500 и трассировкой на 88 строк в общий журнал машины — любой
-# прохожий мог забить journald соседям.
+# от понедельника. Без границы ?from=9999-12-31 падает на переполнении даты с
+# 500 и длинной трассировкой — любой прохожий забил бы journald соседям.
 MAX_FROM_DAYS = 366
 
 
@@ -90,9 +89,8 @@ def _bad_from(start: dt.date | None) -> Response | None:
 def healthz(request: Request) -> Response:
     """200 — расписание есть и оно про сегодня; иначе 503 с причиной.
 
-    Раньше 200 отвечался при любом снимке, и stale двое суток снаружи
-    выглядел здоровьем. Теперь по коду ответа можно поставить любой
-    сторожок — ему не надо разбирать /v1/meta.
+    По коду ответа можно поставить любой сторожок — ему не надо разбирать
+    /v1/meta.
     """
     store, refresher = _state(request)
     snapshot = store.snapshot
@@ -107,16 +105,15 @@ def healthz(request: Request) -> Response:
         busy, fullest = filling(snapshot)
         if coverage and today > coverage[1] + HOLIDAY:
             # Лист кончился больше недели назад, а нового нет — каникулы, а не
-            # авария: раньше 503 держался все учебные дни лета. 200, но с пометкой.
+            # авария: 200, но с пометкой.
             note = f"лист кончился {coverage[1]}, нового нет — похоже, каникулы"
         # Воскресений в листах нет — это не повод для тревоги.
         elif today.weekday() != 6 and coverage and not (coverage[0] <= today <= coverage[1]):
             reason = f"лист покрывает {coverage[0]}—{coverage[1]}, а сегодня {today}"
         elif today in snapshot.dates and busy[today] < FILLED_SHARE * fullest:
             # Дата в листе есть, а пар почти ни у кого: каркас дат вписан
-            # заранее, а неделю колледж не дописал. Раньше это был 200 при
-            # «пар нет» у всех. Так же выглядит
-            # и праздник — пусть человек глянет.
+            # заранее, а неделю колледж не дописал. Так же выглядит и праздник
+            # — пусть человек глянет.
             reason = (
                 f"сегодня пары вписаны у {busy[today]} групп из {len(snapshot.groups)} — "
                 "лист на сегодня не дописан или праздник"
@@ -315,7 +312,7 @@ async def push_subscribe(request: Request) -> Response:
 
 def _rejected(body: object, exc: Exception) -> None:
     """Отвергнутая подписка — в журнал хост её службы рассылки (не адрес): вдруг у
-    какого-то браузера служба своя и её нет в списке (поиск 28.09)."""
+    какого-то браузера служба своя и её нет в списке."""
     endpoint = body.get("endpoint") if isinstance(body, dict) else None
     host = None
     if isinstance(endpoint, str):
@@ -341,7 +338,7 @@ async def push_move(request: Request) -> Response:
         return _error(422, str(exc))
     if not push.move(body["old"], fresh):
         # Прежней записи нет (стёрта по 410): сервис-воркер сбросит отметку, и
-        # страница перешлёт подписку с выбором при первом открытии (М75).
+        # страница перешлёт подписку с выбором при первом открытии.
         return _error(404, "прежней подписки нет")
     return Response(status_code=204)
 

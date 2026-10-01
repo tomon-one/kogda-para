@@ -7,11 +7,9 @@ import org.junit.Test
 import ru.whensclass.data.LessonDto
 
 /**
- * Тело напоминания — то, что человек читает на заблокированном экране.
- *
- * Проверялся только заголовок. А тело как раз и отвечает на вопрос, ради
- * которого напоминание существует: куда идти. Ошибка здесь тише всего:
- * уведомление придёт вовремя и будет выглядеть исправным.
+ * Тело напоминания — то, что человек читает на заблокированном экране: куда
+ * идти. Ошибка здесь тише всего — уведомление придёт вовремя и будет
+ * выглядеть исправным.
  */
 class LessonTextTest {
 
@@ -109,5 +107,20 @@ class LessonTextTest {
             alarm(LessonDto(number = 3, subject = "Физика", room = "272", groups = "ИСП-924/2")),
         )
         assertTrue(text, text.endsWith("ИСП-924/2"))
+    }
+
+    @Test
+    fun `две пары одного номера — строка на каждую, место первым`() {
+        val text = LessonAlarms.text(
+            LessonAlarms.Alarm(
+                at = LocalDateTime.of(2026, 10, 5, 14, 5),
+                lesson = LessonDto(number = 4, subject = "Немецкий", room = "55/1", teachers = listOf("Пикулина Л. Е.")),
+                minutes = 15,
+                day = "2026-10-05",
+                also = listOf(LessonDto(number = 4, subject = "Английский", room = "467", teachers = listOf("Здорик И. Р."))),
+            ),
+        )
+
+        assertEquals("Каб. 55/1 — Немецкий. Пикулина Л. Е.\nКаб. 467 — Английский. Здорик И. Р.", text)
     }
 }

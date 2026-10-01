@@ -2,13 +2,11 @@
 
 `resolve_window` решает две вещи разом — правильность (попадут ли в ответ дни
 следующей недели) и нагрузку (deep=True это выгрузка книги, без ключа Sheets API
-на два десятка мегабайт). До 9 сентября её тело не исполнялось ни одним тестом
-ни разу: проверки били по `SheetIndex` и по `resolve_for` по отдельности, а
-сборку окна не трогали вообще.
+на два десятка мегабайт).
 
-Первый же написанный тест показал ошибку: соседний лист из памяти не брался
-никогда. Спрашивали `covering(covered_to + 1)` — лист, покрывающий день сразу
-после текущего, — а это всегда воскресенье, которого нет ни в одном листе.
+Главная ловушка: соседний лист нельзя спрашивать как `covering(covered_to + 1)`
+— день сразу после текущего листа всегда воскресенье, которого нет ни в одном
+листе.
 """
 
 import datetime as dt
@@ -16,6 +14,7 @@ import datetime as dt
 import pytest
 
 from whensclass.sources import sheet_index as si
+from whensclass.sources import sheet_memory
 
 # Лист колледжа живёт с понедельника по субботу через неделю; воскресенье
 # между листами не покрыто ничем, и это норма, а не поломка.
@@ -28,7 +27,7 @@ MONDAY = dt.date(2026, 9, 7)
 @pytest.fixture
 def index(tmp_path):
     def build(*ranges):
-        memory = si.SheetIndex(tmp_path)
+        memory = sheet_memory.SheetIndex(tmp_path)
         for title, first, last in ranges:
             memory.remember(
                 title, None, dt.date.fromisoformat(first), dt.date.fromisoformat(last)
@@ -75,8 +74,8 @@ def test_window_inside_one_sheet_takes_one(tmp_path, index, resolves):
 def test_window_across_the_edge_takes_the_next_from_memory(tmp_path, index, resolves):
     """Окно перешагивает границу, следующий лист известен — берём оба.
 
-    Без сети: `deep=False`. Ровно этот случай и не работал — между листами
-    воскресенье, и память отвечала «не знаю».
+    Без сети: `deep=False`. Между листами воскресенье, и `covering` на нём
+    ответил бы «не знаю».
     """
     index(CURRENT, NEXT)
     resolves([CURRENT])
@@ -149,8 +148,8 @@ def test_manual_override_stops_any_search(tmp_path, index, resolves, monkeypatch
 def test_sunday_between_sheets_is_not_a_gap_in_the_window(tmp_path, index, resolves):
     """Воскресенье между листами не мешает собрать окно из двух.
 
-    Отдельным тестом, потому что именно это и было сломано: день после конца
-    текущего листа — всегда воскресенье, и спрашивать про него бесполезно.
+    День после конца текущего листа — всегда воскресенье, и спрашивать про
+    него бесполезно.
     """
     memory = index(CURRENT, NEXT)
     sunday = dt.date(2026, 9, 13)

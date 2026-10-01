@@ -34,22 +34,24 @@ import datetime as dt  # noqa: E402
 
 from whensclass.config import settings  # noqa: E402
 from whensclass.domain.models import SourceFormatChanged  # noqa: E402
-from whensclass.parser.csv_schedule import check_shift, parse_export, shift_seed  # noqa: E402
+from whensclass.parser.export import parse_export  # noqa: E402
+from whensclass.parser.shift import check_shift, shift_seed  # noqa: E402
 from whensclass.service import alerts  # noqa: E402
-from whensclass.service.refresher import (  # noqa: E402
-    _check_days_emptied, _check_group_drop, _check_lost_names, _limits, _today,
+from whensclass.service.clock import _today  # noqa: E402
+from whensclass.service.gates import (  # noqa: E402
+    _check_days_emptied, _check_group_drop, _check_lost_names,
 )
+from whensclass.service.refresher import _limits  # noqa: E402
 from whensclass.sources import gsheets, sheet_index  # noqa: E402
 from whensclass.storage.snapshot_store import SnapshotStore  # noqa: E402
 
 # Сертификат, который отдаёт nginx: продлевается сам, но перезагрузку nginx
-# после продления делает хук, который ни разу не срабатывал и зависит от
-# `nginx -t` по чужим сайтам общей машины. За
-# две недели до конца срока — тревога.
+# после продления делает хук, который зависит от `nginx -t` по чужим сайтам
+# общей машины и может не сработать. За две недели до конца срока — тревога.
 CERT_WARN_DAYS = 14
 
 # Лист кончился больше недели назад, а нового нет — это каникулы, а не беда:
-# раньше канарейка всё лето каждое утро в 04:30 слала тревогу со звуком.
+# одна тихая тревога, а не звонок каждое утро всё лето.
 HOLIDAY_DAYS = 7
 HOLIDAY_WINDOW = 30 * 24 * 60 * 60
 
@@ -75,9 +77,8 @@ def check_cert(quiet: bool) -> None:
         left = cert_days_left(host)
     except ssl.SSLError as exc:
         # Чужой, самоподписанный или просроченный сертификат на домене: у
-        # телефонов и сайта «сервер не отвечает», а тревоги не было — только
-        # строка в журнале (четвёртый аудит, М43 прогона 1). Сеть и таймаут —
-        # не сюда: о сети скажет служба.
+        # телефонов и сайта «сервер не отвечает» — нужна тревога, а не строка
+        # в журнале. Сеть и таймаут — не сюда: о сети скажет служба.
         print(f"БЕДА: сертификат {host} не проверился: {type(exc).__name__}: {exc}")
         alerts.notify(
             "canary-cert-bad",
@@ -119,8 +120,7 @@ def main() -> int:
         print(f"БЕДА: не нашёл лист на {today}: {exc}")
         return 2
     except gsheets.SheetClosed as exc:
-        # Закрытая таблица при поиске листа падала трассировкой: ловился только
-        # «не нашёл».
+        # Закрытая таблица при поиске листа — своя беда, а не трассировка.
         print(f"БЕДА: таблица колледжа закрыта — {exc}")
         alerts.notify("canary-closed", f"Когда пара?: таблица колледжа закрыта — {exc}")
         return 2
@@ -132,7 +132,7 @@ def main() -> int:
     try:
         text = gsheets.fetch_sheet_csv(gid=gid, title=title or None)
         # Тем же путём и с теми же порогами, что служба: иначе рычаг «опустить
-        # пороги на день» делал канарейку ежедневной ложной тревогой.
+        # пороги на день» сделает канарейку ежедневной ложной тревогой.
         snapshot = parse_export(
             text, title or f"gid {gid}", gid, limits=_limits(), around=today
         )

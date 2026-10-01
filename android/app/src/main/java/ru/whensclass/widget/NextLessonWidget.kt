@@ -38,9 +38,8 @@ import ru.whensclass.ui.MainActivity
 
 /**
  * Маленький виджет: одна пара — та, что идёт сейчас, или ближайшая следующая.
- *
- * Нужен потому, что менять размер виджета умеет не всякая оболочка, а места на
- * домашнем экране обычно нет. Здесь ровно один ответ на вопрос «куда идти».
+ * Для тех, у кого на домашнем экране мало места, а оболочка не меняет размер
+ * виджетов.
  */
 class NextLessonWidget : GlanceAppWidget() {
 
@@ -49,19 +48,17 @@ class NextLessonWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        // Как и у двух других виджетов: чтение хранилища может не удаться, и
-        // ронять из-за этого перерисовку незачем — лучше показать подсказку.
+        // Неудачное чтение хранилища — не повод ронять перерисовку.
         val store = AppContainer.store(context)
         val first = runCatching { store.widgetState() }.getOrNull()
 
         provideContent {
-            // См. ScheduleWidget: прочитанное до provideContent живёт до
-            // конца сессии, и updateAll его не обновляет.
+            // Потоком, а не разовым чтением: см. [ScheduleStore.widgetStates].
             val state by store.widgetStates.collectAsState(initial = first)
             val schedule = ScheduleWidget.parse(state?.scheduleJson)
             val colors = WidgetColors.resolve(context, ThemeChoice.from(state?.theme))
-            // Часы — в корне и дальше параметром, как в остальных виджетах:
-            // корень перекомпонуется на каждый updateAll, вложенное — нет.
+            // Часы — в корне и дальше параметром: корень перекомпонуется на
+            // каждую перерисовку, вложенное — нет.
             val now = moment(currentState(ScheduleWidget.KEY_TICK))
             val today = now.toLocalDate()
             val next = nextLesson(schedule, now)
@@ -76,8 +73,7 @@ class NextLessonWidget : GlanceAppWidget() {
                     .cornerRadius(16.dp)
                     .padding(horizontal = 10.dp, vertical = 7.dp)
                     .clickable(
-                        // Открываем приложение сразу на том дне, о котором
-                        // говорит виджет: иначе после нажатия ещё листать.
+                        // Приложение — сразу на том дне, о котором говорит виджет.
                         actionStartActivity(
                             Intent(LocalContext.current, MainActivity::class.java)
                                 .addFlags(
@@ -98,12 +94,10 @@ class NextLessonWidget : GlanceAppWidget() {
                         style = TextStyle(fontSize = 13.sp, color = colors.textDim),
                     )
                     if (state?.groupName == null) {
-                        // Группа не выбрана — обновлять нечего: нажатие ведёт в
-                        // приложение, а не в «обновлено».
+                        // Группа не выбрана — обновлять нечего.
                         return@Column
                     }
-                    // Отклик на ⟳ — как в шапках двух других виджетов: раньше
-                    // маленький виджет нажатие не замечал ничем.
+                    // Отклик на ⟳ — как в шапках двух других виджетов.
                     val busy = refreshing()
                     val failed = currentState(ScheduleWidget.KEY_FAILED) == true
                     val done = currentState(ScheduleWidget.KEY_DONE) == true
@@ -125,8 +119,7 @@ class NextLessonWidget : GlanceAppWidget() {
                             },
                         ),
                         // Группы нет в таблице — обновление ничего не даст: в
-                        // приложение, к «выбрать заново», как на дневном
-                        // виджете.
+                        // приложение, к «выбрать заново».
                         modifier = GlanceModifier.clickable(
                             if (gone) {
                                 actionStartActivity(openDay(LocalContext.current, today))
@@ -141,35 +134,30 @@ class NextLessonWidget : GlanceAppWidget() {
                 val bells = schedule?.bells.orEmpty()
                 val ongoing = next.day == today && currentLessonNumber(bells, today, now) == lesson.number
                 val time = lessonStart(bells, lesson.number) ?: "${lesson.number} пара"
-                // Про завтрашнюю пару тоже говорим: «пар больше нет» слишком
-                // легко прочесть как «пар нет вообще» и расслабиться.
+                // Про завтрашнюю пару тоже говорим: «пар больше нет» легко
+                // прочесть как «пар нет вообще».
                 val when_ = when {
                     ongoing -> "идёт сейчас"
                     next.day == today -> "сегодня"
                     next.day == today.plusDays(1) -> "завтра"
                     else -> formatDayTitleShort(next.day)
                 }
-                // Сбой на сервере — тем же красным, что у остальных виджетов:
-                // пара на экране в этот момент из прежнего снимка, и промолчать
-                // здесь значит соврать. Первым словом, а не хвостом: в хвосте
-                // однострочной шапки «сбой» уходил в многоточие, и оставался
-                // красный цвет без причины.
-                // Красное — только сбой на сервере: старые данные без сбоя
-                // (телефон долго без сети) не «устарело» (Tomon 28.09).
+                // Сбой и пропажа — красным и первым словом: в хвосте
+                // однострочной шапки причина ушла бы в многоточие. Старые данные
+                // без сбоя (телефон долго без сети) не красные.
                 val status = when {
                     gone -> "нет в таблице · "
                     broken -> "сбой · "
                     else -> ""
                 }
-                // Три строки не влезают в низкую клетку при крупном шрифте, и
-                // корпус срезал нижнюю — место. Тогда место — в шапку, а не
-                // долой.
+                // В низкой клетке при крупном шрифте три строки не влезают:
+                // тогда место пары переезжает в шапку.
                 val scale = fontScale()
                 val tight = LocalSize.current.height < (TIGHT_HEIGHT_SP * scale + 14).dp
                 val head = status + nextLessonHead(
                     time, when_, ongoing, lesson.groups,
                     // Без «⧉»: нажатие на шапку открывает приложение, а не копирует.
-                    place = if (tight) place(lesson, withKind = false).removeSuffix("  ⧉") else null,
+                    place = if (tight) places(next) else null,
                 )
                 Text(
                     head,
@@ -184,7 +172,7 @@ class NextLessonWidget : GlanceAppWidget() {
                     ),
                 )
                 Text(
-                    lesson.subject,
+                    next.lessons.joinToString(" / ") { it.subject },
                     maxLines = 1,
                     style = TextStyle(
                         fontSize = 14.sp,
@@ -198,19 +186,27 @@ class NextLessonWidget : GlanceAppWidget() {
                 // Ссылка на чужой адрес не копируется одним нажатием: нажатие
                 // ведёт на экран пары, где хост назван.
                 val foreign = lesson.url?.let { !isKnownWebinar(it) } == true
+                // Две пары одного номера — оба места, без копирования ссылки:
+                // нажатие открывает день, где у каждой пары своя.
+                val pair = next.also.isNotEmpty()
                 if (!tight) Text(
-                    if (foreign) "⚠ чужая ссылка · " + place(lesson).removeSuffix("  ⧉") else place(lesson),
+                    when {
+                        pair -> places(next)
+                        foreign -> "⚠ чужая ссылка · " + place(lesson).removeSuffix("  ⧉")
+                        else -> place(lesson)
+                    },
                     maxLines = 1,
                     style = TextStyle(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = when {
+                            pair -> colors.text
                             foreign -> colors.error
                             lesson.isOnline -> colors.accent
                             else -> colors.text
                         },
                     ),
-                    modifier = lesson.url?.takeUnless { foreign }?.let { url ->
+                    modifier = lesson.url?.takeUnless { foreign || pair }?.let { url ->
                         val context = LocalContext.current
                         GlanceModifier.fillMaxWidth()
                             .clickable(actionStartActivity(CopyLinkActivity.intent(context, url)))
@@ -221,8 +217,13 @@ class NextLessonWidget : GlanceAppWidget() {
     }
 }
 
-/** Пара и день, на который она приходится. */
-data class NextLesson(val day: LocalDate, val lesson: LessonDto)
+/**
+ * Пара и день, на который она приходится. [also] — другие пары того же номера:
+ * блок пополам, две пары в разных кабинетах, и какая из них его, неизвестно.
+ */
+data class NextLesson(val day: LocalDate, val lesson: LessonDto, val also: List<LessonDto> = emptyList()) {
+    val lessons: List<LessonDto> get() = listOf(lesson) + also
+}
 
 /**
  * Идущая сейчас пара; если её нет — ближайшая из оставшихся сегодня; если и
@@ -232,49 +233,49 @@ fun nextLesson(schedule: ScheduleDto?, now: LocalDateTime): NextLesson? {
     if (schedule == null) return null
     val bells = schedule.bells
     val today = now.toLocalDate()
-    // Только свои и не отменённые: отменённая пара во время своего слота была
-    // «идёт сейчас», а накануне — «завтра · 09:00» зачёркнутой вместо
-    // настоящей первой; пара соседней подгруппы
-    // выдавалась за свою ближайшую. У преподавателя подпись группы — у
-    // каждой пары, там свои все.
+    // Только свои и не отменённые: иначе ближайшей оказалась бы отменённая
+    // пара или пара соседней подгруппы. У преподавателя свои все.
     fun mine(lesson: LessonDto) = !lesson.isCancelled && !schedule.isNeighbours(lesson)
     val todayLessons = schedule.days.firstOrNull { it.date == today.toString() }
         ?.lessons.orEmpty().filter(::mine)
 
+    fun found(date: LocalDate, lesson: LessonDto, day: List<LessonDto>) =
+        NextLesson(date, lesson, day.filter { it !== lesson && it.number == lesson.number })
+
     currentLessonNumber(bells, today, now)
         ?.let { number -> todayLessons.firstOrNull { it.number == number } }
-        ?.let { return NextLesson(today, it) }
+        ?.let { return found(today, it, todayLessons) }
 
     val time = now.toLocalTime()
     todayLessons.firstOrNull { lesson ->
         val start = parseTime(bells[lesson.number.toString()]?.getOrNull(0))
         start == null || start > time
-    }?.let { return NextLesson(today, it) }
+    }?.let { return found(today, it, todayLessons) }
 
     // Сегодня всё — ищем ближайший день, где пары есть.
     for (day in schedule.days) {
         val date = runCatching { LocalDate.parse(day.date) }.getOrNull() ?: continue
         if (date <= today) continue
-        day.lessons.firstOrNull(::mine)?.let { return NextLesson(date, it) }
+        val lessons = day.lessons.filter(::mine)
+        lessons.firstOrNull()?.let { return found(date, it, lessons) }
     }
     return null
 }
 
 /**
- * Что сказать, когда ближайшей пары нет. «Дальше пар нет» — только если лист
- * покрывает неделю вперёд: иначе это «ещё не опубликовано» или «сбой», как
- * у дневного виджета. Раньше «дальше пар нет» стояло и в субботу
- * перед неопубликованной неделей — ровно то, от чего чинили 24 сентября.
+ * Что сказать, когда ближайшей пары нет. «Пар нет» — только если лист
+ * покрывает неделю вперёд: иначе это «ещё не опубликовано» или «сбой», как у
+ * дневного виджета.
  */
 internal fun noNextLesson(
     groupName: String?,
     schedule: ScheduleDto?,
     today: LocalDate,
     broken: Boolean,
-    /** Телефон проверял сервер сегодня: иначе «не опубликовано» утверждать нечем (В20). */
+    /** Телефон проверял сервер сегодня: иначе «не опубликовано» утверждать нечем. */
     checked: Boolean = true,
 ): String {
-    // «…группу или себя»: виджет ставит и преподаватель (разбор текстов 27.09).
+    // «…группу или себя»: виджет ставит и преподаватель.
     if (groupName == null) return "Откройте приложение и выберите группу или себя"
     if (schedule == null) return "Расписание не загружено"
     if (broken) return "Сбой: расписание не обновляется"
@@ -282,19 +283,16 @@ internal fun noNextLesson(
     if (end == null || end.isBefore(today.plusDays(6))) {
         return if (checked) "Дальше расписание ещё не опубликовано" else "Дальше расписание не загружено"
     }
-    // Пары ищутся только в скачанной неделе, а лист идёт дальше и там пары
-    // есть: «Дальше пар нет» было неправдой (разбор текстов 27.09). Честно —
-    // до какого дня их нет.
+    // Пары ищутся только в скачанной неделе, а лист может идти дальше: честно
+    // — до какого дня их нет.
     val last = schedule.days.mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }.maxOrNull()
     if (last == null || last.isBefore(today)) return "Расписание на эти дни не загружено"
     return "Пар нет по ${formatWeekDay(last)}"
 }
 
 /**
- * Шапка маленького виджета: время — первым. Строка одна и режется справа, и
- * «пн, 28 сентября · 14:20» на узком виджете выходило «пн, 28 сентября ·
- * 1…» — пропадало время, ради которого виджет и смотрят (проверка на телефоне,
- * 26.09.2026). «Идёт сейчас» — всё же первым: это главное.
+ * Шапка маленького виджета: время — первым, потому что строка одна и режется
+ * справа. «Идёт сейчас» — всё же первым: это главное.
  */
 internal fun nextLessonHead(
     time: String,
@@ -303,10 +301,9 @@ internal fun nextLessonHead(
     groups: String?,
     place: String? = null,
 ): String {
-    // [place] — только в тесной клетке, где третьей строки нет. Строка
-    // режется справа, поэтому место — сразу за временем, а «сегодня» не
-    // пишется вовсе; у идущей пары — «идёт» и место: время начала опоздавшему
-    // уже ни к чему, а кабинет — то, ради чего он смотрит.
+    // [place] — только в тесной клетке, где третьей строки нет: место сразу
+    // за временем, «сегодня» не пишется; у идущей пары — «идёт» и место:
+    // время начала опоздавшему ни к чему.
     if (place != null) {
         val parts = if (ongoing) {
             listOf("идёт", place)
@@ -322,15 +319,16 @@ internal fun nextLessonHead(
 /** Три строки маленького виджета — в sp, без отступов. */
 private const val TIGHT_HEIGHT_SP = 52
 
+/** Места всех пар номера без вида: «каб. 55/1 / каб. 467». */
+internal fun places(next: NextLesson): String =
+    next.lessons.joinToString(" / ") { place(it, withKind = false).removeSuffix("  ⧉") }
+
 private fun place(lesson: LessonDto, withKind: Boolean = true): String = buildString {
-    // Замена — первым словом: другой предмет без пометки похож на ошибку
-    // виджета, а экран пишет «Вместо: …» (разбор текстов 27.09).
+    // Замена — первым словом: другой предмет без пометки похож на ошибку виджета.
     if (lesson.replaces != null && !lesson.isCancelled) append("замена · ")
-    // Место — первым, тип — после: строка одна и обрезается справа, и
-    // «Практика · …» уводила в многоточие номер кабинета.
+    // Место — первым, тип — после: строка обрезается справа.
     if (lesson.isOnline) {
-        // Значок обещает, что по нажатию скопируется ссылка. Пары без
-        // ссылки помечены тем же словом, но нажимать там нечего.
+        // Значок обещает копирование ссылки — только когда она есть.
         append(onlineLabel(lesson))
         if (lesson.url != null) append("  ⧉")
     } else {

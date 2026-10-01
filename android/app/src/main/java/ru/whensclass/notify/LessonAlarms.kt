@@ -21,11 +21,9 @@ import ru.whensclass.widget.kindName
 import ru.whensclass.widget.roomLabel
 
 /**
- * Напоминания «скоро пара».
- *
- * Будильники ставятся на ближайшие сутки после каждого обновления расписания:
- * держать больше незачем — расписание всё равно перечитывается несколько раз
- * в день, и каждый раз мы их переставляем заново.
+ * Напоминания «скоро пара». Будильники переставляются после каждого
+ * обновления расписания и каждого срабатывания, поэтому держать их больше
+ * чем на ближайшие пары незачем.
  */
 object LessonAlarms {
 
@@ -49,31 +47,33 @@ object LessonAlarms {
         if (minutes <= 0) return
 
         val state = store.widgetState()
-        // Группы больше нет в таблице — напоминать по её прежнему снимку
-        // значит звать на пары, которых, может, уже нет: экран и виджеты в это время пишут «нет в таблице».
+        // Группы больше нет в таблице — по прежнему снимку напоминать нельзя:
+        // пар, может, уже нет.
         if (state.gone) return
         val schedule = ScheduleWidget.parse(state.scheduleJson) ?: return
         // Висит напоминание о паре, которую с тех пор отменили или убрали, —
-        // снять: рядом с «отменили N пару» оно звало на неё (tested 602).
+        // снять: рядом с «отменили N пару» оно звало бы на неё.
         Notifications.shownLessonKey(app)?.let { key ->
             if (!stillOn(schedule, key)) Notifications.lessonGone(app)
         }
         plan(schedule, minutes)
-            // Своя и соседняя подгруппы дают две пары в одно время —
-            // напоминание об этом должно быть одно.
+            // Две пары в одно время — одно напоминание.
             .distinctBy { it.at }
             .take(MAX_ALARMS)
             .forEachIndexed { index, alarm -> schedule(app, index, alarm) }
     }
 
-    /** Есть ли ещё пара из ключа напоминания («2026-09-29T21:47|Физика»), не отменённая. */
+    /**
+     * Есть ли ещё пара из ключа напоминания («2026-09-29T21:47|Физика»), не
+     * отменённая. У двух пар одного номера предметы в ключе — через [KEY_SEPARATOR].
+     */
     internal fun stillOn(schedule: ScheduleDto, key: String): Boolean {
         val start = key.substringBefore('|')
-        val subject = key.substringAfter('|')
+        val subjects = key.substringAfter('|').split(KEY_SEPARATOR).toSet()
         val date = start.take(10)
         val time = start.drop(11).take(5)
         return schedule.days.firstOrNull { it.date == date }?.lessons?.any { lesson ->
-            !lesson.isCancelled && lesson.subject == subject &&
+            !lesson.isCancelled && lesson.subject in subjects &&
                 schedule.bells[lesson.number.toString()]?.getOrNull(0) == time
         } == true
     }
@@ -84,29 +84,24 @@ object LessonAlarms {
         val out = mutableListOf<Alarm>()
         for (day in schedule.days) {
             val date = runCatching { LocalDate.parse(day.date) }.getOrNull() ?: continue
-            // Конец предыдущей пары этого дня. Отменённые не в счёт: они никого
-            // не держат, и пара после отменённой — это уже возвращение с улицы.
+            // Конец предыдущей пары этого дня. Отменённые не в счёт: пара после
+            // отменённой — это уже возвращение с улицы.
             var busyUntil: LocalDateTime? = null
-            for (lesson in day.lessons.sortedBy { it.number }) {
-                if (lesson.isCancelled) continue
-                // Пары соседней подгруппы — не свои: о них не напоминаем, и
-                // конец такой пары не глушит напоминание о своей первой как
-                // «посреди предыдущей». У
-                // преподавателя подпись группы у каждой пары — свои все.
-                if (schedule.isNeighbours(lesson)) continue
+            // Пары соседней подгруппы — не свои: о них не напоминаем, и их
+            // конец не глушит напоминание о своей. У преподавателя свои все.
+            val own = day.lessons.filter { !it.isCancelled && !schedule.isNeighbours(it) }
+            // Блок пополам — две пары одного номера в разных кабинетах: какая
+            // из них его, приложение не знает, и напоминание называет обе.
+            for ((_, same) in own.groupBy { it.number }.toSortedMap()) {
+                val lesson = same.first()
                 val bells = schedule.bells[lesson.number.toString()]
                 val start = bells?.getOrNull(0)
                     ?.let { runCatching { LocalTime.parse(it) }.getOrNull() } ?: continue
                 val fireAt = LocalDateTime.of(date, start).minusMinutes(minutes.toLong())
 
-                // Напоминание, приходящее посреди предыдущей пары, не сообщает
-                // ничего: человек уже здесь, а что дальше — видно в приложении.
                 // Напоминают о том, к чему надо прийти: о первой паре дня и о
-                // паре после окна.
-                //
-                // Ровно в звонок — тоже поздно: человек ещё в аудитории,
-                // собирает сумку. Перемены в сетке колледжа по 10 и 20 минут,
-                // и с напоминанием за 20 минут граница попадает точно в звонок.
+                // паре после окна. Посреди предыдущей пары — и ровно в её звонок
+                // (перемены по 10 и 20 минут) — человек ещё в аудитории.
                 val duringPrevious = busyUntil?.let { !fireAt.isAfter(it) } == true
                 busyUntil = bells.getOrNull(1)
                     ?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
@@ -118,6 +113,7 @@ object LessonAlarms {
                     Alarm(
                         fireAt, lesson, minutes, date.toString(), busyUntil,
                         ownGroup = schedule.groupName.takeUnless { schedule.isTeacher },
+                        also = same.drop(1),
                     ),
                 )
             }
@@ -134,17 +130,24 @@ object LessonAlarms {
         val end: LocalDateTime? = null,
         /** Своя группа студента: её имя в напоминании не пишется. */
         val ownGroup: String? = null,
+        /** Другие пары того же номера (блок пополам). */
+        val also: List<LessonDto> = emptyList(),
     ) {
         /** Когда пара начнётся: будильник стоит настолько же раньше. */
         val start: LocalDateTime get() = at.plusMinutes(minutes.toLong())
+
+        val lessons: List<LessonDto> get() = listOf(lesson) + also
+
+        /** Для заголовка: «Немецкий / Английский». */
+        val subject: String get() = lessons.joinToString(" / ") { it.subject }
     }
 
     private fun schedule(context: Context, index: Int, alarm: Alarm) {
         val manager = context.getSystemService(AlarmManager::class.java) ?: return
         val intent = Intent(context, LessonAlarmReceiver::class.java)
-            // Предмет и время начала, а не готовый заголовок: сколько осталось,
-            // считается в момент показа. См. title().
-            .putExtra(EXTRA_SUBJECT, alarm.lesson.subject)
+            // Предмет и время начала, а не готовый заголовок: см. title().
+            .putExtra(EXTRA_SUBJECT, alarm.subject)
+            .putExtra(EXTRA_KEY, alarm.lessons.joinToString(KEY_SEPARATOR) { it.subject })
             .putExtra(EXTRA_START, alarm.start.toString())
             .putExtra(EXTRA_TEXT, text(alarm))
             .putExtra(EXTRA_DAY, alarm.day)
@@ -167,11 +170,9 @@ object LessonAlarms {
     }
 
     /**
-     * Разрешено ли будить телефон в точное время.
-     *
-     * До Android 12 отдельного разрешения не было. На Android 12 его выдаёт
-     * человек (в настройках приложения есть строка), с 13-го приложение
-     * получает USE_EXACT_ALARM при установке.
+     * Разрешено ли будить телефон в точное время. До Android 12 отдельного
+     * разрешения нет, на 12-м его выдаёт человек, с 13-го — USE_EXACT_ALARM
+     * при установке.
      */
     fun exactAllowed(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
@@ -193,10 +194,9 @@ object LessonAlarms {
     }
 
     /**
-     * Заголовок напоминания: время начала, а не «через 20 минут». Уведомление
-     * висит, и через полчаса «через 20 минут» врало, а времени начала в нём не
-     * было вовсе (разбор текстов 27.09). Что пара уже идёт — считается при
-     * показе: будильник может сработать позже назначенного.
+     * Заголовок напоминания: время начала, а не «через 20 минут» — уведомление
+     * висит, и относительное время быстро врёт. Что пара уже идёт — считается
+     * при показе: будильник может сработать позже назначенного.
      */
     fun title(
         subject: String,
@@ -213,26 +213,47 @@ object LessonAlarms {
      * главное в нём — куда идти.
      */
     fun text(alarm: Alarm): String {
-        val lesson = alarm.lesson
-        val place = if (lesson.isOnline) {
-            "Онлайн" + (lesson.room?.trim()?.takeIf { it.isNotEmpty() }?.let { ", комната $it" } ?: "")
-        } else {
-            roomLabel(lesson.room)?.replaceFirstChar { it.uppercase() }
+        if (alarm.also.isNotEmpty()) {
+            // Строка на пару, место — первым; номер и время — в заголовке.
+            return alarm.lessons.joinToString("\n") { lesson ->
+                sentences(
+                    listOfNotNull(
+                        listOfNotNull(place(lesson), lesson.subject).joinToString(" — "),
+                        lesson.teachers.firstOrNull(),
+                        groupsOf(lesson, alarm.ownGroup),
+                    ),
+                )
+            }
         }
-        val parts = listOfNotNull(
-            place,
-            "${lesson.number} пара" + (kindName(lesson.kind)?.let { ", ${it.lowercase()}" } ?: ""),
-            lesson.teachers.firstOrNull(),
-            // Чья пара: у преподавателя — каким группам он идёт читать. Свою
-            // группу студенту не подписываем: склейка с соседней подгруппой
-            // ставит своё имя на общий номер, и оно было лишним.
-            lesson.groups?.trim()?.takeIf { it.isNotEmpty() && it != alarm.ownGroup },
+        val lesson = alarm.lesson
+        return sentences(
+            listOfNotNull(
+                place(lesson),
+                "${lesson.number} пара" + (kindName(lesson.kind)?.let { ", ${it.lowercase()}" } ?: ""),
+                lesson.teachers.firstOrNull(),
+                groupsOf(lesson, alarm.ownGroup),
+            ),
         )
-        // «Трухачев Д. Д.» уже кончается точкой — вторую не ставить.
-        return parts.reduce { acc, part -> acc + (if (acc.endsWith(".")) " " else ". ") + part }
     }
 
+    private fun place(lesson: LessonDto): String? = if (lesson.isOnline) {
+        "Онлайн" + (lesson.room?.trim()?.takeIf { it.isNotEmpty() }?.let { ", комната $it" } ?: "")
+    } else {
+        roomLabel(lesson.room)?.replaceFirstChar { it.uppercase() }
+    }
+
+    // Чья пара: у преподавателя — каким группам он идёт читать. Свою группу
+    // студенту не подписываем (склейка ставит её имя на общий номер).
+    private fun groupsOf(lesson: LessonDto, ownGroup: String?): String? =
+        lesson.groups?.trim()?.takeIf { it.isNotEmpty() && it != ownGroup }
+
+    // «Трухачев Д. Д.» уже кончается точкой — вторую не ставить.
+    private fun sentences(parts: List<String>): String =
+        parts.reduce { acc, part -> acc + (if (acc.endsWith(".")) " " else ". ") + part }
+
     const val EXTRA_SUBJECT = "subject"
+    const val EXTRA_KEY = "key"
+    private const val KEY_SEPARATOR = "\u001f"
     const val EXTRA_START = "start"
     const val EXTRA_TEXT = "text"
     const val EXTRA_DAY = "day"
@@ -254,7 +275,7 @@ class LessonAlarmReceiver : BroadcastReceiver() {
             text,
             intent.getStringExtra(LessonAlarms.EXTRA_DAY),
             until = end?.let { ru.whensclass.widget.millisOf(it) },
-            key = "$start|$subject",
+            key = "$start|" + (intent.getStringExtra(LessonAlarms.EXTRA_KEY) ?: subject),
         )
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
