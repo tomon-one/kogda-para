@@ -78,8 +78,8 @@ test('подписи пары', () => {
   assert.equal(roomLabel(''), null);
   assert.equal(onlineLabel({ r: '12' }), 'онлайн · 12');
   assert.equal(onlineLabel({}), 'онлайн');
-  assert.equal(shortenName('Трухачев Даниил Дмитриевич'), 'Трухачев Д. Д.');
-  assert.equal(shortenName('Трухачев'), 'Трухачев');
+  assert.equal(shortenName('Нечаев Сергей Алексеевич'), 'Нечаев С. А.');
+  assert.equal(shortenName('Нечаев'), 'Нечаев');
 });
 
 test('онлайн', () => {
@@ -143,6 +143,21 @@ test('окно и пропущенные дни', () => {
   assert.equal(dayIndex(days, '2026-10-04'), 1);
   assert.equal(dayIndex(days, '2026-10-10'), 2);
   assert.equal(dayIndex(days, '2026-09-01'), 0);
+});
+
+test('непрочитанные дни: прежние пары с пометкой, без прежних — пустой день с пометкой', () => {
+  const schedule = {
+    cov: ['2026-09-28', '2026-09-29'],
+    unread: ['2026-09-29', '2026-09-30'],
+    days: [{ d: '2026-09-28', l: [] }, { d: '2026-09-29', l: [{ n: 1, s: 'Физика' }] }],
+  };
+  const days = daysWithGaps(schedule);
+  assert.deepEqual(days.map((d) => [d.d, d.unread]), [
+    ['2026-09-28', undefined], ['2026-09-29', 'kept'], ['2026-09-30', 'missing'],
+  ]);
+  // У выбранной вместе группы день не прочитан — пометка на общем дне.
+  const merged = combineGroups({ gn: 'А', days: schedule.days }, [['Б', { unread: ['2026-09-28'], days: [] }]]);
+  assert.deepEqual(merged.unread, ['2026-09-28']);
 });
 
 test('свободный день', () => {
@@ -229,10 +244,10 @@ test('другие группы: склейка, значки, подгрупп�
 test('поиск и буквы', () => {
   assert.equal(matchesQuery('ИСП-924/1', 'исп924'), true);
   assert.equal(matchesQuery('ИСП-924/1', 'исп 924'), true);
-  assert.equal(matchesQuery('Чернышёва Анна', 'чернышева'), true);
+  assert.equal(matchesQuery('Арасака Ёринобу', 'еринобу'), true);
   assert.equal(matchesQuery('ИСП-924/1', 'дп'), false);
   assert.equal(matchesQuery('что угодно', '  '), true);
-  assert.equal(letterOf('Ёлкина'), 'Е');
+  assert.equal(letterOf('Ёринобу Арасака'), 'Е');
   assert.equal(letterOf('01-26.РКИ'), '0–9');
   assert.equal(letterOf('«Кавычки»'), '#');
   assert.deepEqual(lettered([{ name: 'Б1' }, { name: 'А1' }, { name: 'Б2' }], (x) => x.name)

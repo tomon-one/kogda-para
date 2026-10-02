@@ -33,6 +33,7 @@ from .groups import (
     find_header_rows,
     header_blocks,
 )
+from .subgroups import split_subgroups
 
 log = logging.getLogger(__name__)
 
@@ -44,9 +45,14 @@ _LESSON_NO_RE = re.compile(r"^([1-9])$")
 # Строка под парой несёт время звонка в колонке номера: «9-00-10.30».
 _TIME_RE = re.compile(r"^\d{1,2}[.:-]\d{2}\s*[-–]\s*\d{1,2}[.:-]\d{2}$")
 # Сдвиг не на целый блок («вставить 1–3 ячейки»): колонки +1 и +2 блока,
-# всегда пустые, получают текст. В 225 версиях — не больше одной ячейки, у
-# сдвига хоть на один день — от 70.
-SPILL_REJECT = 5
+# всегда пустые, получают текст. Сдвиг строки задевает каждый блок правее
+# вставки — у сдвига хоть на один день таких ячеек от 70. Текст в одном-двух
+# блоках — запись колледжа, которую разбор не знает: день этих групп не
+# прочитан, остальным лист принимается.
+SPILL_BLOCKS = 3
+# Одна буква в пустой колонке — опечатка, а не сдвиг: за 350 версий листа
+# такая была одна.
+_NOISE = re.compile(r"^\W*\w?\W*$")
 
 
 @dataclass(frozen=True)
@@ -100,7 +106,7 @@ def parse_sheet(
     adopt: dict[int, list[str]] = {}
     skip = find_header_rows(rows, groups, limits.min_groups, where=where, adopt=adopt)
     groups, unnamed = _adopt_names(rows, groups, adopt, limits.min_groups)
-    _check_spill(rows, groups, skip, where)
+    spill = _spill(rows, groups, skip, where)
 
     snapshot = Snapshot(sheet_title=sheet_title, groups=groups)
     for group in groups:
@@ -123,6 +129,11 @@ def parse_sheet(
     far: dict[date, str] = {}
     # Где в листе дата встретилась впервые — для отказа при повторе.
     first_row: dict[date, str] = {}
+    # День каждой строки: лишний текст в блоке помечает этот день группы.
+    row_date: dict[int, date] = {}
+    # День без даты: (какой день по соседям, где начался, что в ячейке даты).
+    dateless: tuple[date, str, str] | None = None
+    unread_days: list[tuple[date, str, str]] = []
 
     for i, row in enumerate(rows):
         if i in skip:
@@ -144,6 +155,13 @@ def parse_sheet(
                 raise SourceFormatChanged(f"дата {found:%d.%m.%Y} в {where(i)} — воскресенье")
             if around is not None and found > around + timedelta(days=limits.max_days_ahead):
                 far.setdefault(found, where(i))
+            if dateless is not None:
+                # День без даты признаём, только если следующая дата встала
+                # ровно за ним: иначе его место в листе не угадать.
+                if found != _school_day_after(dateless[0]):
+                    raise _no_date(*dateless, current)
+                unread_days.append(dateless)
+                dateless = None
             if found != current:
                 if found in first_row:
                     # Копия блока вместе с датой: отказ называет обе строки.
@@ -156,6 +174,8 @@ def parse_sheet(
             current = found
             if current not in seen_dates:
                 seen_dates.append(current)
+        if current is not None:
+            row_date[i] = current
 
         number_cell = _cell(row, 1).strip()
         m = _LESSON_NO_RE.match(number_cell)
@@ -178,13 +198,20 @@ def parse_sheet(
             )
         if number == 1 and found is None and numbers_by_date.get(current):
             # С первой пары начинается новый день, а даты у него нет: иначе
-            # день допишется к предыдущему, и отказ придёт окольно, через
-            # номера пар соседнего дня. 20 сентября 2026 вместо
-            # «21.09.2026 понедельник» в листе стояла запятая.
-            raise SourceFormatChanged(
-                f"в {where(i)} начинается новый день (1-я пара), а даты нет: "
-                f"{cell.strip()!r} — после {current}"
-            )
+            # день допишется к предыдущему. 20 сентября 2026 вместо
+            # «21.09.2026 понедельник» в листе стояла запятая. Это следующий
+            # учебный день, если следующая дата это подтвердит; его пары не
+            # читаются — день не прочитан у всех групп.
+            if dateless is not None:
+                raise _no_date(*dateless, current)
+            guess = _school_day_after(current)
+            dateless = (guess, where(i), cell.strip())
+            current = guess
+            first_row[guess] = where(i)
+            date_order.append(guess)
+            date_where.append(where(i))
+            seen_dates.append(guess)
+            row_date[i] = guess
         expected = len(numbers_by_date.setdefault(current, [])) + 1
         if number != expected:
             raise SourceFormatChanged(
@@ -198,20 +225,36 @@ def parse_sheet(
         for group in groups:
             col = group.column
             # Половинки — две пары с одним номером: каждая со своей аудиторией.
-            parts = [(col, col + 1), (col + 2, col + 3)] if _halves(row, col) else [(col, col + 3)]
+            halved = _halves(row, col, teacher_row)
+            parts = [(col, col + 1), (col + 2, col + 3)] if halved else [(col, col + 3)]
             for subject_col, room_col in parts:
-                lesson = parse_lesson(
-                    number=number,
-                    subject_raw=_cell(row, subject_col),
-                    room_raw=_cell(row, room_col),
-                    teacher_raw=_cell(teacher_row, subject_col) if teacher_row else "",
+                cells = (
+                    _cell(row, subject_col),
+                    _cell(row, room_col),
+                    _cell(teacher_row, subject_col) if teacher_row else "",
                 )
-                if lesson is not None:
-                    snapshot.schedule[group.id].setdefault(current, []).append(lesson)
+                for subject_raw, room_raw, teacher_raw in split_subgroups(*cells) or [cells]:
+                    lesson = parse_lesson(
+                        number=number, subject_raw=subject_raw, room_raw=room_raw,
+                        teacher_raw=teacher_raw,
+                    )
+                    if lesson is not None:
+                        snapshot.schedule[group.id].setdefault(current, []).append(lesson)
         for col in unnamed:
             if _cell(row, col).strip():
                 unnamed[col] += 1
 
+    if dateless is not None:
+        raise _no_date(*dateless, None)
+    _mark_unread(snapshot, spill, row_date, where)
+    for day, place, cell in unread_days:
+        for group in snapshot.groups:
+            snapshot.schedule.get(group.id, {}).pop(day, None)
+            snapshot.unread.setdefault(group.id, {})[day] = False
+        snapshot.unread_why.append(
+            f"все группы {day:%d.%m}: в {place} начинается день без даты ({cell!r}), "
+            "дата — по соседним дням"
+        )
     for by_date in snapshot.schedule.values():
         for day, lessons in by_date.items():
             lessons.sort(key=lambda x: x.number)
@@ -224,48 +267,66 @@ def parse_sheet(
     return snapshot
 
 
-def _halves(row: list[str], col: int) -> bool:
-    """Блок поделён пополам: две пары рядом, у каждой название и аудитория.
+def _school_day_after(day: date) -> date:
+    """Следующий учебный день: воскресений в листе нет."""
+    after = day + timedelta(days=1)
+    return after + timedelta(days=1) if after.weekday() == 6 else after
+
+
+def _no_date(guess: date, place: str, cell: str, then: date | None) -> SourceFormatChanged:
+    after = "лист кончился" if then is None else f"следующая дата — {then}"
+    return SourceFormatChanged(
+        f"в {place} начинается новый день (1-я пара), а даты нет: {cell!r} — "
+        f"ждал {guess}, но {after}"
+    )
+
+
+def _halves(row: list[str], col: int, teacher_row: list[str]) -> bool:
+    """Блок поделён пополам: две пары рядом, у каждой своё название.
 
     Так колледж пишет подгруппы с разными языками: «немецкий» и «55/1» слева,
     «английский» и «467» справа, преподаватели — под каждым названием. От
     вставки ячеек отличает то, что в +2 название, а не номер аудитории соседа,
-    и в +3 есть аудитория: вставка на две ячейки оставляет там пусто.
+    и в +3 есть аудитория: вставка на две ячейки оставляет там пусто. Аудитории
+    справа ещё может не быть — тогда половинки узнаются по названию слева и
+    ФИО под правым: у вставки +0 пуст.
     """
+    left = _cell(row, col).strip()
     right = _cell(row, col + 2).strip()
-    return bool(
-        right
-        and _cell(row, col + 3).strip()
-        and _HAS_LETTER.search(right)
-        and not _ROOM_RE.match(right)
-        and not _ROOM_RE.match(_cell(row, col).strip())
-    )
+    if not right or not _HAS_LETTER.search(right) or _ROOM_RE.match(right) or _ROOM_RE.match(left):
+        return False
+    if _cell(row, col + 3).strip():
+        return True
+    return bool(_HAS_LETTER.search(left) and _HAS_LETTER.search(_cell(teacher_row, col + 2)))
 
 
-def _check_spill(rows: list[list[str]], groups: list[GroupRef], skip: set[int], where) -> None:
-    """Отказ, если в пустых колонках блоков (+1, +2) появился текст.
+def _spill(
+    rows: list[list[str]], groups: list[GroupRef], skip: set[int], where
+) -> list[tuple[int, int, int]]:
+    """Текст в пустых колонках блоков (+1, +2): (строка, колонка блока, ячейка).
 
     Так выглядит «вставить ячейки» не на ширину блока: предмет уезжает в +1
     или +2, а аудитория соседа — в колонку предмета. Без проверки это прошло
     бы при ok: на две ячейки — «пар нет» у всех групп, на одну — номера
-    аудиторий вместо предметов. Блоки, поделённые пополам ([_halves]), и их
-    строки преподавателей не в счёт.
+    аудиторий вместо предметов. Задеты SPILL_BLOCKS блоков и больше — отказ
+    листа. Блоки, поделённые пополам ([_halves]), и их строки преподавателей
+    не в счёт.
     """
     columns = sorted({g.column for g in groups})
     halved: set[tuple[int, int]] = set()
     for i, row in enumerate(rows):
         if i in skip or not _LESSON_NO_RE.match(_cell(row, 1).strip()):
             continue
-        cols = [col for col in columns if _halves(row, col)]
+        teacher_row = _teacher_row(rows, i, skip, where)
+        cols = [col for col in columns if _halves(row, col, teacher_row)]
         if not cols:
             continue
-        teacher_row = _teacher_row(rows, i, skip, where)
         teacher_i = next((j for j in range(i + 1, len(rows)) if rows[j] is teacher_row), None)
         for col in cols:
             halved.add((i, col))
             if teacher_i is not None:
                 halved.add((teacher_i, col))
-    found: list[tuple[int, int]] = []
+    found: list[tuple[int, int, int]] = []
     for i, row in enumerate(rows):
         if i in skip:
             continue
@@ -273,13 +334,43 @@ def _check_spill(rows: list[list[str]], groups: list[GroupRef], skip: set[int], 
             if (i, col) in halved:
                 continue
             for extra in (1, 2):
-                if _cell(row, col + extra).strip():
-                    found.append((i, col + extra))
-    if len(found) >= SPILL_REJECT:
-        i, col = found[0]
+                text = _cell(row, col + extra).strip()
+                if text and not _NOISE.match(text):
+                    found.append((i, col, col + extra))
+    if len({col for _, col, _ in found}) >= SPILL_BLOCKS:
+        i, _, col = found[0]
         raise SourceFormatChanged(
             f"в {len(found)} ячейках пустых колонок блоков есть текст, первая — "
             f"{where(i)}, колонка {a1_column(col)}: похоже на вставку ячеек не на ширину блока"
+        )
+    return found
+
+
+def _mark_unread(
+    snapshot: Snapshot, spill: list[tuple[int, int, int]], row_date: dict[int, date], where
+) -> None:
+    """День группы с лишним текстом в блоке — не прочитан: его пары прочь.
+
+    Что в них, разбор не знает: половинка без аудитории, сдвиг у края строки.
+    Служба отдаст по этому дню прежнее и скажет владельцу.
+    """
+    first: dict[tuple[int, date], tuple[int, int]] = {}
+    for i, block, col in spill:
+        day = row_date.get(i)
+        if day is None:
+            raise SourceFormatChanged(
+                f"текст в пустой колонке блока раньше первой даты: {where(i)}, "
+                f"колонка {a1_column(col)}"
+            )
+        first.setdefault((block, day), (i, col))
+    for (block, day), (i, col) in sorted(first.items(), key=lambda item: item[1]):
+        names = [g for g in snapshot.groups if g.column == block]
+        for group in names:
+            snapshot.schedule.get(group.id, {}).pop(day, None)
+            snapshot.unread.setdefault(group.id, {})[day] = False
+        snapshot.unread_why.append(
+            f"{', '.join(g.name for g in names)} {day:%d.%m}: текст в пустой колонке "
+            f"блока, {where(i)}, колонка {a1_column(col)}"
         )
 
 

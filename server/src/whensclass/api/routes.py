@@ -68,6 +68,20 @@ def _state(request: Request):
     return request.app.state.store, request.app.state.refresher
 
 
+def _too_old(request: Request) -> Response | None:
+    """426, если сборка приложения ниже `min_build`: её форматы служба уже не
+    держит. /v1/app и /download/ этим не закрываются — по ним и обновляются."""
+    raw = request.headers.get("X-App-Build", "")
+    if settings.min_build <= 0 or not raw.isdigit() or int(raw) >= settings.min_build:
+        return None
+    return Response(
+        status_code=426,
+        content=json.dumps({"error": "версия приложения больше не поддерживается",
+                            "min": settings.min_build}, ensure_ascii=False),
+        media_type=JSON,
+    )
+
+
 # Дальше года от сегодняшнего дня спрашивать незачем: приложение просит неделю
 # от понедельника. Без границы ?from=9999-12-31 падает на переполнении даты с
 # 500 и длинной трассировкой — любой прохожий забил бы journald соседям.
@@ -100,6 +114,8 @@ def healthz(request: Request) -> Response:
         reason = "расписание ещё не загружено"
     elif refresher.status != "ok":
         reason = f"не обновляется: {refresher.last_error or refresher.status}"
+    elif snapshot.unread:
+        reason = _outward(store, refresher)[2]
     else:
         coverage = snapshot.coverage
         busy, fullest = filling(snapshot)
@@ -118,7 +134,7 @@ def healthz(request: Request) -> Response:
                 f"сегодня пары вписаны у {busy[today]} групп из {len(snapshot.groups)} — "
                 "лист на сегодня не дописан или праздник"
             )
-    body = {"ok": reason is None, "status": refresher.status}
+    body = {"ok": reason is None, "status": _outward(store, refresher)[0]}
     if reason:
         body["reason"] = reason
     elif note:
@@ -128,6 +144,19 @@ def healthz(request: Request) -> Response:
         status_code=200 if reason is None else 503,
         media_type=JSON,
     )
+
+
+def _outward(store, refresher) -> tuple[str, dt.datetime | None, str | None]:
+    """Что видно наружу: (status, since, err).
+
+    Непрочитанные дни при здоровом обновлении — тоже stale: старые версии
+    приложения других пометок не знают, и сбой у них лучше, чем прежние пары
+    без знака. Новые читают `refresh` и `unread` в /v1/meta.
+    """
+    snapshot = store.snapshot
+    if refresher.status != "ok" or snapshot is None or not snapshot.unread:
+        return refresher.status, refresher.failing_since, refresher.last_error
+    return "stale", snapshot.unread_since, "не прочитаны дни: " + "; ".join(snapshot.unread_why)
 
 
 def _not_loaded() -> Response:
@@ -169,17 +198,22 @@ def app_release(request: Request) -> Response:
 
 @router.api_route("/v1/meta", methods=["GET", "HEAD"])
 def meta(request: Request) -> Response:
+    if refused := _too_old(request):
+        return refused
     store, refresher = _state(request)
     if store.snapshot is None:
         return _not_loaded()
-    body = meta_payload(store.snapshot, store.generated, refresher.status,
+    status, since, error = _outward(store, refresher)
+    body = meta_payload(store.snapshot, store.generated, status,
                         refresher.checked_at, today=_today(),
-                        failing_since=refresher.failing_since, error=refresher.last_error)
+                        failing_since=since, error=error, refresh=refresher.status)
     return _json_response(request, body, cache=False)
 
 
 @router.api_route("/v1/groups", methods=["GET", "HEAD"])
 def groups(request: Request) -> Response:
+    if refused := _too_old(request):
+        return refused
     store, _ = _state(request)
     if store.snapshot is None:
         return _not_loaded()
@@ -189,6 +223,8 @@ def groups(request: Request) -> Response:
 @router.api_route("/v1/teachers", methods=["GET", "HEAD"])
 def teachers(request: Request) -> Response:
     """Список преподавателей — собирается из расписания групп."""
+    if refused := _too_old(request):
+        return refused
     store, _ = _state(request)
     if store.snapshot is None or store.teachers is None:
         return _not_loaded()
@@ -202,6 +238,8 @@ def teacher(
     start: dt.date | None = Query(None, alias="from"),
     days: int = Query(settings.default_days, ge=1, le=14),
 ) -> Response:
+    if refused := _too_old(request):
+        return refused
     store, refresher = _state(request)
     if (bad := _bad_from(start)) is not None:
         return bad
@@ -225,6 +263,8 @@ def schedule(
     start: dt.date | None = Query(None, alias="from"),
     days: int = Query(settings.default_days, ge=1, le=14),
 ) -> Response:
+    if refused := _too_old(request):
+        return refused
     store, refresher = _state(request)
     if (bad := _bad_from(start)) is not None:
         return bad
@@ -302,7 +342,10 @@ async def push_subscribe(request: Request) -> Response:
         known = any(g.id == sub["id"] for g in store.snapshot.groups)
     else:
         index = store.teachers
-        known = bool(index and sub["id"] in index.names) or store.known_teacher(sub["id"]) is not None
+        known = (
+            bool(index and (sub["id"] in index.names or sub["id"] in index.aliases))
+            or store.known_teacher(sub["id"]) is not None
+        )
     if not known:
         return _error(404, "группа не найдена" if sub["kind"] == "group" else "преподаватель не найден")
     if not push.subscribe(sub, _today()):

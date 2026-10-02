@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import ru.whensclass.BuildConfig
 import ru.whensclass.notify.LessonAlarms
 import ru.whensclass.notify.Notifications
 import ru.whensclass.widget.NextLessonWidget
@@ -455,10 +456,20 @@ class ScheduleRepository(
             // 429 — сервер ответил, он просто занят (лимит nginx на адрес
             // оператора): это не «не отвечает».
             val busy = (metaAnswer.exceptionOrNull() as? HttpFailure)?.code == 429
+            val tooOld = (metaAnswer.exceptionOrNull() as? HttpFailure)?.code == 426 ||
+                (meta?.minBuild ?: 0) > appBuild(BuildConfig.VERSION_CODE, BuildConfig.CHANNEL)
+            if (tooOld) {
+                // Расписание сервер этой сборке уже не отдаст: на экране —
+                // «обновите», а не сбой сервера и не попытка за попыткой.
+                store.clearUnreachable()
+                store.putServerState(STATUS_UNSUPPORTED, meta?.sourceUrl, null)
+                updateWidgets()
+                return@withContext RefreshResult.Failed(HttpFailure(426, "/v1/meta"))
+            }
             if (meta != null) {
                 store.clearUnreachable()
-                store.putServerState(meta.status, meta.sourceUrl, meta.since)
-                announceStale(meta.status, meta.since)
+                store.putServerState(meta.health, meta.sourceUrl, meta.since)
+                announceStale(meta.health, meta.since)
             } else if (!busy && networkUp()) {
                 val now = java.time.Instant.now()
                 val down = store.noteUnreachable(now)
@@ -482,7 +493,7 @@ class ScheduleRepository(
             coroutineScope {
                 // Другие группы — вместе со своей, а не после неё: иначе своё
                 // ждало бы лишний круг сети и терялось при отмене захода.
-                val extrasAsked = async { fetchExtras(extraGroups, serverOk = meta?.status == "ok", from = from) }
+                val extrasAsked = async { fetchExtras(extraGroups, serverOk = meta?.health == "ok", from = from) }
                 val fresh = try {
                     if (teacherMode) {
                         api.teacher(subject, from = from, days = DAYS)
@@ -494,7 +505,7 @@ class ScheduleRepository(
                     // 404 при здоровом сервере — группы в таблице больше нет:
                     // переименовали, разделили, убрали. Молчать прежним
                     // расписанием — врать, но и не с первого раза ([ScheduleStore.gone]).
-                    if (error.code == 404 && meta?.status == "ok") {
+                    if (error.code == 404 && meta?.health == "ok") {
                         val confirmed = store.noteNotFound(System.currentTimeMillis())
                         if (confirmed) {
                             updateWidgets()
