@@ -26,7 +26,12 @@ import ru.whensclass.data.ScheduleDto
  * и говорится только тогда, когда другие объяснения (выходной, сбой, не то
  * окно на телефоне) исключены.
  */
-internal data class Missing(val text: String, val toSource: Boolean = false, val off: Boolean = false)
+internal data class Missing(
+    val text: String,
+    val toSource: Boolean = false,
+    /** Обновлять нечего: нажатие ведёт в приложение («выходной», «обновите приложение»). */
+    val toApp: Boolean = false,
+)
 
 /**
  * Проверял ли телефон сервер с начала сегодняшнего дня. Нет — «ещё не
@@ -44,6 +49,8 @@ internal fun missingDay(
     week: Boolean = false,
     /** Телефон проверял сервер сегодня ([checkedToday]). */
     checked: Boolean = true,
+    /** Сервер эту сборку не обслуживает (426). */
+    unsupported: Boolean = false,
 ): Missing {
     val covered = schedule.coverage.size == 2 && runCatching {
         !day.isBefore(LocalDate.parse(schedule.coverage[0])) &&
@@ -53,12 +60,13 @@ internal fun missingDay(
     // cov относится ко всему листу, а не к окну на телефоне.
     val dates = schedule.days.mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }
     val inWindow = dates.isNotEmpty() && !day.isBefore(dates.min()) && !day.isAfter(dates.max())
-    val off = Missing("Выходной", off = true)
+    val off = Missing("Выходной", toApp = true)
     return when {
         // Воскресений в листах не бывает: это выходной всегда. Но не для
         // недели: пустая неделя в воскресенье — это «следующая не выложена».
         day.dayOfWeek == java.time.DayOfWeek.SUNDAY && !week -> off
         covered && inWindow -> off
+        unsupported -> Missing("Нужно обновить приложение", toApp = true)
         // Сбой — раньше несвежести: данные при сбое всегда стареют, а
         // обновление тут не поможет.
         serverBroken -> Missing("Сбой: расписание не обновляется", toSource = true)
@@ -104,6 +112,36 @@ internal fun windowStart(
     if (index == 0) return 0
     // У конца дня не оставляем пустоту снизу: окно упирается в последнюю пару.
     return minOf(index, maxOf(0, lessons.size - fits))
+}
+
+/**
+ * Окно [start, start + fits) без разреза номера: две пары одного номера
+ * (подгруппы в разных кабинетах) показываются обе или прячутся обе, иначе
+ * половина пропала бы без слова. Край, режущий номер, сдвигается внутрь окна;
+ * не остаётся ничего — окно как было.
+ */
+internal fun windowRange(lessons: List<LessonDto>, start: Int, fits: Int): IntRange {
+    val end = minOf(lessons.size, start + fits)
+    var from = start
+    var to = end
+    while (from in 1 until to && lessons[from].number == lessons[from - 1].number) from++
+    while (to in (from + 1) until lessons.size && lessons[to].number == lessons[to - 1].number) to--
+    return if (from < to) from until to else start until end
+}
+
+/**
+ * Сколько номеров спрятано над окном и под ним: сверху — прожитое, снизу —
+ * предстоящее. Номер, видный целиком, не считается; разрезанный (в окно
+ * влезла одна пара номера из двух) — считается: вторая половина пропала бы
+ * без слова.
+ */
+internal fun hiddenNumbers(lessons: List<LessonDto>, window: IntRange): Pair<Int, Int> {
+    val shown = lessons.subList(window.first, window.last + 1)
+    val whole = shown.map { it.number }.filter { n ->
+        lessons.count { it.number == n } == shown.count { it.number == n }
+    }.toSet()
+    return numbers(lessons.subList(0, window.first).filter { it.number !in whole }) to
+        numbers(lessons.subList(window.last + 1, lessons.size).filter { it.number !in whole })
 }
 
 

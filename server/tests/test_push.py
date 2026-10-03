@@ -6,6 +6,7 @@ test_push_changes.py, рассылка — test_push_delivery.py.
 
 import dataclasses
 import datetime as dt
+import threading
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -225,7 +226,7 @@ def test_one_failing_subject_does_not_silence_the_rest(tmp_path, snapshots, monk
     push.sent.clear()
     real = changes.change_lines
 
-    def flaky(old, new, today):
+    def flaky(old, new, today, same=False):
         if new.get("g") == "isp-924-1":
             raise ValueError("Invalid IPv6 URL")
         return real(old, new, today)
@@ -250,9 +251,17 @@ def test_gone_group_gets_one_notice_then_is_dropped(tmp_path, snapshots, monkeyp
     clock[0] += service.GONE_NOTICE_AFTER + service.CHECK_EVERY
     push._check(after, at, day, fresh=True)
     assert [j.message["notification"]["title"] for j in push.sent] == ["Группы больше нет в таблице"]
+    # Служба уже ждала час — страница не ждёт своего (main.js, ?gone=1).
+    assert push.sent[0].message["notification"]["navigate"].endswith("/?gone=1")
     clock[0] += service.CHECK_EVERY
     push._check(after, at, day, fresh=True)
     assert len(push.sent) == 1, "одно уведомление, не каждые десять минут"
+    # Страница пересылает подписку раз в сутки — отметка о пропаже остаётся,
+    # и «выберите заново» не приходит снова.
+    push.subscribe(subscription.parse_subscription(_body(id="isp-924-9", remind=20)), day)
+    clock[0] += service.CHECK_EVERY
+    push._check(after, at, day, fresh=True)
+    assert len(push.sent) == 1, "пересылка не повторяет «выберите заново»"
     clock[0] += service.CHECK_EVERY
     push._check(after, at, day + dt.timedelta(days=service.GONE_DROP_DAYS), fresh=True)
     assert push.count() == 0
@@ -277,6 +286,29 @@ def test_teacher_without_lessons_now_still_gets_changes(tmp_path, snapshots):
     assert new is not None and all(not d["l"] for d in new["days"])
 
 
+def test_teacher_subscription_follows_a_corrected_spelling(tmp_path, snapshots):
+    """Колледж исправил опечатку в имени в том же обновлении, где отменил
+    пару: подписка по прежнему id получает отмену, хотя ответ пришёл под
+    другим id."""
+    before, bt, after, at, day, first = snapshots
+    name = first.teachers[0]
+    fixed = name[:-1] + ("а" if name[-1] != "а" else "о")
+    for by_date in after.schedule.values():
+        for d, lessons in by_date.items():
+            by_date[d] = [dataclasses.replace(x, teachers=tuple(fixed if t == name else t for t in x.teachers))
+                          for x in lessons]
+    from whensclass.domain.teachers import build_index
+
+    tid = next(t for t, n in bt.names.items() if n == name)
+    push = Recorder(tmp_path, _vapid())
+    push.known_teacher = {tid: name}.get
+    push.subscribe(subscription.parse_subscription(_body(kind="teacher", id=tid)), day)
+    push.sent.clear()
+    push.after_refresh(before, bt, after, build_index(after), day)
+    assert [j.message["notification"]["data"]["t"] for j in push.sent] == ["changes"]
+    assert f"отменили {first.number} пару" in push.sent[0].message["notification"]["body"]
+
+
 def test_shift_of_two_neighbours_is_not_sent_to_them(tmp_path, snapshots, monkeypatch):
     """Сдвиг у двух соседних групп отказом не ловится (порог — три): им —
     ничего, а не уведомление с парами соседа, владельцу — тревога; остальным
@@ -298,6 +330,27 @@ def test_shift_of_two_neighbours_is_not_sent_to_them(tmp_path, snapshots, monkey
     for gid in (b, c):
         push.subscribe(subscription.parse_subscription(
             _body(id=gid, endpoint=f"https://web.push.apple.com/{gid}")), day)
+    push.sent.clear()
+    from whensclass.domain.teachers import build_index
+
+    push.after_refresh(before, bt, shifted, build_index(shifted), day)
+    assert push.sent == [] and said == ["push-shift"]
+
+
+def test_vertical_shift_of_a_column_is_not_sent_to_it(tmp_path, snapshots, monkeypatch):
+    """Пары колонки съехали по вертикали (номера под вопросом), а лист принят:
+    её подписчикам — ничего, владельцу — тревога (vertical_groups в _suspects)."""
+    before, bt, after, at, day, first = snapshots
+    import copy
+
+    gid = "isp-924-2"
+    shifted = copy.deepcopy(before)
+    for d, lessons in before.schedule[gid].items():
+        shifted.schedule[gid][d] = [dataclasses.replace(x, number=x.number + 1) for x in lessons]
+    said = []
+    monkeypatch.setattr(service.alerts, "notify", lambda kind, text, **k: said.append(kind))
+    push = Recorder(tmp_path, _vapid())
+    push.subscribe(subscription.parse_subscription(_body(id=gid)), day)
     push.sent.clear()
     from whensclass.domain.teachers import build_index
 
@@ -363,3 +416,33 @@ def test_browser_moved_subscription_keeps_the_choice(api):
     assert client.post("/v1/push/move", json={**body, "old": "https://web.push.apple.com/none"}
                        ).status_code == 404
     assert list(push._subs) == ["https://web.push.apple.com/new"]
+
+
+def test_service_wires_push_to_the_store_and_the_refresher(tmp_path):
+    """Рассылка знает прежних преподавателей (почасовику без пар — «убрали»)
+    и зовётся после каждого нового снимка."""
+    from whensclass.main import build_state
+
+    store, refresher, push = build_state(tmp_path)
+    assert push.known_teacher == store.known_teacher
+    assert refresher.on_update == push.after_refresh
+
+
+def test_each_push_service_has_its_own_queue(tmp_path, monkeypatch):
+    """Медленная или лежащая служба рассылки не держит доставку остальных."""
+    from whensclass.push.delivery import family
+
+    seen = {}
+    done = threading.Event()
+
+    def send(self, job, attempt=0):
+        seen[family(job.sub["endpoint"])] = threading.current_thread().name
+        if len(seen) == 2:
+            done.set()
+
+    monkeypatch.setattr(service.Push, "_send", send)
+    push = service.Push(tmp_path, _vapid())
+    for endpoint in ("https://web.push.apple.com/a", "https://fcm.googleapis.com/fcm/send/b"):
+        push._dispatch([service.Job({"endpoint": endpoint}, {}, 60)])
+    assert done.wait(5)
+    assert seen["apple"].startswith("push-apple") and seen["google"].startswith("push-google")

@@ -1,5 +1,5 @@
 /*
-  Цвета — как у приложения (MainActivity.kt): серый лист, белые карточки,
+  Цвета — как у приложения (Theme.kt): серый лист, белые карточки,
   красный колледжа; тёмная тема на чистом чёрном. Без color-mix и flex gap:
   их нет в старых Safari, а сайт должен открываться и там.
 
@@ -83,6 +83,9 @@ html {
   text-size-adjust: 100%;
   /* Фокус с клавиатуры не прячется под липкой шапкой. */
   scroll-padding-top: 120px;
+  /* Место под полосу прокрутки — всегда: окно запрещает прокрутку страницы,
+     и без запаса полоса пропадала бы, а страница съезжала вбок. */
+  scrollbar-gutter: stable;
 }
 
 body {
@@ -248,6 +251,9 @@ p a, .point a { text-decoration: underline; }
   position: relative;
 }
 
+/* Подписи тесно и в 10 px (fitLabels) — поля вкладки уже. */
+.tab.fit-tight { padding-left: 0; padding-right: 0; }
+
 /* Многоточие — у подписи, а не у кнопки: полоска под вкладкой переезжает к
    соседней и не должна обрезаться её краем. */
 .tab-label {
@@ -336,6 +342,16 @@ p a, .point a { text-decoration: underline; }
 .card > .action, .setting-actions .action, .plate .action, .explanation .action, .load-failed .action {
   display: block;
   width: 100%;
+}
+
+/* Тесно и в 10 px (fitLabels) — в две строки: смысл важнее ровного ряда. */
+.action.fit-wrap, .primary-button.fit-wrap, .text-button.fit-wrap {
+  height: auto;
+  min-height: 44px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  line-height: 1.25;
+  white-space: normal;
 }
 
 .text-button {

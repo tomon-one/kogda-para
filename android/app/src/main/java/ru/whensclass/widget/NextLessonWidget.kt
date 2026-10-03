@@ -33,6 +33,7 @@ import java.time.LocalDateTime
 import ru.whensclass.AppContainer
 import ru.whensclass.data.LessonDto
 import ru.whensclass.data.ScheduleDto
+import ru.whensclass.data.UnreadDay
 import ru.whensclass.data.isKnownWebinar
 import ru.whensclass.ui.MainActivity
 
@@ -65,6 +66,7 @@ class NextLessonWidget : GlanceAppWidget() {
             val lesson = next?.lesson
             val broken = state?.serverBroken == true
             val gone = state?.gone == true
+            val unsupported = state?.unsupported == true
 
             Column(
                 modifier = GlanceModifier
@@ -90,6 +92,7 @@ class NextLessonWidget : GlanceAppWidget() {
                         noNextLesson(
                             state?.groupName, schedule, today, broken,
                             checked = checkedToday(state?.fetchedAt ?: 0L, today),
+                            unsupported = unsupported,
                         ),
                         style = TextStyle(fontSize = 13.sp, color = colors.textDim),
                     )
@@ -106,6 +109,7 @@ class NextLessonWidget : GlanceAppWidget() {
                             busy -> "обновление…"
                             failed -> "не обновилось ⟳"
                             gone -> "нет в таблице"
+                            unsupported -> "обновите приложение"
                             broken -> "сбой ⟳"
                             done -> "обновлено"
                             else -> formatFetchedShort(state?.fetchedAt ?: 0L) + " ⟳"
@@ -121,7 +125,7 @@ class NextLessonWidget : GlanceAppWidget() {
                         // Группы нет в таблице — обновление ничего не даст: в
                         // приложение, к «выбрать заново».
                         modifier = GlanceModifier.clickable(
-                            if (gone) {
+                            if (gone || unsupported) {
                                 actionStartActivity(openDay(LocalContext.current, today))
                             } else {
                                 actionRunCallback<RefreshAction>()
@@ -147,15 +151,26 @@ class NextLessonWidget : GlanceAppWidget() {
                 // без сбоя (телефон долго без сети) не красные.
                 val status = when {
                     gone -> "нет в таблице · "
+                    unsupported -> "обновите приложение · "
                     broken -> "сбой · "
                     else -> ""
+                }
+                // Непрочитанный день — после времени: в узкой клетке
+                // многоточие съест пометку, а не время пары (она есть и в
+                // «Неделе», «Дне» и приложении).
+                val unread = when {
+                    next.unreadOn == null -> null
+                    next.unreadOn == next.day -> "не прочитан"
+                    else -> formatDayTitleShort(next.unreadOn).substringBefore(",") + " не прочитан"
                 }
                 // В низкой клетке при крупном шрифте три строки не влезают:
                 // тогда место пары переезжает в шапку.
                 val scale = fontScale()
                 val tight = LocalSize.current.height < (TIGHT_HEIGHT_SP * scale + 14).dp
+                // Группы всех пар номера: у преподавателя одна пара в двух залах.
+                val groups = next.lessons.mapNotNull { it.groups }.distinct().joinToString(", ").ifEmpty { null }
                 val head = status + nextLessonHead(
-                    time, when_, ongoing, lesson.groups,
+                    time, when_, ongoing, groups, unread = unread,
                     // Без «⧉»: нажатие на шапку открывает приложение, а не копирует.
                     place = if (tight) places(next) else null,
                 )
@@ -172,7 +187,7 @@ class NextLessonWidget : GlanceAppWidget() {
                     ),
                 )
                 Text(
-                    distinctSubjects(next.lessons).joinToString(" / "),
+                    joinSubjects(distinctSubjects(next.lessons)),
                     maxLines = 1,
                     style = TextStyle(
                         fontSize = 14.sp,
@@ -188,7 +203,7 @@ class NextLessonWidget : GlanceAppWidget() {
                 val foreign = lesson.url?.let { !isKnownWebinar(it) } == true
                 // Две пары одного номера — оба места, без копирования ссылки:
                 // нажатие открывает день, где у каждой пары своя.
-                val pair = next.also.isNotEmpty()
+                val pair = next.also.isNotEmpty() || next.off.isNotEmpty()
                 if (!tight) Text(
                     when {
                         pair -> places(next)
@@ -221,7 +236,18 @@ class NextLessonWidget : GlanceAppWidget() {
  * Пара и день, на который она приходится. [also] — другие пары того же номера:
  * блок пополам, две пары в разных кабинетах, и какая из них его, неизвестно.
  */
-data class NextLesson(val day: LocalDate, val lesson: LessonDto, val also: List<LessonDto> = emptyList()) {
+data class NextLesson(
+    val day: LocalDate,
+    val lesson: LessonDto,
+    val also: List<LessonDto> = emptyList(),
+    /** Отменённые пары того же номера — половинка блока, которую сняли. */
+    val off: List<LessonDto> = emptyList(),
+    /**
+     * Ближайший день до этой пары включительно, который сервер не прочитал:
+     * у её дня пары прежние, у дня раньше — пар может не хватать.
+     */
+    val unreadOn: LocalDate? = null,
+) {
     val lessons: List<LessonDto> get() = listOf(lesson) + also
 }
 
@@ -230,7 +256,16 @@ data class NextLesson(val day: LocalDate, val lesson: LessonDto, val also: List<
  * таких нет — первая пара следующего учебного дня.
  */
 fun nextLesson(schedule: ScheduleDto?, now: LocalDateTime): NextLesson? {
-    if (schedule == null) return null
+    val next = findNext(schedule ?: return null, now) ?: return null
+    val today = now.toLocalDate()
+    val unreadOn = schedule.days.filter { it.unread != null }
+        .mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }
+        .filter { !it.isBefore(today) && !it.isAfter(next.day) }
+        .minOrNull()
+    return next.copy(unreadOn = unreadOn)
+}
+
+private fun findNext(schedule: ScheduleDto, now: LocalDateTime): NextLesson? {
     val bells = schedule.bells
     val today = now.toLocalDate()
     // Только свои и не отменённые: иначе ближайшей оказалась бы отменённая
@@ -239,8 +274,12 @@ fun nextLesson(schedule: ScheduleDto?, now: LocalDateTime): NextLesson? {
     val todayLessons = schedule.days.firstOrNull { it.date == today.toString() }
         ?.lessons.orEmpty().filter(::mine)
 
-    fun found(date: LocalDate, lesson: LessonDto, day: List<LessonDto>) =
-        NextLesson(date, lesson, day.filter { it !== lesson && it.number == lesson.number })
+    fun found(date: LocalDate, lesson: LessonDto, day: List<LessonDto>): NextLesson {
+        // Отменённая половинка того же номера — её подгруппе эта пара не своя.
+        val off = schedule.days.firstOrNull { it.date == date.toString() }?.lessons.orEmpty()
+            .filter { it.number == lesson.number && it.isCancelled && !schedule.isNeighbours(it) }
+        return NextLesson(date, lesson, day.filter { it !== lesson && it.number == lesson.number }, off = off)
+    }
 
     currentLessonNumber(bells, today, now)
         ?.let { number -> todayLessons.firstOrNull { it.number == number } }
@@ -274,11 +313,19 @@ internal fun noNextLesson(
     broken: Boolean,
     /** Телефон проверял сервер сегодня: иначе «не опубликовано» утверждать нечем. */
     checked: Boolean = true,
+    /** Сервер эту сборку не обслуживает (426). */
+    unsupported: Boolean = false,
 ): String {
     // «…группу или себя»: виджет ставит и преподаватель.
     if (groupName == null) return "Откройте приложение и выберите группу или себя"
     if (schedule == null) return "Расписание не загружено"
+    if (unsupported) return "Нужно обновить приложение"
     if (broken) return "Сбой: расписание не обновляется"
+    // Пар впереди нет, но день сервер не прочитал — это не «пар нет».
+    schedule.days.firstOrNull { day ->
+        day.unread == UnreadDay.MISSING &&
+            runCatching { !LocalDate.parse(day.date).isBefore(today) }.getOrDefault(false)
+    }?.let { return "Сервер не прочитал день: " + formatDayTitleShort(LocalDate.parse(it.date)) }
     val end = schedule.coverage.getOrNull(1)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
     if (end == null || end.isBefore(today.plusDays(6))) {
         return if (checked) "Дальше расписание ещё не опубликовано" else "Дальше расписание не загружено"
@@ -300,6 +347,7 @@ internal fun nextLessonHead(
     ongoing: Boolean,
     groups: String?,
     place: String? = null,
+    unread: String? = null,
 ): String {
     // [place] — только в тесной клетке, где третьей строки нет: место сразу
     // за временем, «сегодня» не пишется; у идущей пары — «идёт» и место:
@@ -310,18 +358,26 @@ internal fun nextLessonHead(
         } else {
             listOfNotNull(time, place, whenWord.takeUnless { it == "сегодня" })
         }
-        return (parts + listOfNotNull(groups)).joinToString(" · ")
+        return (parts + listOfNotNull(unread, groups)).joinToString(" · ")
     }
     val core = if (ongoing) "$whenWord · $time" else "$time · $whenWord"
-    return listOfNotNull(core, groups).joinToString(" · ")
+    return listOfNotNull(core, unread, groups).joinToString(" · ")
 }
 
 /** Три строки маленького виджета — в sp, без отступов. */
 private const val TIGHT_HEIGHT_SP = 52
 
-/** Места всех пар номера без вида: «каб. 55/1 / каб. 467». */
+/**
+ * Места всех пар номера без вида: «каб. 55/1 / каб. 467». Отменённая
+ * половинка с тем же названием, что у оставшейся, — с преподавателем: иначе
+ * не понять, чью сняли.
+ */
 internal fun places(next: NextLesson): String =
-    next.lessons.joinToString(" / ") { place(it, withKind = false).removeSuffix("  ⧉") }
+    next.lessons.joinToString(" / ") { place(it, withKind = false).removeSuffix("  ⧉") } +
+        next.off.joinToString("") { off ->
+            val who = off.teachers.firstOrNull()?.takeIf { next.lessons.any { it.subject == off.subject } }
+            " · отменена: " + off.subject + (who?.let { ", $it" } ?: "")
+        }
 
 private fun place(lesson: LessonDto, withKind: Boolean = true): String = buildString {
     // Замена — первым словом: другой предмет без пометки похож на ошибку виджета.

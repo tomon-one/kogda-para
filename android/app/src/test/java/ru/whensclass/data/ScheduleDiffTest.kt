@@ -39,6 +39,14 @@ class ScheduleDiffTest {
     private fun texts(was: ScheduleDto, now: ScheduleDto) = ScheduleDiff.compare(was, now).map { it.text }
 
     @Test
+    fun `непрочитанный день без пар — не «убрали», прочитанный следом — не «добавилась»`() {
+        val read = schedule(lesson(2, "Физика"))
+        val unread = read.copy(days = listOf(DayDto(date = "2026-09-08", unreadMark = "missing")))
+        assertEquals(emptyList<String>(), texts(read, unread))
+        assertEquals(emptyList<String>(), texts(unread, read))
+    }
+
+    @Test
     fun `без изменений молчим`() {
         val same = schedule(lesson(3, "Численные методы", room = "272"))
         assertEquals(emptyList<ScheduleDiff.Change>(), ScheduleDiff.compare(same, same))
@@ -343,12 +351,88 @@ class ScheduleDiffTest {
         val left = lesson(4, "Иностранный язык", room = "55/1", teachers = listOf("Миллер Д. Х."))
         val right = lesson(4, "Иностранный язык", room = "467", teachers = listOf("Уэллс Д. Р."))
         val was = schedule(left, right)
-        // Левую подгруппу сняли — «убрали», а не «другой преподаватель» и «переехала».
-        assertEquals(listOf("убрали 4 пару: Иностранный язык"), texts(was, schedule(right)))
+        // Левую подгруппу сняли — «убрали», а не «другой преподаватель» и
+        // «переехала»; какую из одинаковых — по преподавателю.
+        assertEquals(listOf("убрали 4 пару: Иностранный язык, Миллер Д. Х."), texts(was, schedule(right)))
         // Половинки поменялись местами — у каждой всё прежнее.
         assertEquals(emptyList<String>(), texts(was, schedule(right, left)))
         // Заменили правую — замена только у неё.
         val math = lesson(4, "Математика", room = "467", teachers = listOf("Сильверхенд Д."), note = "вместо: Иностранный язык")
-        assertEquals(listOf("замена 4 пары: Иностранный язык → Математика"), texts(was, schedule(left, math)))
+        assertEquals(listOf("замена 4 пары: Иностранный язык, Уэллс Д. Р. → Математика"), texts(was, schedule(left, math)))
+        // Миллера заменили и перенесли — половинку называет прежний
+        // преподаватель: нового подгруппа ещё не знает.
+        val holm = lesson(4, "Иностранный язык", room = "310", teachers = listOf("Хольм К. К."))
+        assertEquals(
+            listOf(
+                "у 4 пары (Иностранный язык, Миллер Д. Х.) другой преподаватель: Хольм К. К.",
+                "4 пара (Иностранный язык, Миллер Д. Х.) переехала в каб. 310",
+            ),
+            texts(was, schedule(holm, right)),
+        )
+        // Отменили одну — название и преподаватель один раз.
+        assertEquals(
+            listOf("отменили 4 пару: Иностранный язык, Миллер Д. Х."),
+            texts(was, schedule(left.copy(cancelled = 1), right)),
+        )
+    }
+
+    @Test
+    fun `две пары одного номера — в строке названо, какая переехала`() {
+        val was = schedule(lesson(4, "Немецкий"), lesson(4, "Английский", room = "257"))
+        val now = schedule(lesson(4, "Немецкий", room = "55/1"), lesson(4, "Английский", room = "257"))
+        assertEquals(listOf("4 пара (Немецкий) переехала в каб. 55/1"), texts(was, now))
+        // «отменили» и «вернули» называют пару и так — второй раз в скобках не нужно.
+        val off = schedule(lesson(4, "Немецкий", cancelled = true), lesson(4, "Английский", room = "257"))
+        assertEquals(listOf("отменили 4 пару: Немецкий"), texts(was, off))
+        assertEquals(listOf("вернули 4 пару: Немецкий"), texts(off, was))
+    }
+
+    @Test
+    fun `у преподавателя день без одной группы — остальные сравниваются`() {
+        fun t(vararg lessons: LessonDto, unread: Boolean = false) = schedule(*lessons, kind = "teacher").let { s ->
+            if (!unread) s else s.copy(days = s.days.map { it.copy(unreadMark = "missing", unreadGroups = listOf("ПХД-923/1")) })
+        }
+        val was = lesson(2, "Физика", room = "101", groups = "ИСП-924/1")
+        val off = lesson(2, "Физика", room = "101", cancelled = true, groups = "ИСП-924/1")
+        val other = lesson(3, "Право", room = "205", groups = "ПХД-923/1")
+        // Её пары — ни «убрали», ни «добавилась»; отмена у другой группы —
+        // и пока пометка висит, и когда день прочитали.
+        assertEquals(listOf("отменили 2 пару (ИСП-924/1): Физика"), texts(t(was, unread = true), t(off, other)))
+        assertEquals(listOf("отменили 2 пару (ИСП-924/1): Физика"), texts(t(was), t(off, unread = true)))
+    }
+
+    @Test
+    fun `у преподавателя изменения — по группам, одинаковые склеены`() {
+        fun t(vararg lessons: LessonDto) = schedule(*lessons, kind = "teacher")
+        assertEquals(
+            listOf("убрали 3 пару (ИСП-924/1): Физ"),
+            texts(t(lesson(3, "Физ", room = "Спортзал 1", groups = "ИСП-924/1"), lesson(3, "Физ", room = "Спортзал 2", groups = "ИСП-924/2")),
+                t(lesson(3, "Физ", room = "Спортзал 2", groups = "ИСП-924/2"))),
+        )
+        assertEquals(
+            listOf("добавилась 3 пара (ИСП-924/1): Физ"),
+            texts(t(lesson(3, "Физ", room = "Спортзал 2", groups = "ИСП-924/2")),
+                t(lesson(3, "Физ", room = "Спортзал 1", groups = "ИСП-924/1"), lesson(3, "Физ", room = "Спортзал 2", groups = "ИСП-924/2"))),
+        )
+        assertEquals(
+            listOf("отменили 5 пару (ПХД-924/3, ПХД-924/4): Право"),
+            texts(t(lesson(5, "Право", cancelled = true, groups = "ПД-1125"), lesson(5, "Право", room = "301", groups = "ПХД-924/3, ПХД-924/4")),
+                t(lesson(5, "Право", cancelled = true, groups = "ПД-1125, ПХД-924/3, ПХД-924/4"))),
+        )
+        // Скобки в имени группы склейке не мешают.
+        assertEquals(
+            listOf("1 пара (СИС(а)-926/1, СИС(а)-926/2) переехала в каб. 255"),
+            texts(t(lesson(1, "Сети", room = "254", groups = "СИС(а)-926/1, СИС(а)-926/2")),
+                t(lesson(1, "Сети", room = "255", groups = "СИС(а)-926/1, СИС(а)-926/2"))),
+        )
+    }
+
+    @Test
+    fun `замена найдена и после причины в приписке`() {
+        assertEquals(
+            listOf("замена 4 пары: Иностранный язык → Кураторский час"),
+            texts(schedule(lesson(4, "Иностранный язык")),
+                schedule(lesson(4, "Кураторский час", note = "Преподаватель заболел; вместо: Иностранный язык"))),
+        )
     }
 }

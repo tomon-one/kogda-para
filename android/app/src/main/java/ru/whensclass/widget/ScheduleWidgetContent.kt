@@ -55,6 +55,7 @@ fun ScheduleWidgetContent(
     failed: Boolean = false,
     serverBroken: Boolean = false,
     gone: Boolean = false,
+    unsupported: Boolean = false,
     sourceUrl: String? = null,
     modifier: GlanceModifier = GlanceModifier,
 ) {
@@ -91,6 +92,11 @@ fun ScheduleWidgetContent(
             failed,
             serverBroken,
             gone,
+            unsupported,
+            // Пары дня прежние или неполные: сервер его не прочитал. Пустой
+            // такой день говорит это строкой ниже.
+            schedule?.days?.firstOrNull { it.date == day.toString() }
+                ?.let { it.unread != null && it.lessons.isNotEmpty() } == true,
             fit,
             colors,
         )
@@ -107,15 +113,20 @@ fun ScheduleWidgetContent(
             today == null -> {
                 val missing = missingDay(
                     schedule, day, serverBroken, checked = checkedToday(fetchedAt, now.toLocalDate()),
+                    unsupported = unsupported,
                 )
                 // К своей колонке и к этому дню, а не в книгу целиком.
                 val link = sheetLink(schedule, day, sourceUrl)
                 MissingHint(
                     missing.text, colors, if (missing.toSource) link else null,
                     // Выходной — не повод «нажмите, чтобы обновить».
-                    open = if (missing.off) actionStartActivity(openDay(context, day)) else null,
+                    open = if (missing.toApp) actionStartActivity(openDay(context, day)) else null,
                 )
             }
+            // Сервер день не прочитал, прежних пар нет — это не «пар нет».
+            today.lessons.isEmpty() && today.unread != null -> MissingHint(
+                "Сервер не прочитал этот день в таблице", colors, sheetLink(schedule, day, sourceUrl),
+            )
             // Свободный день: «нажмите, чтобы обновить» читалось бы как «не
             // загрузилось», поэтому нажатие ведёт в приложение.
             today.lessons.isEmpty() -> MissingHint(
@@ -169,6 +180,8 @@ private fun Header(
     failed: Boolean,
     serverBroken: Boolean,
     gone: Boolean,
+    unsupported: Boolean,
+    unread: Boolean,
     fit: Fit,
     colors: Palette,
 ) {
@@ -196,18 +209,22 @@ private fun Header(
         }
 
         Column(modifier = GlanceModifier.defaultWeight()) {
-            Text(
-                formatDayTitleShort(day).replaceFirstChar { it.uppercase() },
-                maxLines = 1,
-                style = TextStyle(
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.text,
-                ),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 // Нажатие на шапку открывает приложение: там неделя целиком
                 // и настройки.
                 modifier = GlanceModifier.fillMaxWidth().clickable(openApp),
-            )
+            ) {
+                Text(
+                    formatDayTitleShort(day).replaceFirstChar { it.uppercase() },
+                    maxLines = 1,
+                    style = TextStyle(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.text,
+                    ),
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     // ФИО целиком не влезает рядом со временем проверки.
@@ -218,6 +235,16 @@ private fun Header(
                     // узком виджете они режутся.
                     modifier = GlanceModifier.defaultWeight().clickable(openApp),
                 )
+                // Пометка дня — здесь, а не у даты: рядом со стрелками ей не
+                // хватало места.
+                if (unread) {
+                    Text(
+                        " · не прочитан",
+                        maxLines = 1,
+                        style = TextStyle(fontSize = 11.sp, color = colors.textDim),
+                        modifier = GlanceModifier.clickable(openApp),
+                    )
+                }
                 // Время последней проверки — служебная мелочь, поэтому тем же
                 // приглушённым цветом; краснеет, только когда данные протухли.
                 Text(
@@ -228,6 +255,7 @@ private fun Header(
                         // расписание в нём прежнее. Группы в таблице нет —
                         // нажатие ведёт в приложение, к «выбрать заново».
                         gone -> " · нет в таблице"
+                        unsupported -> " · обновите приложение"
                         // Сбой показываем и тогда, когда пары на экране есть:
                         // снимок прежний. Коротко — подробности на плашке в
                         // приложении.
@@ -239,13 +267,13 @@ private fun Header(
                     style = TextStyle(
                         fontSize = 11.sp,
                         color = when {
-                            failed || serverBroken || gone -> colors.error
+                            failed || serverBroken || gone || unsupported -> colors.error
                             busy || done -> colors.accent
                             else -> colors.textDim
                         },
                     ),
                     modifier = GlanceModifier.clickable(
-                        if (gone) openApp else actionRunCallback<RefreshAction>(),
+                        if (gone || unsupported) openApp else actionRunCallback<RefreshAction>(),
                     ),
                 )
                 // Отдельным текстом, а не хвостом времени: внутри одного текста

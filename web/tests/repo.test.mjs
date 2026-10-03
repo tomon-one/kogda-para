@@ -37,7 +37,7 @@ function schedule(id, name, gen, extra) {
 
 function reset() {
   ['role', 'group', 'teacher', 'second', 'schedule', 'gen', 'fetchedAt', 'window', 'partial', 'server',
-    'unreachable', 'gone', 'secondGone', 'lastOk', 'extras', 'extraSchedules'].forEach(store.remove);
+    'unreachable', 'gone', 'goneHint', 'secondGone', 'lastOk', 'extras', 'extraSchedules'].forEach(store.remove);
   clock = MONDAY_NOON;
   requests = [];
 }
@@ -57,7 +57,7 @@ test('первый заход качает, второй с тем же gen — 
   server = healthy('G1', [['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]]]);
   repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
   assert.equal((await repo.refresh(false)).kind, 'updated');
-  assert.ok(requests.includes('/v1/schedule/isp-1?from=2026-09-28&days=14'));
+  assert.ok(requests.includes('/v1/schedule/isp-1?from=2026-09-28&days=14&marks=1'));
   assert.equal(store.get('window'), '2026-09-28/14');
   assert.equal(repo.saved().gn, 'ИСП-1');
 
@@ -83,7 +83,7 @@ test('новая неделя — перезапрос при том же gen', 
   clock += 7 * 24 * HOUR;
   requests = [];
   assert.equal((await repo.refresh(false)).kind, 'updated');
-  assert.ok(requests.includes('/v1/schedule/isp-1?from=2026-10-05&days=14'));
+  assert.ok(requests.includes('/v1/schedule/isp-1?from=2026-10-05&days=14&marks=1'));
 });
 
 test('404 — пропажа только повтором через час и при здоровом сервере', async () => {
@@ -101,6 +101,39 @@ test('404 — пропажа только повтором через час и 
   // Новый выбор снимает отметку.
   repo.selectGroup({ id: 'new', name: 'Новая' });
   assert.equal(repo.gone(), false);
+});
+
+test('по уведомлению «выберите заново» пропажа — с первого 404, служба уже ждала час', async () => {
+  reset();
+  server = healthy('G1', []);
+  repo.selectGroup({ id: 'old', name: 'Старая' });
+  repo.expectGone();
+  assert.equal((await repo.refresh(true)).kind, 'gone');
+  assert.equal(repo.gone(), true);
+  // Подсказка — один раз: следующая группа снова ждёт час.
+  repo.selectGroup({ id: 'other', name: 'Другая' });
+  assert.equal((await repo.refresh(true)).kind, 'failed');
+});
+
+test('подсказка уведомления снимается ответом своего и новым выбором', async () => {
+  reset();
+  server = healthy('G1', [['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]]]);
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  repo.expectGone();
+  // Опечатку исправили, пока уведомление висело: группа ответила.
+  assert.equal((await repo.refresh(true)).kind, 'updated');
+  // Новая короткая пропажа через пять часов — снова час ожидания.
+  clock += 5 * HOUR;
+  server = healthy('G1', []);
+  assert.equal((await repo.refresh(true)).kind, 'failed');
+  assert.equal(repo.gone(), false);
+  // Нажали, но выбрали заново ещё до запроса — новой группе подсказка не достаётся.
+  reset();
+  server = healthy('G1', []);
+  repo.selectGroup({ id: 'old', name: 'Старая' });
+  repo.expectGone();
+  repo.selectGroup({ id: 'new', name: 'Новая' });
+  assert.equal((await repo.refresh(true)).kind, 'failed');
 });
 
 test('сервер молчит — сбой через полчаса цепочки', async () => {
@@ -473,16 +506,59 @@ test('неудача вечером и утром через ночь — не �
 test('непрочитанные дни: прежним версиям stale, сайту — пометка у дня, без плашки сбоя', async () => {
   reset();
   const meta = { gen: 'G1', status: 'stale', refresh: 'ok', unread: ['2026-09-29'], since: '2026-09-28T01:00:00Z' };
-  const body = schedule('isp-1', 'ИСП-1', 'G1', { unread: ['2026-09-29', 'не дата'] });
+  const body = schedule('isp-1', 'ИСП-1', 'G1', {
+    days: [{ d: '2026-09-28', l: [{ n: 1, s: 'Физика', r: '101' }], un: 'kept' }],
+  });
   server = (url) => url === '/v1/meta' ? [200, meta] : [200, body];
   repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
   await repo.refresh(true);
   assert.equal(repo.serverBroken(), false);
   assert.equal(repo.serverState().since, undefined);
-  assert.deepEqual(repo.saved().unread, ['2026-09-29']);
+  assert.equal(repo.saved().days[0].un, 'kept');
   // Само обновление стоит — это сбой, как и был.
   meta.refresh = 'stale';
   await repo.refresh(true);
   assert.equal(repo.serverBroken(), true);
   assert.equal(repo.serverState().since, '2026-09-28T01:00:00Z');
+});
+
+test('расписание, сохранённое прежней версией, перезапрашивается один раз', async () => {
+  reset();
+  store.remove('format');
+  const meta = { gen: 'G1', status: 'ok' };
+  server = (url) => url === '/v1/meta' ? [200, meta] : [200, schedule('isp-1', 'ИСП-1', 'G1')];
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  await repo.refresh(false);
+  // Как оставила прежняя версия: окно и gen те же, отметки формата нет.
+  store.remove('format');
+  requests = [];
+  await repo.refresh(false);
+  assert.ok(requests.some((url) => url.startsWith('/v1/schedule')));
+  requests = [];
+  await repo.refresh(false);
+  assert.ok(!requests.some((url) => url.startsWith('/v1/schedule')));
+});
+
+test('другая группа, не ответившая при переводе формата, приносится следующим заходом', async () => {
+  reset();
+  store.remove('format');
+  let theirs = 'down';
+  server = (url) => {
+    if (url === '/v1/meta') return [200, { gen: 'G1', status: 'ok' }];
+    if (url.startsWith('/v1/schedule/isp-1?')) return [200, schedule('isp-1', 'ИСП-1', 'G1')];
+    return theirs;
+  };
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  theirs = [200, schedule('isp-2', 'ИСП-2', 'G1')];
+  repo.addExtras([{ id: 'isp-2', name: 'ИСП-2' }]);
+  await repo.refresh(false);
+  // Как оставила прежняя версия: оба снимка с тем же gen, отметки формата нет.
+  store.remove('format');
+  theirs = 'down';
+  await repo.refresh(false);
+  theirs = [200, schedule('isp-2', 'ИСП-2', 'G1', { days: [{ d: '2026-09-28', l: [], un: 'missing' }] })];
+  requests = [];
+  await repo.refresh(false);
+  assert.ok(requests.some((url) => url.startsWith('/v1/schedule/isp-2?')));
+  assert.equal(store.get('extraSchedules')['isp-2'].days[0].un, 'missing');
 });

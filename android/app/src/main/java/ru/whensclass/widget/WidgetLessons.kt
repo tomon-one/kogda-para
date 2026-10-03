@@ -74,10 +74,9 @@ internal fun Lessons(
         start = windowStart(lessons, bells, day, fits, now)
     }
 
-    val shown = lessons.subList(start, minOf(lessons.size, start + fits))
-    // Два разных числа: сверху прячется прожитое, снизу — предстоящее.
-    val passed = numbers(lessons.subList(0, start))
-    val ahead = numbers(lessons.subList(start + shown.size, lessons.size))
+    val window = windowRange(lessons, start, fits)
+    val shown = lessons.subList(window.first, window.last + 1)
+    val (passed, ahead) = hiddenNumbers(lessons, window)
 
     Column(modifier = modifier) {
         // Прожитое называем сверху — там, где оно исчезло.

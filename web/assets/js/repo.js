@@ -72,8 +72,10 @@ function dropSchedule() {
   store.remove('fetchedAt');
 }
 
+// Ответ своего или новый выбор: и пропажи нет, и подсказки уведомления о ней.
 function clearGone() {
   store.remove('gone');
+  store.remove('goneHint');
 }
 
 /** Студент выбрал группу — это и значит, что он студент. */
@@ -223,7 +225,7 @@ export function shown() {
 /**
  * Состояние обновления. Непрочитанные дни одной-двух групп служба отдаёт
  * общим `stale` для прежних версий, а `refresh` — без них: их пометка — у
- * самих дней (`unread` в расписании), не плашкой сбоя на всех.
+ * самих дней (`un` в расписании), не плашкой сбоя на всех.
  */
 export function health(meta) {
   return meta.refresh || meta.status;
@@ -248,9 +250,25 @@ function noteUnreachable(now) {
   return chain;
 }
 
+/**
+ * Пришло уведомление «выберите заново»: служба уже ждала свой час, и
+ * следующее 404 своего — подтверждённое, без второго часа. Подсказка живёт
+ * сутки и снимается первым же ответом своего и новым выбором: вернулась
+ * группа — не повод сразу верить будущему 404.
+ */
+export function expectGone() {
+  store.set('goneHint', Date.now());
+}
+
 /** Отметить 404; true — подтверждено повтором через час. */
 function noteNotFound(key, now) {
   var g = store.get(key);
+  var hint = key === 'gone' ? store.get('goneHint') : null;
+  if (hint != null) store.remove('goneHint');
+  if (hint != null && now - hint < 24 * 60 * 60 * 1000) {
+    store.set(key, { since: g ? g.since : now, confirmed: true });
+    return true;
+  }
   if (!g) {
     store.set(key, { since: now, confirmed: false });
     return false;
@@ -341,8 +359,24 @@ function extrasMissing() {
   return extras().some(function (g) { return !g.gone && (!schedules[g.id] || schedules[g.id].gen !== gen); });
 }
 
+// Сохранённое прежней версией расписание без нынешних полей (пометки
+// непрочитанного дня) перезапрашивается один раз, а не ждёт правки таблицы.
+var FORMAT = 2;
+
+function migrateFormat() {
+  if (store.get('format') === FORMAT) return;
+  store.remove('gen');
+  // Снимки остальных групп — того же прежнего формата. Без gen их приносят
+  // заново, пока не дойдут (extrasMissing), а до тех пор они на экране как были.
+  var schedules = store.get('extraSchedules') || {};
+  Object.keys(schedules).forEach(function (id) { delete schedules[id].gen; });
+  store.set('extraSchedules', schedules);
+  store.set('format', FORMAT);
+}
+
 function refreshOnce(force) {
   migrateGroups();
+  migrateFormat();
   var asked = subject();
   var teacherMode = isTeacher();
   var own = chosen();

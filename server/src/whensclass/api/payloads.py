@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from ..config import settings
 from ..domain.models import Lesson, SheetPlace, Snapshot, a1_column
-from ..domain.teachers import TeacherIndex, spelling_twin
+from ..domain.teachers import TeacherIndex, same_person, spelling_twin
 
 API_VERSION = 1
 
@@ -92,7 +92,9 @@ def filled_until(snapshot: Snapshot) -> date | None:
     return next((d for d in reversed(dates) if busy[d] >= FILLED_SHARE * fullest), None)
 
 
-def _group_edge(snapshot: Snapshot, group_id: str, sheet: list[date]) -> date | None:
+def _group_edge(
+    snapshot: Snapshot, group_id: str, sheet: list[date], today: date, marks: bool = True
+) -> date | None:
     """Последний день, который колледж выложил группе; None — ни одного.
 
     Колледж дописывает колонку группы сразу на месяц и группу за группой
@@ -109,14 +111,26 @@ def _group_edge(snapshot: Snapshot, group_id: str, sheet: list[date]) -> date | 
     2026 таких в дописанных неделях 0–3 из 189.
     """
     by_date = snapshot.schedule.get(group_id, {})
-    last = max((day for day, lessons in by_date.items() if lessons), default=None)
+    unread = snapshot.unread.get(group_id, {})
+    written = {day for day, lessons in by_date.items() if lessons}
+    last = max(written, default=None)
     if last is not None and sheet:
         week_end = last + timedelta(days=6 - last.weekday())
         last = max(last, min(week_end, sheet[-1]))
-    # Непрочитанный день, которого прежний снимок не знал, и всё за ним — ещё
-    # не опубликовано: «пар нет» там было бы неправдой.
-    unknown = [day for day, kept in snapshot.unread.get(group_id, {}).items() if not kept]
-    if unknown and last is not None:
+    if marks and last is not None:
+        # Непрочитанный день — тоже запись колледжа в колонке группы: он в
+        # покрытии со своей пометкой, а не «ещё не опубликовано». Только
+        # вплотную к выложенному и без остатка недели после него: `cov` —
+        # сплошной отрезок, а колонку недели колледж мог ещё не дописать.
+        for day in sorted(unread):
+            if last < day <= last + timedelta(days=1) and (not sheet or day <= sheet[-1]):
+                last = day
+    # Версии без пометок показали бы день, которого прежний снимок не знал,
+    # как «пар нет»: им край — перед ним, вместе с общим stale. Знакомый день
+    # им — как прежде, прежними парами или пустым; прошедший не режет
+    # сегодняшний.
+    unknown = [day for day, known in unread.items() if not known and day >= today]
+    if not marks and unknown and last is not None:
         last = min(last, min(unknown) - timedelta(days=1))
     return last
 
@@ -125,16 +139,19 @@ def _upto(snapshot: Snapshot, edge: date | None) -> list[date]:
     return [day for day in sorted(snapshot.dates) if edge is not None and day <= edge]
 
 
-def group_published(snapshot: Snapshot, group_id: str, today: date | None) -> list[date]:
+def group_published(
+    snapshot: Snapshot, group_id: str, today: date | None, marks: bool = True
+) -> list[date]:
     """Дни листа, которые колледж уже выложил этой группе (`cov` группы)."""
     sheet = published(snapshot, today)
     if today is None:
         return sheet
-    return _upto(snapshot, _group_edge(snapshot, group_id, sheet))
+    return _upto(snapshot, _group_edge(snapshot, group_id, sheet, today, marks))
 
 
 def teacher_published(
-    snapshot: Snapshot, index: TeacherIndex, teacher_id: str, today: date | None
+    snapshot: Snapshot, index: TeacherIndex, teacher_id: str, today: date | None,
+    marks: bool = True,
 ) -> list[date]:
     """Дни, выложенные преподавателю: дописаны все его нынешние группы.
 
@@ -156,7 +173,7 @@ def teacher_published(
         return sheet
     monday = today - timedelta(days=today.weekday())
     current = [g for g in sorted(groups) if _alive_since(snapshot, g, monday)]
-    edges = [_group_edge(snapshot, group, sheet) for group in current or sorted(groups)]
+    edges = [_group_edge(snapshot, group, sheet, today, marks) for group in current or sorted(groups)]
     edge = min(today, sheet[-1])
     if None not in edges:
         edge = max(edge, min(edges))
@@ -168,15 +185,61 @@ def _alive_since(snapshot: Snapshot, group: str, since: date) -> bool:
     return any(lessons for day, lessons in snapshot.schedule.get(group, {}).items() if day >= since)
 
 
-def _unread(snapshot: Snapshot, group_ids, start: date, days: int) -> list[str]:
-    """Непрочитанные дни этих групп в окне — пометка для новых версий."""
-    end = start + timedelta(days=days)
-    return sorted({
-        day.isoformat()
-        for gid in group_ids
-        for day in snapshot.unread.get(gid, {})
-        if start <= day < end
-    })
+def _unread_mark(snapshot: Snapshot, group_id: str, day: date) -> str | None:
+    """`un` у дня группы: пары прежние (`kept`) или их нет вовсе (`missing`).
+
+    Прежний снимок знал день, но пар в нём у группы не было — тоже `missing`:
+    «пар нет» тут было бы неправдой, колледж мог в этот день что-то вписать.
+    """
+    known = snapshot.unread.get(group_id, {}).get(day)
+    if known is None:
+        return None
+    return "kept" if known and snapshot.schedule.get(group_id, {}).get(day) else "missing"
+
+
+def _teacher_unread(
+    snapshot: Snapshot, index: TeacherIndex, teacher_id: str, day: date
+) -> tuple[str, list[str], list[str]] | None:
+    """Пометка дня преподавателя, группы, из-за которых она стоит, и группы с
+    прежними парами, если пометка — `missing`.
+
+    Прежние пары — если среди его пар этого дня есть пары такой группы.
+    Не прочитан — если он ведёт у этой группы на той же неделе или в тот же
+    день недели в другие недели листа: был ли он в её непрочитанном дне,
+    неизвестно, а пара раз в неделю обычно в один и тот же день. Остальные
+    его группы листа ни при чём. Обе пометки в одном дне бывают: `missing`
+    главнее, но и прежние пары других групп называются.
+    """
+    names = {g.id: g.name for g in snapshot.groups}
+    by_date = index.days(teacher_id)
+
+    def groups_on(days: list[date]) -> set[str]:
+        return {
+            part
+            for d in days
+            for entry in by_date.get(d, [])
+            for part in entry.group_name.split(", ")
+        }
+
+    today_groups = groups_on([day])
+    monday = day - timedelta(days=day.weekday())
+    week = [monday + timedelta(days=offset) for offset in range(7)]
+    likely = groups_on(week + [d for d in by_date if d.weekday() == day.weekday()])
+    kept, missing = [], []
+    for gid in sorted(index.groups.get(teacher_id, ())):
+        mark = _unread_mark(snapshot, gid, day)
+        name = names.get(gid)
+        if mark is None or name is None:
+            continue
+        if mark == "kept" and name in today_groups:
+            kept.append(name)
+        elif mark == "missing" and name in likely:
+            missing.append(name)
+    if missing:
+        return "missing", missing, kept
+    if kept:
+        return "kept", kept, []
+    return None
 
 
 def _cov(dates: list[date]) -> list[str] | None:
@@ -244,6 +307,7 @@ def teacher_answer(
     generated: datetime,
     bells: dict[str, list[str]] | None = None,
     today: date | None = None,
+    marks: bool = True,
 ) -> dict | None:
     """Ответ /v1/teacher. None — такого преподавателя нет.
 
@@ -256,7 +320,7 @@ def teacher_answer(
     """
     def build(tid: str, known_name: str | None = None) -> dict | None:
         return teacher_payload(snapshot, index, tid, start, days, generated,
-                               bells=bells, known_name=known_name, today=today)
+                               bells=bells, known_name=known_name, today=today, marks=marks)
 
     body = build(teacher_id)
     if body is None and (full := index.aliases.get(teacher_id)):
@@ -264,7 +328,11 @@ def teacher_answer(
     if body is not None:
         return body
     name = known_teacher(teacher_id)
-    if not name or spelling_twin(index, name):
+    if not name:
+        return None
+    if same := same_person(index, name):
+        return build(same)
+    if spelling_twin(index, name):
         return None
     return build(teacher_id, known_name=name)
 
@@ -279,18 +347,20 @@ def teacher_payload(
     bells: dict[str, list[str]] | None = None,
     known_name: str | None = None,
     today: date | None = None,
+    marks: bool = True,
 ) -> dict | None:
     """Расписание преподавателя. None, если такого в таблице нет.
 
     `known_name` — имя преподавателя, которого в этом снимке нет, но который
-    был в прошлых: ему отвечаем днями без пар, а не 404.
+    был в прошлых: ему отвечаем днями без пар, а не 404. `marks` — клиент
+    знает пометку непрочитанного дня (`un`, `ug`).
     """
     name = index.names.get(teacher_id) or known_name
     if name is None:
         return None
 
     by_date = index.days(teacher_id)
-    shown = teacher_published(snapshot, index, teacher_id, today)
+    shown = teacher_published(snapshot, index, teacher_id, today, marks)
     covered = set(shown)
     gid, placed = _place_days(snapshot, start, days)
 
@@ -315,6 +385,10 @@ def teacher_payload(
         out_day = {"d": day.isoformat(), "l": lessons}
         if day in placed:
             out_day["row"] = placed[day].row
+        if marks and (mark := _teacher_unread(snapshot, index, teacher_id, day)):
+            out_day["un"], out_day["ug"], kept = mark
+            if kept:
+                out_day["uk"] = kept
         out_days.append(out_day)
 
     payload = {
@@ -332,8 +406,6 @@ def teacher_payload(
         payload["cov"] = cov
     if bells:
         payload["bells"] = bells
-    if unread := _unread(snapshot, index.groups.get(teacher_id, ()), start, days):
-        payload["unread"] = unread
     return payload
 
 
@@ -353,6 +425,7 @@ def schedule_payload(
     generated: datetime,
     bells: dict[str, list[str]] | None = None,
     today: date | None = None,
+    marks: bool = True,
 ) -> dict | None:
     """Тело для виджета. None, если такой группы в листе нет.
 
@@ -364,7 +437,7 @@ def schedule_payload(
         return None
 
     by_date = snapshot.schedule.get(group_id, {})
-    shown = group_published(snapshot, group_id, today)
+    shown = group_published(snapshot, group_id, today, marks)
     covered = set(shown)
     gid, placed = _place_days(snapshot, start, days)
 
@@ -373,8 +446,8 @@ def schedule_payload(
         day = start + timedelta(days=offset)
         if day not in covered:
             # Дня нет в ответе вовсе — виджет отличит «пар нет» от
-            # «расписание ещё не опубликовано». Дни с парами группы в
-            # покрытие входят всегда, так что пропасть они тут не могут.
+            # «расписание ещё не опубликовано». Дни с парами группы и её
+            # непрочитанные в покрытие входят всегда.
             continue
         out_day = {
             "d": day.isoformat(),
@@ -382,6 +455,8 @@ def schedule_payload(
         }
         if day in placed:
             out_day["row"] = placed[day].row
+        if marks and (mark := _unread_mark(snapshot, group_id, day)):
+            out_day["un"] = mark
         out_days.append(out_day)
 
     payload = {
@@ -405,8 +480,6 @@ def schedule_payload(
         payload["cov"] = cov
     if bells:
         payload["bells"] = bells
-    if unread := _unread(snapshot, [group_id], start, days):
-        payload["unread"] = unread
     return payload
 
 

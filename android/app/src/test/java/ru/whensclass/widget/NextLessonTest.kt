@@ -80,6 +80,7 @@ class NextLessonTest {
         assertNull(nextLesson(endOfSheet, now.atTime(19, 0)))
         assertEquals("Дальше расписание ещё не опубликовано", noNextLesson("ИСП-924/1", endOfSheet, now, false))
         assertEquals("Сбой: расписание не обновляется", noNextLesson("ИСП-924/1", endOfSheet, now, true))
+        assertEquals("Нужно обновить приложение", noNextLesson("ИСП-924/1", endOfSheet, now, true, unsupported = true))
         assertEquals("Дальше расписание не загружено", noNextLesson("ИСП-924/1", endOfSheet, now, false, checked = false))
         // Лист идёт дальше скачанной недели, а в ней пар больше нет: не «дальше
         // пар нет» (за краем недели они есть), а до какого дня их нет.
@@ -96,6 +97,9 @@ class NextLessonTest {
         assertEquals("14:20 · пн, 28 сентября", nextLessonHead("14:20", "пн, 28 сентября", false, null))
         assertEquals("идёт сейчас · 14:20", nextLessonHead("14:20", "идёт сейчас", true, null))
         assertEquals("09:00 · завтра · ИСП-924/2", nextLessonHead("09:00", "завтра", false, "ИСП-924/2"))
+        // Непрочитанный день — после времени: многоточие съест пометку, а не время.
+        assertEquals("09:00 · пн, 5 октября · сегодня не прочитан",
+            nextLessonHead("09:00", "пн, 5 октября", false, null, unread = "сегодня не прочитан"))
     }
 
     @Test
@@ -122,5 +126,19 @@ class NextLessonTest {
         assertEquals("каб. 55/1 / каб. 467", now?.let(::places))
         assertEquals(2, nextLesson(s, tuesday.atTime(19, 0))?.lessons?.size)
         assertEquals(1, nextLesson(s, tuesday.atTime(8, 0))?.lessons?.size)
+
+        // Немецкую половинку отменили — английская названа, и отмена тоже.
+        val off = schedule(tuesday to listOf(german.copy(cancelled = 1), english))
+        val left = nextLesson(off, tuesday.atTime(8, 0))
+        assertEquals(listOf("Английский"), left?.lessons?.map { it.subject })
+        assertEquals("каб. 467 · отменена: Немецкий", left?.let(::places))
+
+        // Половинки одного названия: какую сняли — по преподавателю.
+        val anderson = LessonDto(number = 2, subject = "Иностранный язык", room = "201",
+            teachers = listOf("Андерсон Т. А."), cancelled = 1)
+        val bergman = LessonDto(number = 2, subject = "Иностранный язык", room = "305",
+            teachers = listOf("Бергман И. И."))
+        val twins = nextLesson(schedule(tuesday to listOf(anderson, bergman)), tuesday.atTime(8, 0))
+        assertEquals("каб. 305 · отменена: Иностранный язык, Андерсон Т. А.", twins?.let(::places))
     }
 }

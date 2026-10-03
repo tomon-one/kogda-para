@@ -165,9 +165,23 @@ class LessonPlanTest {
         assertEquals(1, plan.size)
         assertEquals(listOf("Немецкий", "Английский"), plan.single().lessons.map { it.subject })
         assertEquals("Немецкий / Английский", plan.single().subject)
+        // Общая часть названий — один раз: однострочный заголовок не теряет второе.
+        assertEquals("Иностранный язык: немецкий / английский",
+            ru.whensclass.widget.joinSubjects(listOf("Иностранный язык, немецкий", "Иностранный язык, английский")))
+        assertEquals("Физика", ru.whensclass.widget.joinSubjects(listOf("Физика")))
         // Отменили одну из двух — напоминание о второй не снимается.
         val key = "2026-09-08T14:20|Немецкий\u001fАнглийский"
         assertEquals(true, LessonAlarms.stillOn(day(german.copy(cancelled = 1), english), key))
         assertEquals(false, LessonAlarms.stillOn(day(german.copy(cancelled = 1), english.copy(cancelled = 1)), key))
+    }
+
+    @Test
+    fun `отменённая половинка названа в напоминании о другой`() {
+        val german = LessonDto(number = 4, subject = "Немецкий", room = "55/1", teachers = listOf("Миллер Д. Х."), cancelled = 1)
+        val english = LessonDto(number = 4, subject = "Английский", room = "467", teachers = listOf("Уэллс Д. Р."))
+        val alarm = LessonAlarms.plan(day(german, english), minutes = 15, now = night).single()
+
+        assertEquals("Английский", alarm.subject)
+        assertEquals("4 пара\nКаб. 467 — Английский. Уэллс Д. Р.\nОтменена — Немецкий. Миллер Д. Х.", LessonAlarms.text(alarm))
     }
 }
