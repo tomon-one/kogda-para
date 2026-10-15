@@ -336,7 +336,7 @@ internal fun AboutSections(teacherMode: Boolean, loadDiagnostics: suspend () -> 
         )
 
         // Ссылки — в том же порядке, что в «О сайте».
-        Link("Сайт для айфона и браузера", "https://kogda-para-nsk.ru")
+        Link("Сайт", "https://kogda-para-nsk.ru")
         Link("Нашли ошибку? Напишите автору в Telegram", "https://t.me/toomonn")
         ReportLink(loadDiagnostics, modifier = Modifier.fillMaxWidth(), asLink = true)
         Link("Исходный код", "https://github.com/tomon-one/kogda-para")

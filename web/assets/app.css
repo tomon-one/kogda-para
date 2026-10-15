@@ -369,3 +369,9 @@ p a, .point a { text-decoration: underline; }
 .text-button:active { background: var(--surface-variant); }
 
 .text-link { color: var(--primary); }
+
+/* Нижний ряд — три раздела под двумя верхними. Середины вкладок — на четверти,
+   половине и трёх четвертях ширины: крайние стоят ровно под верхними, средняя
+   — между ними. Равные трети во всю ширину встали бы вразнобой с верхними. */
+.tabs.soon { padding: 0 12.5%; }
+.tabs.soon .tab { padding-left: 2px; padding-right: 2px; }
