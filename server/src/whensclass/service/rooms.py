@@ -4,8 +4,9 @@
 таблице: ключей, устных переносов и чужих мероприятий она не знает, поэтому
 клиенты так и пишут — «по расписанию».
 
-Кабинеты — те, что встречались в листе: номер («269», «55/2», «262А») — в
-главном корпусе, «Восход 222» — в корпусе на Восходе. Спортзалы, актовый зал,
+Кабинеты — те, что встречались в листе: номер («269», «262А») — в главном
+корпусе, 55-й («55/1», «55/2») — в отдельном корпусе «Вход 2», «Восход 222» —
+в корпусе на Восходе. Спортзалы, актовый зал,
 фойе, музеи и адреса — не кабинеты: свободными их не показываем, а общая пара
 в них — не накладка.
 """
@@ -19,17 +20,22 @@ from collections import defaultdict
 from ..domain.models import Snapshot
 
 MAIN = "Главный корпус"
+# 55-й кабинет — отдельный корпус со своим входом, у колледжа «Вход 2».
+ENTRANCE_2 = "Вход 2"
 VOSKHOD = "Восход"
 # Кабинет, встретившийся один раз, — скорее опечатка, чем аудитория.
 MIN_SEEN = 2
 
 _NUMBER = re.compile(r"\d{2,3}(?:/\d)?[А-ЯA-Z]?", re.IGNORECASE)
+_ENTRANCE_2 = re.compile(r"55(?:/\d)?[А-ЯA-Z]?", re.IGNORECASE)
 _VOSKHOD = re.compile(r"Восход\s+(\d{3})", re.IGNORECASE)
 
 
 def room_of(raw: str | None) -> tuple[str, str] | None:
-    """«269» -> (главный корпус, «269»), «Восход 222» -> (Восход, «Восход 222»); иное — None."""
+    """«269» -> (главный корпус, «269»), «55/1» -> (Вход 2, «55/1»), «Восход 222» -> (Восход, «Восход 222»); иное — None."""
     text = " ".join((raw or "").split())
+    if _ENTRANCE_2.fullmatch(text):
+        return ENTRANCE_2, text.upper()
     if _NUMBER.fullmatch(text):
         return MAIN, text.upper()
     if m := _VOSKHOD.fullmatch(text):
@@ -42,14 +48,31 @@ def _floor(building: str, room: str) -> str:
     return digits[0] if len(digits) == 3 else ""
 
 
+def _clash(entries: list[dict]) -> bool:
+    """Разные пары в одном кабинете: две строки у разных групп с разными
+    преподавателями (без преподавателя — с разными предметами). Разные
+    преподаватели у одной группы — её подгруппы, а не накладка."""
+    for i, a in enumerate(entries):
+        for b in entries[i + 1:]:
+            if a["groups"] & b["groups"]:
+                continue
+            if (a["t"] or b["t"]) and set(a["t"]) != set(b["t"]):
+                return True
+            if not a["t"] and not b["t"] and a["s"] != b["s"]:
+                return True
+    return False
+
+
 def rooms_payload(snapshot: Snapshot, day: dt.date, bells: dict[str, list[str]]) -> dict:
-    seen: dict[tuple[str, str], int] = defaultdict(int)
+    # Встречи кабинета — разные (день, пара): общая пара нескольких групп —
+    # одна ячейка листа, а не несколько.
+    seen: dict[tuple[str, str], set] = defaultdict(set)
     for by_date in snapshot.schedule.values():
-        for lessons in by_date.values():
+        for day_, lessons in by_date.items():
             for x in lessons:
-                if not (x.online or x.url) and (place := room_of(x.room)):
-                    seen[place] += 1
-    known = {place for place, n in seen.items() if n >= MIN_SEEN}
+                if not x.online and (place := room_of(x.room)):
+                    seen[place].add((day_, x.number))
+    known = {place for place, slots in seen.items() if len(slots) >= MIN_SEEN}
 
     names = {g.id: g.name for g in snapshot.groups}
     busy: dict[int, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
@@ -59,7 +82,9 @@ def rooms_payload(snapshot: Snapshot, day: dt.date, bells: dict[str, list[str]])
             unread.append(names.get(gid, gid))
             continue
         for x in by_date.get(day, []):
-            if x.cancelled or x.online or x.url:
+            # Пара со ссылкой, но не онлайн («преподаватель на онлайн, студенты
+            # в кабинете 269») кабинет занимает: онлайн ли она, решает `online`.
+            if x.cancelled or x.online:
                 continue
             place = room_of(x.room)
             if place is None:
@@ -68,17 +93,32 @@ def rooms_payload(snapshot: Snapshot, day: dt.date, bells: dict[str, list[str]])
             if entry not in busy[x.number][place[1]]:
                 busy[x.number][place[1]].append(entry)
 
+    # Поток — одна пара на несколько групп: тот же предмет у того же
+    # преподавателя — одной строкой, группы через запятую.
+    for rooms in busy.values():
+        for room, entries in rooms.items():
+            merged: dict[tuple, dict] = {}
+            for e in entries:
+                key = (e["s"], tuple(e["t"]))
+                if key in merged:
+                    merged[key]["g"] += ", " + e["g"]
+                    merged[key]["groups"].add(e["g"])
+                else:
+                    merged[key] = {**e, "groups": {e["g"]}}
+            rooms[room] = list(merged.values())
+
     clashes = []
     for number in sorted(busy):
         for room, entries in sorted(busy[number].items()):
-            # Общая пара (поток): тот же преподаватель — одна пара на несколько групп.
-            teachers = {tuple(e["t"]) for e in entries if e["t"]}
-            subjects = {e["s"] for e in entries}
-            if len(entries) > 1 and (len(teachers) > 1 or (not teachers and len(subjects) > 1)):
+            if _clash(entries):
                 clashes.append({"n": number, "room": room, "lessons": entries})
+    for rooms in busy.values():
+        for entries in rooms.values():
+            for e in entries:
+                e.pop("groups", None)
 
     buildings = []
-    for building in (MAIN, VOSKHOD):
+    for building in (MAIN, ENTRANCE_2, VOSKHOD):
         rooms = sorted(
             (room for b, room in known if b == building),
             key=lambda r: (int(re.sub(r"\D", "", r.split("/")[0]) or 0), r),

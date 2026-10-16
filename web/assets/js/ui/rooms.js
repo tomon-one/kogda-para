@@ -80,12 +80,35 @@ export function roomsView(app) {
   var date = st.date || now.date;
   var body = app.state.rooms[date];
 
+  function pick(change) {
+    change();
+    st.changedAt = Date.now();
+    app.render();
+  }
+
+  /** Ряд «День»: из этого дня или из любого уже загруженного — пока выбранный грузится или не пришёл. */
+  function dayChips(days, selected) {
+    return h('div', { class: 'chips' }, [h('span', { class: 'chips-label muted' }, 'День')].concat(days.map(function (d) {
+      var c = chip(dayLabel(d, now.date), d === selected, function () {
+        if (d === selected) return;
+        pick(function () { st.date = d; st.pair = null; });
+      }, 'room-day:' + d);
+      return d === selected && d === st.date && body && typeof body === 'object' ? chipEntering(c, st) : c;
+    })));
+  }
+
+  if (body === undefined || body === null || body === 'failed' || body === 'missing') {
+    var other = Object.keys(app.state.rooms).map(function (d) { return app.state.rooms[d]; })
+      .filter(function (b) { return b && typeof b === 'object' && b.days && b.days.length; })[0];
+    if (st.date && other) wrap.appendChild(dayChips(other.days.slice(0, DAYS_SHOWN), date));
+  }
   if (body === undefined || body === null) {
     app.loadRooms(date, false);
     wrap.appendChild(spinner());
     return wrap;
   }
   if (body === 'failed' || body === 'missing') {
+    if (body === 'failed') app.loadRooms(date, false);
     if (body === 'missing' && st.date) {
       st.date = null;
       return roomsView(app);
@@ -96,6 +119,9 @@ export function roomsView(app) {
     return wrap;
   }
 
+  // Уже показанное — перезапросить, когда полежало (data.js, ROOMS_FRESH_MS).
+  app.loadRooms(date, false);
+
   var numbers = Object.keys(body.bells || {}).map(Number).sort(function (a, b) { return a - b; });
   var days = (body.days && body.days.length ? body.days : [body.date]).slice(0, DAYS_SHOWN);
   // Поздно вечером сегодняшние пары кончились — сразу к следующему дню.
@@ -103,23 +129,13 @@ export function roomsView(app) {
     var lastEnd = minutes((body.bells[numbers[numbers.length - 1]] || [])[1]);
     if (lastEnd != null && Math.floor(now.sec / 60) >= lastEnd) {
       st.date = days[1];
+      // Как при нажатии «Завтра»: на другом дне — с первой пары.
+      st.pair = null;
       return roomsView(app);
     }
   }
 
-  function pick(change) {
-    change();
-    st.changedAt = Date.now();
-    app.render();
-  }
-
-  wrap.appendChild(h('div', { class: 'chips' }, [h('span', { class: 'chips-label muted' }, 'День')].concat(days.map(function (d) {
-    var c = chip(dayLabel(d, now.date), d === body.date, function () {
-      if (d === body.date) return;
-      pick(function () { st.date = d; st.pair = null; });
-    }, 'room-day:' + d);
-    return d === body.date && d === st.date ? chipEntering(c, st) : c;
-  }))));
+  wrap.appendChild(dayChips(days, body.date));
 
   var pair = st.pair || defaultPair(body, now.date, now.sec);
   wrap.appendChild(h('div', { class: 'chips pairs' }, [h('span', { class: 'chips-label muted' }, 'Пара')].concat(numbers.map(function (n) {
@@ -141,9 +157,9 @@ export function roomsView(app) {
     var floors = {};
     free.forEach(function (r) { (floors[r.floor] = floors[r.floor] || []).push(r.room); });
     picked.appendChild(h('div', { class: 'list-card room-card' },
-      h('div', { class: 'room-building' }, b.name,
-        // Из тех, где по таблице бывают пары: других кабинетов колледжа в ней нет.
-        h('span', { class: 'muted' }, ' · свободно ' + free.length + ' из ' + b.rooms.length + ', где бывают пары')),
+      h('div', { class: 'room-building' }, b.name),
+      // Из тех, где по таблице бывают пары: других кабинетов колледжа в ней нет (пояснение внизу).
+      h('div', { class: 'room-count muted' }, 'свободно ' + free.length + ' из ' + plural(b.rooms.length, 'кабинета', 'кабинетов', 'кабинетов')),
       free.length ? Object.keys(floors).sort().map(function (f) {
         return h('div', { class: 'room-floor' },
           // Без этажа («55/1») — пустая подпись: кабинеты в одну колонку с остальными.
@@ -165,14 +181,19 @@ export function roomsView(app) {
   var taken = Object.keys(busy).sort();
   if (taken.length) {
     var list = h('div', { class: 'list-card' }, taken.map(function (room) { return busyLine(room, busy[room]); }));
-    picked.appendChild(h('details', { class: 'room-taken' },
+    picked.appendChild(h('details', {
+      class: 'room-taken',
+      // Раскрытый список не сворачивается, когда экран перестраивается (обновление, звонок).
+      open: !!st.takenOpen,
+      ontoggle: function (e) { st.takenOpen = e.target.open; },
+    },
       h('summary', { class: 'section-title' }, 'Кто где занят — ' + plural(taken.length, 'кабинет', 'кабинета', 'кабинетов')),
       list));
   }
   wrap.appendChild(entering(picked, st));
 
   wrap.appendChild(h('p', { class: 'room-note' },
-    'Свободны по расписанию: ключей, переносов и мероприятий таблица колледжа не знает.' +
+    'Показано по расписанию колледжа. В списке — кабинеты, где по нему бывают пары; переносов и мероприятий в нём нет.' +
     (body.unread && body.unread.length ? ' Не учтены кабинеты ' + plural(body.unread.length, 'группы', 'групп', 'групп') +
       ', у которых день не прочитан: ' + body.unread.join(', ') + '.' : '')));
   return wrap;
