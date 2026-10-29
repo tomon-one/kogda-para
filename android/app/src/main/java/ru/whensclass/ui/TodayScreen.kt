@@ -36,6 +36,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -98,7 +100,7 @@ fun TodayScreen(
     refreshFailed: Boolean = false,
     refreshError: String? = null,
     onErrorShown: () -> Unit = {},
-    loadTally: suspend () -> ScheduleStore.Tally = { ScheduleStore.Tally(0, 0, 0) },
+    loadTally: suspend () -> ScheduleStore.Tally = { ScheduleStore.Tally(0, 0) },
     serverBroken: Boolean = false,
     /** Сервер не отвечает телефону — не то же, что «не прочитал таблицу». */
     unreachable: Boolean = false,
@@ -112,6 +114,9 @@ fun TodayScreen(
     onRepick: () -> Unit = {},
     /** Подписи выбранных групп у пар: названиями или номерами (настройки). */
     groupsByName: Boolean = true,
+    /** Показать один раз плашку о канале новостей. */
+    channelNotice: Boolean = false,
+    onChannelSeen: () -> Unit = {},
     /** Лист пересдач; null — грузится или не загрузился ([retakesFailed]). */
     retakes: RetakesDto? = null,
     retakesFailed: Boolean = false,
@@ -173,7 +178,14 @@ fun TodayScreen(
         TallyDialog(loadTally = loadTally, onDismiss = { showTally = false })
     }
 
+    // В альбомной шапка уезжает при прокрутке вместе с вкладками (ScheduleTabs):
+    // неподвижная отнимает больше половины высоты.
+    val short = LocalConfiguration.current.screenHeightDp < SHORT_SCREEN_DP
+    val bar = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    LaunchedEffect(short) { if (!short) bar.state.heightOffset = 0f }
+
     Scaffold(
+        modifier = if (short) Modifier.nestedScroll(bar.nestedScrollConnection) else Modifier,
         snackbarHost = {
             SnackbarHost(snackbar) { data ->
                 // Своя плашка: у Material по умолчанию она светлая в любой теме, а
@@ -250,7 +262,9 @@ fun TodayScreen(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
+                    scrolledContainerColor = MaterialTheme.colorScheme.background,
                 ),
+                scrollBehavior = if (short) bar else null,
             )
         },
     ) { padding ->
@@ -259,6 +273,7 @@ fun TodayScreen(
         // рассказал, где они; иначе просто в книгу.
         val plates: @Composable () -> Unit = {
             if (gone) Gone(groupName, teacherMode, onRepick)
+            if (channelNotice) ChannelNotice(onChannelSeen)
             if (unsupported) {
                 Unsupported(onUpdateBadge)
             } else if (serverBroken) {
@@ -375,6 +390,7 @@ fun TodayScreen(
                     startKey = startKey,
                     header = if (platesInList) plates else null,
                     groupsByName = groupsByName,
+                    weekStrip = true,
                 )
             }
         }

@@ -15,7 +15,7 @@ import { render, focusKey } from './render.js';
 import { parseRoute, go, back, home, onRoute, stepsNow } from './route.js';
 import { emptyList, loadLists, loadRetakes, loadRooms, refresh } from './data.js';
 import { mixedBuild } from './version.js';
-import { applyTheme, checkWorkerUpdate, countOpen, registerWorker, testNotice, workerUpdated } from './site.js';
+import { applyTheme, checkWorkerUpdate, countOpen, countReturn, registerWorker, testNotice, workerUpdated } from './site.js';
 
 var installEvent = null;
 
@@ -40,7 +40,7 @@ Object.assign(app, {
   goneSuspected: repo.goneSuspected,
   pinned: repo.pinned,
   now: function () { return collegeNow(); },
-  scrollTarget: function () { return collegeNow().date; },
+  scrollTarget: function () { return repo.openingDate(); },
   togglePin: function (kind, id) { repo.togglePin(kind, id); },
   theme: function () { return store.get('theme') || 'system'; },
   /** Подписи выбранных групп у пар: названиями (по умолчанию) или номерами. */
@@ -100,6 +100,8 @@ Object.assign(app, {
     focusKey(next ? 'remove:' + next.id : 'add-group');
   },
   tally: function () { return store.get('tally') || { opens: 0, since: 0 }; },
+  channelSeen: function () { return !!store.get('channelSeen'); },
+  setChannelSeen: function () { store.set('channelSeen', 1); render(); },
   render: function () { render(); },
   pushBlocker: push.blocker,
   pushBehind: function () { return push.behind(pushSubject()); },
@@ -168,7 +170,7 @@ function pick(mode, row) {
   } else {
     if (mode === 'self') repo.selectSelf(row);
     else repo.selectGroup(row);
-    state.wanted = collegeNow().date;
+    state.wanted = repo.openingDate();
     // Уведомления — о новой своей группе, а не о прежней.
     pushTries = 0;
     syncPush();
@@ -205,6 +207,7 @@ function clockKeyOf() {
   });
   var key = now.date + '|' + passed + '|' + currentLessonNumber(bells, now.date, now) +
     '|' + new Date().toDateString();
+  if (navigator.onLine === false) key += '|offline';
   var server = repo.serverState();
   if (repo.serverBroken() && server.since) {
     key += '|' + Math.floor((Date.now() - parseIso(server.since)) / 60000);
@@ -240,6 +243,7 @@ setInterval(function () {
 
 document.addEventListener('visibilitychange', function () {
   if (document.visibilityState === 'hidden') return;
+  countReturn();
   // Сайт обновился, пока вкладка была открыта, — показать новый, пока человек
   // ничего не делает на странице.
   if (workerUpdated && !document.querySelector('.overlay')) {
@@ -253,6 +257,13 @@ document.addEventListener('visibilitychange', function () {
   // Вернулись на страницу — сверить, не прошло ли и минуты.
   if (Date.now() - state.lastRefresh > 60000) refresh(false, false);
   if (push.behind(pushSubject())) syncPush(true);
+});
+
+// Сеть пропала или вернулась — плашка сразу, а с сетью и свежее расписание.
+window.addEventListener('offline', tick);
+window.addEventListener('online', function () {
+  tick();
+  refresh(false, false);
 });
 
 // Поворот, увеличение текста в браузере — надписи кнопок подгоняются заново.
@@ -296,7 +307,7 @@ applyTheme();
 countOpen();
 // К сегодняшнему дню и на первом заходе, а не только при смене экрана, иначе
 // наверху стоял бы понедельник.
-state.wanted = collegeNow().date;
+state.wanted = repo.openingDate();
 if (repo.cachedGroups().length) state.groups = repo.cachedGroups();
 if (repo.cachedTeachers().length) state.teachers = repo.cachedTeachers();
 onRoute();
@@ -311,7 +322,7 @@ syncPush();
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', function (event) {
     if (event.data && event.data.t === 'own' && repo.chosen()) {
-      state.wanted = collegeNow().date;
+      state.wanted = repo.openingDate();
       home();
       if (event.data.gone) {
         repo.expectGone();

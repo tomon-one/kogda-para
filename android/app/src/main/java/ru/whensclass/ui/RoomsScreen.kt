@@ -37,7 +37,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
@@ -351,8 +350,9 @@ private fun Section(text: String) = Text(
 
 @Composable
 private fun Card(content: @Composable () -> Unit) = Surface(
-    shape = RoundedCornerShape(12.dp),
+    shape = RoundedCornerShape(20.dp),
     color = MaterialTheme.colorScheme.surface,
+    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
 ) { Column { content() } }
 
@@ -364,10 +364,10 @@ private fun RoomChip(room: String) = Text(
     room,
     style = MaterialTheme.typography.bodyMedium,
     fontWeight = FontWeight.SemiBold,
-    color = MaterialTheme.colorScheme.primary,
+    // Свободный кабинет — зелёным: красный читался как «занято».
+    color = MaterialTheme.colorScheme.online,
     modifier = Modifier
-        .clip(RoundedCornerShape(8.dp))
-        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+        .background(MaterialTheme.colorScheme.online.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
         .padding(horizontal = 8.dp, vertical = 3.dp),
 )
 

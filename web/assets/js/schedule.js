@@ -2,7 +2,7 @@
 // Правила — как в приложении (ScheduleRepository.kt, ScheduleMerge.kt,
 // DayList.kt, DayFormat.kt).
 
-import { addDays, dayOfYear, isDate, weekday } from './time.js';
+import { addDays, dayOfYear, isDate, plural, weekday } from './time.js';
 import { isCancelled, isOnline } from './format.js';
 
 /** Дней в окне: эта неделя и следующая, с понедельника. */
@@ -151,6 +151,20 @@ export function shortLabels(names) {
   });
 }
 
+/**
+ * Подпись пары, которой нет у своей группы: «Только у /4», «Только у /2, БД-1125».
+ * Длинный список в узкой строке не читается — тогда «Только у других групп»:
+ * кто именно, видно по значкам под временем.
+ */
+export function onlyAt(slots, names) {
+  var labels = shortLabels(names);
+  var whose = (slots || []).slice().sort(function (a, b) { return a - b; }).map(function (i) { return labels[i]; })
+    .filter(Boolean).join(', ');
+  return !whose || whose.length > ONLY_AT_MAX ? 'Только у других групп' : 'Только у ' + whose;
+}
+
+var ONLY_AT_MAX = 20;
+
 /** Остальные подгруппы своей группы по номеру: для «ИСП-924/1» — «ИСП-924/2», … */
 export function subgroupsOf(name, groups) {
   var m = /^(.+)\/(\d+)$/.exec(String(name || '').trim());
@@ -233,6 +247,18 @@ export function dayBells(schedule, day) {
   return (day && day.bl) || (schedule && schedule.bells) || {};
 }
 
+/**
+ * С какого дня открыть список (openingDay в DayList.kt): сегодня, а когда
+ * последний звонок сегодня уже прозвенел — завтра, как «Аудитории».
+ * Сегодняшние пары остаются выше. `now` — {date, sec} (collegeNow).
+ */
+export function openingDay(bells, now) {
+  var last = Object.keys(bells || {}).map(Number).filter(function (n) { return !isNaN(n); })
+    .sort(function (a, b) { return b - a; })[0];
+  var end = last != null ? parseTime((bells[String(last)] || [])[1]) : null;
+  return end != null && now.sec >= end ? addDays(now.date, 1) : now.date;
+}
+
 /** Звонки дня по дате: дня в расписании нет — обычные. */
 export function bellsOn(schedule, date) {
   var days = (schedule && schedule.days) || [];
@@ -312,6 +338,34 @@ function joinNames(names) {
   var n = names.length;
   if (n > 3) return n + (n % 10 === 1 && n % 100 !== 11 ? ' группы' : ' групп');
   return n > 1 ? names.slice(0, -1).join(', ') + ' и ' + names[n - 1] : names[0];
+}
+
+/**
+ * Под названием дня: «2 пары · до 12:10» (daySummary в DayList.kt). Свои и не
+ * отменённые; считаются номера — две подгруппы в одну пару дают одну.
+ */
+export function daySummary(lessons, groups, bells) {
+  var numbers = [];
+  (lessons || []).forEach(function (l) {
+    if (isCancelled(l)) return;
+    if (groups && groups.length && (l.slots || []).indexOf(0) < 0) return;
+    if (numbers.indexOf(l.n) < 0) numbers.push(l.n);
+  });
+  if (!numbers.length) return othersOnly(lessons, groups);
+  var range = bells && bells[String(Math.max.apply(null, numbers))];
+  var count = plural(numbers.length, 'пара', 'пары', 'пар');
+  return range && range[1] ? count + ' · до ' + range[1] : count;
+}
+
+/** Своих пар нет, у других выбранных есть: «Пары только у /2». */
+function othersOnly(lessons, groups) {
+  if (!groups || !groups.length) return null;
+  var slots = [];
+  (lessons || []).forEach(function (l) {
+    if (isCancelled(l)) return;
+    (l.slots || []).forEach(function (i) { if (i !== 0 && slots.indexOf(i) < 0) slots.push(i); });
+  });
+  return slots.length ? 'Пары т' + onlyAt(slots, groups).slice(1) : null;
 }
 
 /** День будний, пришёл с сервера и без своих пар — для «повезло дважды». */

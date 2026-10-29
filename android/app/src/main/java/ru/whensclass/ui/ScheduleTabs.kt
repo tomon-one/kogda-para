@@ -13,9 +13,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.TabRowDefaults
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,11 +23,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -54,6 +53,9 @@ enum class Tab(val title: String, val ready: Boolean, val emptyMessage: String =
     EXAMS("Экзамены", false, "Появятся к сессии — колледж выкладывает их в декабре"),
 }
 
+/** Ниже этой высоты (альбомная, половина экрана) шапка и вкладки уезжают при прокрутке. */
+internal const val SHORT_SCREEN_DP = 480
+
 /** Порядок вкладок в верхнем ряду: преподавателю первым — раздел преподавателей. */
 private fun topTabs(teacherMode: Boolean): List<Tab> =
     if (teacherMode) listOf(Tab.TEACHERS, Tab.STUDENTS) else listOf(Tab.STUDENTS, Tab.TEACHERS)
@@ -73,8 +75,8 @@ internal fun ScheduleTabs(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val top = topTabs(teacherMode)
-    // В альбомной ряд уезжает всегда: шапка иначе отнимает больше половины высоты.
-    val short = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480
+    // В альбомной ряды уезжают всегда: шапка иначе отнимает больше половины высоты.
+    val short = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < SHORT_SCREEN_DP
     val pinned by rememberUpdatedState((current.ordinal >= 2 || live) && !short)
     var rowHeight by remember { mutableIntStateOf(0) }
     // Насколько нижний ряд уехал вверх: от минус его высоты до нуля.
@@ -99,24 +101,28 @@ internal fun ScheduleTabs(
                 if (available.y > 0f) Offset(0f, move(available.y)) else Offset.Zero
         }
     }
-    Column(Modifier.fillMaxSize()) {
+    val upper: @Composable () -> Unit = {
         // Полоска рисуется только в том ряду, где выбранная вкладка: иначе
         // подчёркнутыми оказываются сразу две.
-        TabRow(
+        SecondaryTabRow(
             selectedTabIndex = top.indexOf(current).coerceAtLeast(0),
             containerColor = MaterialTheme.colorScheme.background,
             divider = {},
-            indicator = { positions ->
+            indicator = {
                 val index = top.indexOf(current)
                 if (index >= 0) {
                     TabRowDefaults.SecondaryIndicator(
-                        Modifier.tabIndicatorOffset(positions[index]),
+                        Modifier.tabIndicatorOffset(index, matchContentSize = false),
                     )
                 }
             },
         ) {
             top.forEach { TabButton(it, current, onPick) }
         }
+    }
+    Column(Modifier.fillMaxSize()) {
+        // В альбомной уезжают оба ряда, вместе с шапкой экрана.
+        if (!short) upper()
         // Сдвиг читается только при раскладке: прокрутка не пересобирает экран.
         Box(
             Modifier
@@ -130,27 +136,41 @@ internal fun ScheduleTabs(
                     layout(row.width, shown) { row.place(0, shown - row.height) }
                 },
         ) {
-            TabRow(
-                selectedTabIndex = (current.ordinal - 2).coerceIn(0, 2),
-                containerColor = MaterialTheme.colorScheme.background,
-                divider = {},
-                indicator = { positions ->
-                    // Полоску под нижним рядом рисуем, только когда там и правда
-                    // выбран раздел: иначе она подчёркивает пустое место.
-                    if (current.ordinal >= 2) {
-                        TabRowDefaults.SecondaryIndicator(
-                            Modifier.tabIndicatorOffset(positions[current.ordinal - 2]),
-                        )
-                    }
-                },
-            ) {
-                TabButton(Tab.RETAKES, current, onPick, live)
-                TabButton(Tab.ROOMS, current, onPick)
-                TabButton(Tab.EXAMS, current, onPick)
+            Column {
+                if (short) upper()
+                SecondaryTabRow(
+                    selectedTabIndex = (current.ordinal - 2).coerceIn(0, 2),
+                    containerColor = MaterialTheme.colorScheme.background,
+                    divider = {},
+                    indicator = {
+                        // Полоску под нижним рядом рисуем, только когда там и правда
+                        // выбран раздел: иначе она подчёркивает пустое место.
+                        if (current.ordinal >= 2) {
+                            TabRowDefaults.SecondaryIndicator(
+                                Modifier.tabIndicatorOffset(current.ordinal - 2, matchContentSize = false),
+                            )
+                        }
+                    },
+                ) {
+                    TabButton(Tab.RETAKES, current, onPick, live)
+                    TabButton(Tab.ROOMS, current, onPick)
+                    TabButton(Tab.EXAMS, current, onPick)
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
-        Column(Modifier.weight(1f).nestedScroll(collapse), content = content)
+        // Сменилась вкладка — раздел проявляется (как на сайте), а не подменяется рывком.
+        val shown = remember(current) { androidx.compose.animation.core.Animatable(0f) }
+        LaunchedEffect(current) {
+            shown.animateTo(1f, androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.LinearOutSlowInEasing))
+        }
+        Column(
+            // Слой прозрачности — только пока идёт проявление: оставленный на списке,
+            // он утяжелял листание и сворачивание ряда вкладок.
+            Modifier.weight(1f).nestedScroll(collapse)
+                .then(if (shown.value < 1f) Modifier.graphicsLayer { alpha = shown.value } else Modifier),
+            content = content,
+        )
     }
 }
 
@@ -218,8 +238,7 @@ private fun TabButton(tab: Tab, current: Tab, onPick: (Tab) -> Unit, live: Boole
                     autoSize = FIT,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(50))
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 )
                 return@Tab

@@ -11,7 +11,7 @@
   height: 48px;
   padding: 0 14px;
   border: 1px solid var(--outline);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--surface);
   color: var(--fg);
   /* 16 px и больше — иначе Safari увеличивает страницу при вводе. */
@@ -35,7 +35,8 @@
   min-height: 48px;
   margin-top: 4px;
   padding: 14px 16px;
-  border-radius: 12px;
+  border: 1px solid var(--divider);
+  border-radius: 14px;
   background: var(--surface);
   color: var(--primary);
   font-weight: 500;
@@ -53,7 +54,8 @@
 
 .list-card {
   background: var(--surface);
-  border-radius: 12px;
+  border: 1px solid var(--divider);
+  border-radius: 20px;
   overflow: hidden;
 }
 
@@ -87,7 +89,8 @@
   display: flex;
   align-items: stretch;
   margin-top: 6px;
-  border-radius: 12px;
+  border: 1px solid var(--divider);
+  border-radius: 14px;
   background: var(--surface);
   overflow: hidden;
 }
@@ -152,16 +155,17 @@
 
 .card {
   background: var(--surface);
-  border-radius: 16px;
+  border: 1px solid var(--divider);
+  border-radius: 20px;
   padding: 16px;
   margin-bottom: 12px;
 }
 
 .card-title {
   margin-bottom: 8px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--primary);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--fg);
 }
 
 .card p {
@@ -193,7 +197,7 @@
   display: inline-block;
   padding: 0 6px;
   border: 1px solid var(--primary);
-  border-radius: 6px;
+  border-radius: 10px;
   font-size: 11px;
   font-weight: 600;
   line-height: 16px;
@@ -251,7 +255,7 @@
   display: flex;
   height: 44px;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: 14px;
   background: var(--surface-variant);
 }
 
@@ -260,7 +264,7 @@
   min-width: 0;
   height: 38px;
   padding: 0 6px;
-  border-radius: 8px;
+  border-radius: 10px;
   text-align: center;
   font-size: 14px;
   white-space: nowrap;
@@ -268,7 +272,8 @@
   text-overflow: ellipsis;
 }
 
-.segment.on { background: var(--selected-bg); font-weight: 600; box-shadow: inset 0 0 0 1px var(--primary); }
+/* Выбранное — плашкой цвета карточки: на подложке с оттенком красный текст недотягивал до 4,5:1. */
+.segment.on { background: var(--surface); color: var(--primary); font-weight: 600; box-shadow: inset 0 0 0 1px var(--primary); }
 
 /* Переключателю тесно и в 10 px (fitLabels) — столбиком. */
 .segmented.fit-stack { flex-direction: column; height: auto; }
@@ -302,7 +307,7 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--primary);
   color: var(--on-primary);
   font-weight: 600;
@@ -369,7 +374,7 @@
   justify-content: center;
   height: 64px;
   min-width: 0;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--surface-variant);
   color: var(--fg);
   overflow: hidden;
@@ -387,7 +392,7 @@
   min-width: 0;
   height: 44px;
   padding: 0 14px;
-  border-radius: 10px;
+  border-radius: 14px;
   background: var(--surface-variant);
   box-shadow: inset 0 0 0 1.5px transparent;
   cursor: text;
@@ -415,7 +420,7 @@
 .report {
   margin: 0;
   padding: 10px;
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--surface-variant);
   font: 12px/1.45 ui-monospace, Menlo, Consolas, "Roboto Mono", monospace;
   white-space: pre-wrap;
@@ -432,7 +437,7 @@
   width: calc(100% - 32px);
   max-width: 600px;
   padding: 14px 16px;
-  border-radius: 8px;
+  border-radius: 14px;
   background: var(--surface-variant);
   color: var(--fg);
   font-size: 14px;
@@ -455,7 +460,7 @@
 .retake-past { margin-left: 8px; font-size: 12px; color: var(--muted); }
 .retake-slot.past .retake-day, .retake-slot.past .retake-time { color: var(--muted); text-decoration: line-through; }
 .retake-line.subjects { color: var(--muted); }
-.retake-memo { margin: 8px 0 4px; padding: 12px 16px; border-radius: 12px; background: var(--mark-bg); font-size: 14px; }
+.retake-memo { margin: 8px 0 4px; padding: 12px 16px; border-radius: 14px; background: var(--mark-bg); font-size: 14px; }
 .retake-memo p + p { margin-top: 6px; }
 
 /* Пересдачи идут: вкладка подсвечена, как сегодняшний день, — заметно, но не кричит. */
@@ -463,7 +468,7 @@
   display: inline-block;
   max-width: 100%;
   padding: 3px 6px;
-  border-radius: 999px;
+  border-radius: 10px;
   background: var(--today-bg);
   color: var(--primary);
   font-weight: 600;
@@ -479,7 +484,7 @@
 .rooms .chips .chip { flex: 1 1 0; min-width: 0; margin: 0 3px 6px; padding-left: 4px; padding-right: 4px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rooms .chips .chip.now { padding-left: 3px; padding-right: 3px; }
 .room-when { margin: 2px 4px 4px; font-size: 14px; font-weight: 600; }
-.chip { padding: 6px 12px; border-radius: 999px; border: 1px solid var(--button-border); font-size: 14px; color: var(--fg); }
+.chip { padding: 6px 12px; border-radius: 10px; border: 1px solid var(--outline); font-size: 14px; color: var(--fg); }
 .chip.on { background: var(--selected-bg); border-color: var(--primary); color: var(--primary); font-weight: 600; }
 /* Идущая сейчас пара в «Аудиториях» — рамкой потолще, видна и при другой выбранной. */
 .chip.now { border: 2px solid var(--primary); padding: 5px 11px; font-weight: 700; }
@@ -494,7 +499,8 @@
 .room-card .nothing { padding: 0; margin-top: 6px; font-size: 13px; }
 .room-free { display: flex; flex-wrap: wrap; margin-bottom: -6px; }
 .room-free .room-chip { margin: 0 5px 6px 0; }
-.room-chip { padding: 3px 8px; border-radius: 8px; background: var(--today-bg); color: var(--primary); font-weight: 600; font-size: 14px; }
+/* Свободный кабинет — зелёным: красный читался как «занято». */
+.room-chip { padding: 3px 8px; border-radius: 10px; background: var(--online-bg); color: var(--online); font-weight: 600; font-size: 14px; }
 .room-busy { padding: 10px 16px; border-bottom: 1px solid var(--bg); font-size: 14px; }
 .room-use { margin-top: 2px; }
 .room-group { font-weight: 500; }

@@ -3,7 +3,7 @@
 
 import { h, actionLink, snackbar, copyText } from './dom.js';
 import { dayTitle, capitalize } from '../time.js';
-import { currentLessonNumber, dayBells, daysWithGaps, freeDay, freeOwnDay, lessonTime, shortLabels, unreadNotes } from '../schedule.js';
+import { currentLessonNumber, dayBells, daySummary, daysWithGaps, freeDay, freeOwnDay, lessonTime, onlyAt, shortLabels, unreadNotes } from '../schedule.js';
 import {
   isCancelled, isKnownWebinar, isOnline, isWebLink, kindName, linkEnd, linkHost, onlineLabel,
   roomLabel, shortenName,
@@ -42,7 +42,8 @@ function dayCard(day, bells, now, teacher, groups, byName, nextFree) {
   var card = h('section', {
     class: 'day' + (isToday ? ' today' : '') + (past ? ' past' : ''),
     'data-day': day.d,
-  }, h('h3', { class: 'day-title' }, dayTitle(day.d, now.date)));
+  }, h('h3', { class: 'day-title' }, dayTitle(day.d, now.date),
+    summaryLine(daySummary(lessons, groups, bells))));
 
   unreadNotes(day).forEach(function (note) {
     card.appendChild(h('p', { class: 'day-note' }, note));
@@ -53,17 +54,15 @@ function dayCard(day, bells, now, teacher, groups, byName, nextFree) {
     if (!unknown) card.appendChild(h('p', { class: 'day-empty' }, freeDay(day, teacher, nextFree, now)));
     return card;
   }
-  // Своих пар нет, а у выбранных групп есть: «пар нет» — над их серыми
-  // строками, как пишет виджет приложения.
-  if (!unknown && groups.length && lessons.every(function (l) { return isForeign(l, groups); })) {
-    card.appendChild(h('p', { class: 'day-empty' }, freeDay(day, teacher, nextFree, now)));
-  }
+  // Своих пар нет, а у выбранных групп есть: это уже сказала сводка под датой
+  // («Пары только у …»), у самих пар подпись не повторяем.
+  var allForeign = groups.length > 0 && lessons.every(function (l) { return isForeign(l, groups); });
   lessons.forEach(function (lesson, index) {
     // Пара только у других групп — не «идёт сейчас»: человек на ней не сидит.
     var foreign = isForeign(lesson, groups);
     // С порядком: у одного номера бывают две пары — подгруппы в разных кабинетах.
     var key = day.d + ':' + lesson.n + ':' + (lesson.gr || (lesson.slots || []).join('-')) + ':' + index;
-    card.appendChild(lessonRow(lesson, bells, lesson.n === current && !isCancelled(lesson) && !foreign, key, groups, byName));
+    card.appendChild(lessonRow(lesson, bells, lesson.n === current && !isCancelled(lesson) && !foreign, key, groups, byName, allForeign));
   });
   // Считаются только свои пары.
   var own = groups.length ? lessons.filter(function (l) { return !isForeign(l, groups); }) : lessons;
@@ -74,11 +73,23 @@ function dayCard(day, bells, now, teacher, groups, byName, nextFree) {
   return card;
 }
 
+/** «09:00–10:30»: начало крупно, конец под ним. */
+function timeBlock(time) {
+  var parts = time.split('–');
+  return h('div', { class: 'time', 'aria-label': time },
+    h('span', { class: 'time-start' }, parts[0]),
+    parts[1] ? h('span', { class: 'time-end' }, parts[1]) : null);
+}
+
+function summaryLine(text) {
+  return text ? h('span', { class: 'day-summary' }, text) : null;
+}
+
 function isForeign(lesson, groups) {
   return groups.length > 0 && (lesson.slots || []).indexOf(0) < 0;
 }
 
-function lessonRow(lesson, bells, isNow, key, groups, byName) {
+function lessonRow(lesson, bells, isNow, key, groups, byName, saidAbove) {
   // Пара только у других выбранных групп: её видно сразу, а не только по
   // значкам — серый фон, приглушённый текст и подпись.
   var foreign = isForeign(lesson, groups);
@@ -93,8 +104,9 @@ function lessonRow(lesson, bells, isNow, key, groups, byName) {
   }
   var kind = kindName(lesson.k);
   var body = h('div', { class: 'lesson-body' },
+    // Чья пара — первой строкой: сначала видно, что она не своя.
+    foreign && !saidAbove ? h('div', { class: 'sub only-at' }, onlyAt(lesson.slots, groups)) : null,
     h('div', { class: 'subject' + (isCancelled(lesson) ? ' cancelled' : '') }, lesson.s),
-    foreign ? h('div', { class: 'sub' }, 'Не у вашей группы') : null,
     h('div', { class: 'lesson-meta' }, place, kind ? h('span', { class: 'kind' }, kind) : null),
     lesson.u ? onlineLink(lesson.u, key) : null,
     // Подпись группы — вместо преподавателя: у преподавателя важно, кому
@@ -106,7 +118,7 @@ function lessonRow(lesson, bells, isNow, key, groups, byName) {
   return h('div', { class: 'lesson' + (isNow ? ' now' : '') + (foreign ? ' foreign' : '') },
     h('div', { class: 'lesson-time' },
       h('div', { class: 'pair' }, lesson.n + ' пара'),
-      time ? h('div', { class: 'time' }, time) : null,
+      time ? timeBlock(time) : null,
       isNow ? nowLabel() : null,
       groups.length ? groupMarks(lesson.slots || [], groups, byName) : null),
     body);
@@ -172,14 +184,15 @@ function onlineLink(url, key) {
       snackbar(ok ? 'Ссылка скопирована' : 'Скопировать не вышло');
     });
   });
+  // Адрес — только чужой, как предупреждение; у площадки колледжа хватает кнопок.
   return h('div', { class: 'online-link' },
-    h('div', { class: 'link-where' + (known ? '' : ' foreign') },
-      known ? null : 'чужой адрес: ',
+    known ? null : h('div', { class: 'link-where foreign' },
+      'чужой адрес: ',
       h('span', { class: 'link-host' }, linkHost(url)),
       // Обычный пробел: перенос — между хостом и хвостом, а не посреди хоста.
       end ? ' ' : null,
       end ? h('span', { class: 'link-end' }, '· …/' + end) : null),
     h('div', { class: 'link-buttons' },
-      isWebLink(url) ? keyed(actionLink('Открыть', url, 'link-button'), 'open-link:' + key) : null,
+      isWebLink(url) ? keyed(actionLink('Открыть', url, 'link-button open'), 'open-link:' + key) : null,
       copy));
 }

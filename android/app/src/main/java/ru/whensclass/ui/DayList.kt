@@ -1,6 +1,16 @@
 package ru.whensclass.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,13 +26,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.launch
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberUpdatedState
@@ -41,11 +53,14 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
 import ru.whensclass.data.DayDto
+import ru.whensclass.data.LessonDto
 import ru.whensclass.data.ScheduleDto
 import ru.whensclass.data.UnreadDay
 import ru.whensclass.widget.collegeToday
 import ru.whensclass.widget.currentLessonNumber
 import ru.whensclass.widget.formatDayTitle
+import ru.whensclass.widget.parseTime
+import ru.whensclass.widget.plural
 
 /**
  * Дни расписания списком. Общий для вкладок «Студентам» и «Преподавателям»:
@@ -62,6 +77,8 @@ fun ScheduleDays(
     header: (@Composable () -> Unit)? = null,
     /** Подписи выбранных групп у пар: названиями или номерами. */
     groupsByName: Boolean = true,
+    /** Полоска дней недели над списком ([WeekStrip]) — у своего расписания. */
+    weekStrip: Boolean = false,
 ) {
     val now = rememberNow(schedule.bellsOn(collegeToday()))
     val days = remember(schedule) { daysWithGaps(schedule) }
@@ -71,7 +88,7 @@ fun ScheduleDays(
     // при создании списка, а не прокруткой после первого кадра: прокрутка
     // успевает показать понедельник и уехать с него на глазах. Дня нет —
     // ближайший к нему ([dayIndex]).
-    val target = startDay ?: today.toString()
+    val target = startDay ?: openingDay(schedule.bellsOn(today), now).toString()
     val opening = remember(days, target) { dayIndex(days, target) + shift }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = opening)
 
@@ -107,7 +124,7 @@ fun ScheduleDays(
     LaunchedEffect(startKey) {
         if (startKey != handledStart) {
             handledStart = startKey
-            wanted = startDay ?: today.toString()
+            wanted = startDay ?: openingDay(schedule.bellsOn(today), now).toString()
         }
     }
     // Человек сам повёл список — ждать обещанного дня больше не надо, иначе
@@ -140,9 +157,73 @@ fun ScheduleDays(
         }
     }
 
+    // Какой день наверху — для выделения в полоске: первый, который виден хотя бы
+    // наполовину; край прошлого дня, торчащий сверху, выделение не перехватывает.
+    val shownDay by remember(days, shift) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val item = info.visibleItemsInfo.firstOrNull {
+                it.index >= shift && it.offset + it.size - maxOf(it.offset, info.viewportStartOffset) >= it.size / 2
+            } ?: info.visibleItemsInfo.lastOrNull { it.index >= shift }
+            item?.let { days.getOrNull(it.index - shift)?.date }
+        }
+    }
+
+    // Нажатый в полоске день держит выделение, пока человек сам не поведёт список:
+    // день у конца списка (его не докрутить до верха) иначе отдавал выделение соседу.
+    var picked by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect {
+            if (it is androidx.compose.foundation.interaction.DragInteraction.Start) picked = null
+        }
+    }
+    val scope = rememberCoroutineScope()
+    // Дни всплывают по очереди один раз — когда список только появился (как на сайте).
+    // Только при первом открытии приложения: при возврате на вкладку список
+    // показывается сразу, иначе переключение вкладок подтормаживало.
+    val appearing = remember { mutableStateOf(!appearedOnce) }
+    // Номер первой видимой строки при появлении — один раз: следить за ним при
+    // листании значило бы перерисовывать каждую карточку на каждом шаге.
+    val firstAtStart = remember { listState.firstVisibleItemIndex }
+    LaunchedEffect(Unit) {
+        appearedOnce = true
+        kotlinx.coroutines.delay(APPEAR_MILLIS)
+        appearing.value = false
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+    if (weekStrip) {
+        WeekStrip(
+            // Лямбдой: день читается внутри полоски, и при листании перерисовывается
+            // только она, а не весь список.
+            shownDay = { (picked ?: shownDay)?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: today },
+            today = today,
+            onPick = { date ->
+                wanted = null
+                val index = dayIndex(days, date.toString())
+                picked = days.getOrNull(index)?.date
+                scope.launch {
+                    // Видимый день — мягкой прокруткой с замедлением в конце; далёкий — как умеет список.
+                    val seen = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index + shift }
+                    if (seen != null) {
+                        listState.animateScrollBy(
+                            seen.offset.toFloat(),
+                            androidx.compose.animation.core.tween(450, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                        )
+                    } else {
+                        listState.animateScrollToItem(index + shift)
+                    }
+                }
+            },
+            onDrag = { delta ->
+                picked = null
+                listState.dispatchRawDelta(-delta)
+            },
+        )
+    }
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxSize().pointerInput(Unit) {
+        modifier = Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
                     awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
@@ -155,12 +236,138 @@ fun ScheduleDays(
     ) {
         header?.let { item(key = "header") { it() } }
         itemsIndexed(days, key = { _, day -> day.date }) { index, day ->
+            Box(modifier = Modifier.appear(appearing.value, index + shift - firstAtStart)) {
             DayCard(
                 day, schedule.bellsOf(day), now, teacher = schedule.isTeacher,
                 groups = schedule.groupNames, groupsByName = groupsByName,
                 nextFree = days.getOrNull(index + 1)?.let { freeOwnDay(it, schedule.groupNames) } == true,
                 idle = idle,
             )
+            }
+        }
+    }
+    }
+}
+
+/** Сколько длится всплытие дней при появлении списка. */
+private const val APPEAR_MILLIS = 700L
+
+/** Дни уже всплывали в этом запуске приложения. */
+private var appearedOnce = false
+
+/**
+ * Всплытие карточки: снизу и из прозрачного, по очереди с шагом 45 мс (motion.css
+ * сайта, `.days.appear`). Только видимые при появлении; потом — как есть.
+ */
+@Composable
+private fun Modifier.appear(active: Boolean, order: Int): Modifier {
+    if (!active || order < 0 || order > 6) return this
+    val progress = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(order * 45L)
+        progress.animateTo(1f, androidx.compose.animation.core.tween(340, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+    }
+    return graphicsLayer {
+        alpha = progress.value
+        translationY = (1f - progress.value) * 16.dp.toPx()
+    }
+}
+
+private val WEEK_NAMES = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+
+/**
+ * Полоска дней недели (week.js сайта): неделя дня, который наверху списка, он же
+ * выделен, точка — сегодня. Выделение — одна плашка, она переезжает от дня к дню.
+ */
+@Composable
+private fun WeekStrip(
+    shownDay: () -> LocalDate,
+    today: LocalDate,
+    onPick: (LocalDate) -> Unit,
+    /** Палец повёл полоску вверх-вниз — листать список под ней. */
+    onDrag: (Float) -> Unit,
+) {
+    val shown = shownDay()
+    val monday = shown.minusDays((shown.dayOfWeek.value - 1).toLong())
+    val index = shown.dayOfWeek.value - 1
+    // Плашка едет только в отрисовке: при листании полоска не пересчитывается на
+    // каждом кадре, а цвет подписи меняется сразу — под плашкой это не видно.
+    val pill = remember { androidx.compose.animation.core.Animatable(index.toFloat()) }
+    LaunchedEffect(index) {
+        pill.animateTo(
+            index.toFloat(),
+            androidx.compose.animation.core.tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        )
+    }
+    val pillColor = MaterialTheme.colorScheme.primary
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 8.dp)
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
+            .padding(4.dp)
+            // Одно касание на всю полоску вместо семи кнопок: при листании
+            // полоска перестраивается дешевле. Чтецу экрана — каждый день отдельно (ниже).
+            .draggable(
+                rememberDraggableState { onDrag(it) },
+                androidx.compose.foundation.gestures.Orientation.Vertical,
+            )
+            .pointerInput(monday) {
+                detectTapGestures { offset ->
+                    val i = (offset.x / (size.width / 7f)).toInt().coerceIn(0, 6)
+                    onPick(monday.plusDays(i.toLong()))
+                }
+            }
+            .drawBehind {
+                val cell = size.width / 7
+                drawRoundRect(
+                    pillColor,
+                    topLeft = androidx.compose.ui.geometry.Offset(cell * pill.value, 0f),
+                    size = androidx.compose.ui.geometry.Size(cell, size.height),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()),
+                )
+            },
+    ) {
+        for (i in 0 until 7) {
+            val date = monday.plusDays(i.toLong())
+            val on = i == index
+            val fg = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics {
+                        contentDescription = "${WEEK_NAMES[i]}, ${date.dayOfMonth}"
+                        onClick(label = "Перейти к дню") { onPick(date); true }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 7.dp),
+                ) {
+                    Text(
+                        WEEK_NAMES[i],
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (on) fg else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        date.dayOfMonth.toString(),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fg,
+                    )
+                }
+                if (date == today) {
+                    // Точка — сегодня.
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 2.dp)
+                            .size(4.dp)
+                            .background(if (on) fg else MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                    )
+                }
+            }
         }
     }
 }
@@ -267,14 +474,18 @@ private fun DayCard(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (isToday) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+        ),
     ) {
         // Прошедший день не выбрасываем, но приглушаем — цветом, а не
         // прозрачностью: при прозрачности контраст падает так, что вчерашнюю
         // аудиторию не прочесть.
         Column {
-            DayHeader(date?.let(::formatDayTitle) ?: day.date, isToday, past)
+            DayHeader(date?.let(::formatDayTitle) ?: day.date, isToday, past, daySummary(day.lessons, groups, bells))
 
             val notes = unreadNotes(day)
             // Свой день не прочитан — «пар нет» тут было бы неправдой.
@@ -295,24 +506,13 @@ private fun DayCard(
                     if (day.absent) absentDay(day.date) else freeDay(day.date, teacher, nextFree, now, idle),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
                 )
             } else {
-                // Своих пар нет, а у выбранных групп есть: «пар нет» — над их
-                // серыми строками, как пишет виджет, иначе беглый взгляд видит
-                // свои пары.
-                if (!unknown && groups.isNotEmpty() && day.lessons.none { 0 in it.slots }) {
-                    Text(
-                        freeDay(day.date, teacher, nextFree, now, idle),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
-                    )
-                    HorizontalDivider()
-                }
-                day.lessons.forEachIndexed { index, lesson ->
-                    // Линия во всю ширину карточки — расписание, а не плитки.
-                    if (index > 0) HorizontalDivider()
+                // Своих пар нет, а у выбранных групп есть: это уже сказала сводка под
+                // датой («Пары только у …»), у самих пар подпись не повторяем.
+                val allForeign = groups.isNotEmpty() && day.lessons.none { 0 in it.slots }
+                day.lessons.forEach { lesson ->
                     // Отменённая пара в своё время — не «идёт сейчас». Пара
                     // только у других групп — тоже: человек на ней не сидит.
                     val foreign = groups.isNotEmpty() && 0 !in lesson.slots
@@ -322,6 +522,7 @@ private fun DayCard(
                         past = past,
                         groups = groups,
                         groupsByName = groupsByName,
+                        saidAbove = allForeign,
                     )
                 }
                 // День, в котором отменили все свои пары.
@@ -368,6 +569,38 @@ internal fun freeDay(
     return phrases[day.dayOfYear % phrases.size]
 }
 
+/**
+ * С какого дня открыть список (openingDay в schedule.js сайта): сегодня, а когда
+ * последний звонок сегодня уже прозвенел — завтра, как «Аудитории».
+ * Сегодняшние пары остаются выше.
+ */
+internal fun openingDay(todayBells: Map<String, List<String>>, now: LocalDateTime): LocalDate {
+    val today = now.toLocalDate()
+    val last = todayBells.keys.mapNotNull { it.toIntOrNull() }.maxOrNull() ?: return today
+    val end = parseTime(todayBells[last.toString()]?.getOrNull(1)) ?: return today
+    return if (!now.toLocalTime().isBefore(end)) today.plusDays(1) else today
+}
+
+/**
+ * Под названием дня: «2 пары · до 12:10» (daySummary в schedule.js сайта). Свои и
+ * не отменённые; считаются номера — две подгруппы в одну пару дают одну.
+ */
+internal fun daySummary(lessons: List<LessonDto>, groups: List<String>, bells: Map<String, List<String>>): String? {
+    val numbers = lessons
+        .filter { !it.isCancelled && (groups.isEmpty() || 0 in it.slots) }
+        .map { it.number }
+        .distinct()
+    if (numbers.isEmpty()) {
+        // Своих пар нет, у других выбранных есть: «Пары только у /2».
+        if (groups.isEmpty()) return null
+        val slots = lessons.filter { !it.isCancelled }.flatMap { it.slots }.filter { it != 0 }.distinct()
+        return if (slots.isEmpty()) null else "Пары т" + onlyAt(slots, groups).drop(1)
+    }
+    val end = bells[numbers.max().toString()]?.getOrNull(1)?.takeIf { it.isNotEmpty() }
+    val count = plural(numbers.size, "пара", "пары", "пар")
+    return if (end != null) "$count · до $end" else count
+}
+
 /** День будний, пришёл с сервера и без своих пар — для «повезло дважды». */
 internal fun freeOwnDay(day: DayDto, groups: List<String>): Boolean {
     val date = runCatching { LocalDate.parse(day.date) }.getOrNull() ?: return false
@@ -401,40 +634,25 @@ private val FREE_STUDENT = listOf("Пар нет. Можно одичать")
 internal const val IDLE_MILLIS = (5 * 60 + 8) * 1000L
 
 @Composable
-private fun DayHeader(title: String, isToday: Boolean, past: Boolean = false) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(
-                if (isToday) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                else MaterialTheme.colorScheme.surfaceVariant
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (isToday) {
-            // Красная метка слева: сегодняшний день находится взглядом сразу.
-            Box(
-                modifier = Modifier
-                    .width(4.dp)
-                    .height(40.dp)
-                    .background(MaterialTheme.colorScheme.primary)
-            )
-        }
+private fun DayHeader(title: String, isToday: Boolean, past: Boolean = false, summary: String? = null) {
+    Column(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp)) {
         Text(
             title.replaceFirstChar { it.uppercase() },
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
             color = when {
                 isToday -> MaterialTheme.colorScheme.primary
                 past -> MaterialTheme.colorScheme.onSurfaceVariant
                 else -> MaterialTheme.colorScheme.onSurface
             },
-            modifier = Modifier.padding(
-                start = if (isToday) 12.dp else 16.dp,
-                end = 16.dp,
-                top = 12.dp,
-                bottom = 12.dp,
-            ),
         )
+        if (summary != null) {
+            Text(
+                summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
     }
 }

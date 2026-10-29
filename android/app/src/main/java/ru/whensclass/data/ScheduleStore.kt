@@ -165,6 +165,13 @@ class ScheduleStore(private val context: Context) {
         }
     }
 
+    /** Тихие часы: изменения лежат в [pendingChanges] и ждут утра ([quietHours]). */
+    suspend fun changesHeld(): Boolean = context.dataStore.data.first()[KEY_CHANGES_HELD] != null
+
+    suspend fun setChangesHeld(held: Boolean) {
+        context.dataStore.edit { if (held) it[KEY_CHANGES_HELD] = "1" else it.remove(KEY_CHANGES_HELD) }
+    }
+
     /** О каком сбое (по его `since`) телефон уже сказал уведомлением. */
     suspend fun staleNotifiedFor(): String? = context.dataStore.data.first()[KEY_STALE_NOTIFIED]
 
@@ -263,6 +270,28 @@ class ScheduleStore(private val context: Context) {
 
     suspend fun setAnnouncedVersion(code: Int) {
         context.dataStore.edit { it[KEY_UPDATE_ANNOUNCED] = code.toString() }
+    }
+
+    /** Сборка, отданная установщику из приложения: после замены сказать, что встала. */
+    suspend fun setInstalling(code: Int) {
+        context.dataStore.edit { it[KEY_INSTALL_PENDING] = code.toString() }
+    }
+
+    /** Ждали эту сборку — забыть ожидание; true — её и ставили из приложения. */
+    suspend fun takeInstalling(code: Int): Boolean {
+        var mine = false
+        context.dataStore.edit {
+            mine = it[KEY_INSTALL_PENDING]?.toIntOrNull() == code
+            it.remove(KEY_INSTALL_PENDING)
+        }
+        return mine
+    }
+
+    /** Чем кончилась последняя установка из приложения — для «Сведений для отчёта». */
+    suspend fun lastInstall(): String? = context.dataStore.data.first()[KEY_LAST_INSTALL]
+
+    suspend fun setLastInstall(text: String) {
+        context.dataStore.edit { it[KEY_LAST_INSTALL] = text }
     }
 
     /** Сообщать ли об изменениях в расписании. */
@@ -370,6 +399,7 @@ class ScheduleStore(private val context: Context) {
             it.remove(KEY_GENERATED_AT)
             it.remove(KEY_FETCHED_AT)
             it.remove(KEY_PENDING_CHANGES)
+            it.remove(KEY_CHANGES_HELD)
         }
     }
 
@@ -441,6 +471,7 @@ class ScheduleStore(private val context: Context) {
             it.remove(KEY_FETCHED_AT)
             // Непрочитанные изменения — про прежнюю группу: к новым не копить.
             it.remove(KEY_PENDING_CHANGES)
+            it.remove(KEY_CHANGES_HELD)
             // Остальные выбранные группы к своей не привязаны и остаются —
             // кроме новой своей: дважды одну группу не показываем.
             val extras = readExtras(it)
@@ -472,6 +503,13 @@ class ScheduleStore(private val context: Context) {
 
     suspend fun setGroupsByName(byName: Boolean) {
         context.dataStore.edit { it[KEY_GROUP_LABELS] = if (byName) "names" else "numbers" }
+    }
+
+    /** Плашку о канале новостей уже видели (открыли канал или закрыли её). */
+    val channelSeen: Flow<Boolean> = context.dataStore.data.map { it[KEY_CHANNEL_SEEN] == "1" }
+
+    suspend fun setChannelSeen() {
+        context.dataStore.edit { it[KEY_CHANNEL_SEEN] = "1" }
     }
 
     /**
@@ -676,31 +714,15 @@ class ScheduleStore(private val context: Context) {
     }
 
     /**
-     * Сколько раз приложение ответило вместо таблицы колледжа. Два счётчика:
-     * приложение человек открывает сам, а виджет отвечает и без него.
+     * Сколько раз приложение ответило вместо таблицы колледжа: открытия и
+     * возвращения к нему. Перерисовки виджетов не в счёт — смотрел ли на них
+     * кто-то, не узнать.
      */
     suspend fun countOpen() = bump(KEY_TALLY_OPENS)
-
-    /**
-     * Показ виджета — не чаще раза в три часа: технические перерисовки
-     * (звонок, полночь, часовой заход) набирали бы десятки в сутки, даже если
-     * на телефон никто не смотрел.
-     */
-    suspend fun countWidgetDraw() {
-        val now = System.currentTimeMillis()
-        var due = false
-        context.dataStore.edit {
-            val last = it[KEY_DRAW_COUNTED]?.toLongOrNull()
-            due = last == null || now - last >= DRAW_COUNT_GAP_MILLIS
-            if (due) it[KEY_DRAW_COUNTED] = now.toString()
-        }
-        if (due) bump(KEY_TALLY_DRAWS)
-    }
 
     suspend fun tally(): Tally = context.dataStore.data.first().let {
         Tally(
             opens = it[KEY_TALLY_OPENS]?.toLongOrNull() ?: 0L,
-            draws = it[KEY_TALLY_DRAWS]?.toLongOrNull() ?: 0L,
             since = it[KEY_TALLY_SINCE]?.toLongOrNull() ?: 0L,
         )
     }
@@ -715,8 +737,8 @@ class ScheduleStore(private val context: Context) {
         }
     }
 
-    /** Счёт ответов: открытия приложения, перерисовки виджетов и с какого дня. */
-    data class Tally(val opens: Long, val draws: Long, val since: Long)
+    /** Счёт ответов: открытия приложения и с какого дня. */
+    data class Tally(val opens: Long, val since: Long)
 
     data class WidgetState(
         val groupName: String?,
@@ -740,6 +762,7 @@ class ScheduleStore(private val context: Context) {
         val KEY_LISTS_AT = stringPreferencesKey("lists_at")
         val KEY_GITHUB_AT = stringPreferencesKey("github_at")
         val KEY_PENDING_CHANGES = stringPreferencesKey("pending_changes")
+        val KEY_CHANGES_HELD = stringPreferencesKey("changes_held")
         val KEY_UNREACHABLE_SINCE = stringPreferencesKey("unreachable_since")
         val KEY_GONE_SINCE = stringPreferencesKey("gone_since")
         val KEY_GONE = stringPreferencesKey("gone")
@@ -749,20 +772,18 @@ class ScheduleStore(private val context: Context) {
         val KEY_EXTRA_GROUPS = stringPreferencesKey("extra_groups")
         val KEY_EXTRA_SCHEDULES = stringPreferencesKey("extra_schedules")
         val KEY_GROUP_LABELS = stringPreferencesKey("group_labels")
+        val KEY_CHANNEL_SEEN = stringPreferencesKey("channel_seen")
         val KEY_WINDOW_FROM = stringPreferencesKey("window_from")
         val KEY_GROUP2_GONE_SINCE = stringPreferencesKey("group2_gone_since")
         val KEY_GROUP2_GONE = stringPreferencesKey("group2_gone")
         val KEY_UNREACHABLE_LAST = stringPreferencesKey("unreachable_last")
         val KEY_UNREACHABLE_RUN = stringPreferencesKey("unreachable_run")
-        val KEY_DRAW_COUNTED = stringPreferencesKey("draw_counted")
         /**
          * Неудачи, разделённые таким перерывом, — не одна беда. Три часа, а не
          * час: фоновый заход бывает раз в час с хвостиком, и при часе цепочка
          * рвалась бы каждый раз.
          */
         val UNREACHABLE_STREAK_GAP: java.time.Duration = java.time.Duration.ofHours(3)
-        /** Счёт показов виджета — не чаще раза в столько. */
-        const val DRAW_COUNT_GAP_MILLIS = 3L * 60 * 60 * 1000
         val KEY_GROUP_NAME = stringPreferencesKey("group_name")
         val KEY_SCHEDULE = stringPreferencesKey("schedule_json")
         val KEY_GROUPS = stringPreferencesKey("groups_json")
@@ -779,6 +800,8 @@ class ScheduleStore(private val context: Context) {
         val KEY_GROUP2_NAME = stringPreferencesKey("group2_name")
         val KEY_NOTIFY_UPDATES = stringPreferencesKey("notify_updates")
         val KEY_UPDATE_ANNOUNCED = stringPreferencesKey("update_announced")
+        val KEY_INSTALL_PENDING = stringPreferencesKey("install_pending")
+        val KEY_LAST_INSTALL = stringPreferencesKey("last_install")
         val KEY_NOTIFY_BEFORE = stringPreferencesKey("notify_before")
         val KEY_NOTIFY_ON = stringPreferencesKey("notify_on")
         val KEY_NOTIFY_CHANGES = stringPreferencesKey("notify_changes")
@@ -790,7 +813,6 @@ class ScheduleStore(private val context: Context) {
         val KEY_TEACHER_ID = stringPreferencesKey("teacher_id")
         val KEY_TEACHER_NAME = stringPreferencesKey("teacher_name")
         val KEY_TALLY_OPENS = stringPreferencesKey("tally_opens")
-        val KEY_TALLY_DRAWS = stringPreferencesKey("tally_draws")
         val KEY_TALLY_SINCE = stringPreferencesKey("tally_since")
         val KEY_SERVER_STATUS = stringPreferencesKey("server_status")
         val KEY_SOURCE_URL = stringPreferencesKey("source_url")

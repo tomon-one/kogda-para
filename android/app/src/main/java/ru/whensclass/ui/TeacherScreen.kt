@@ -134,6 +134,7 @@ fun TeacherScreen(
                 modifier = Modifier.weight(1f),
                 startDay = startDay,
                 startKey = startKey,
+                weekStrip = true,
             )
             TextButton(
                 onClick = { browsing = true },
@@ -221,7 +222,7 @@ fun TeacherScreen(
             label = { Text(searchLabel) },
             trailingIcon = { ClearSearch(query) { query = "" } },
             singleLine = true,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         )
 
@@ -364,6 +365,7 @@ private fun ChosenTeacher(
                 ScheduleDays(
                     schedule = schedule,
                     today = rememberToday(),
+                    weekStrip = true,
                 )
             }
         }
@@ -392,7 +394,7 @@ private fun TeacherRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surface),
     ) {
             Column(

@@ -11,9 +11,9 @@ import {
   shiftColumn, shortenName, tileLabel,
 } from '../assets/js/format.js';
 import {
-  bellsOn, cleanSchedule, combineGroups, currentLessonNumber, dayBells, dayIndex, daysWithGaps, freeDay, freeOwnDay,
+  bellsOn, cleanSchedule, combineGroups, currentLessonNumber, dayBells, dayIndex, daySummary, openingDay, daysWithGaps, freeDay, freeOwnDay,
   lessonTime, ownOnly,
-  shortLabels, subgroupsOf, unreadNotes, windowMark,
+  onlyAt, shortLabels, subgroupsOf, unreadNotes, windowMark,
 } from '../assets/js/schedule.js';
 import { letterOf, lettered, matchesQuery } from '../assets/js/search.js';
 
@@ -256,6 +256,12 @@ test('другие группы: склейка, значки, подгрупп�
   // Подписи у пар: подгруппы той же группы, что своя, — коротко.
   assert.deepEqual(shortLabels(['ИСП-924/1', 'ИСП-924/2', 'ИСП-925/1']), ['/1', '/2', 'ИСП-925/1']);
   assert.deepEqual(shortLabels(['ДИ-926', 'ИСП-924/2']), ['ДИ-926', 'ИСП-924/2']);
+  // Пара не у своей — у кого именно; длинный список не влез бы в строку.
+  const four = ['ИСП-924/1', 'ИСП-924/2', 'ИСП-924/3', 'ИСП-924/4'];
+  assert.equal(onlyAt([3], four), 'Только у /4');
+  assert.equal(onlyAt([3, 1], four), 'Только у /2, /4');
+  assert.equal(onlyAt([1], ['ДИ-926', 'БД-1125']), 'Только у БД-1125');
+  assert.equal(onlyAt([1, 2, 3], ['ДИ-926', 'БД-1125', 'ИСП-924/2', 'ПК-926']), 'Только у других групп');
   // Снимок до веб-0.2.0 лежал склеенным с подписями — свои обратно.
   const old = { g: 'isp-924-1', gn: 'ИСП-924/1', days: [{ d: '2026-09-28', l: [
     { n: 1, s: 'Физика', r: '101' },
@@ -324,4 +330,29 @@ test('дни пересдачи: один день с днём недели, д�
   assert.equal(dayRange('2026-10-16', '2026-10-16'), '16 октября, пятница');
   assert.equal(dayRange('2026-10-12', '2026-10-23'), '12–23 октября');
   assert.equal(dayRange('2026-10-28', '2026-11-03'), '28 октября – 3 ноября');
+});
+
+test('сводка дня: свои неотменённые пары по номерам и конец последней', () => {
+  const bells = { 1: ['09:00', '10:30'], 2: ['10:40', '12:10'], 5: ['16:00', '17:30'] };
+  assert.equal(daySummary([{ n: 1, s: 'А' }, { n: 2, s: 'Б' }], [], bells), '2 пары · до 12:10');
+  // Две подгруппы в одну пару — одна пара; отменённая не считается.
+  assert.equal(daySummary([{ n: 1, s: 'А' }, { n: 1, s: 'Б' }, { n: 2, s: 'В', x: 1 }], [], bells), '1 пара · до 10:30');
+  // Чужие (только у других выбранных групп) — не свои.
+  assert.equal(daySummary([{ n: 1, s: 'А', slots: [0] }, { n: 5, s: 'Б', slots: [1] }], ['А', 'Б'], bells), '1 пара · до 10:30');
+  // Конца в сетке нет — только счёт; своих нет — ничего.
+  assert.equal(daySummary([{ n: 3, s: 'А' }], [], bells), '1 пара');
+  assert.equal(daySummary([{ n: 1, s: 'А', x: 1 }], [], bells), null);
+  assert.equal(daySummary([], [], bells), null);
+  // Своих нет, у другой выбранной есть — чья.
+  assert.equal(daySummary([{ n: 1, s: 'А', slots: [1] }], ['ИСП-924/1', 'ИСП-924/2'], bells), 'Пары только у /2');
+});
+
+test('открыть список: сегодня, после последнего звонка — завтра', () => {
+  const bells = { 1: ['09:00', '10:30'], 6: ['17:40', '19:10'] };
+  const at = (h, m) => ({ date: '2026-10-29', sec: h * 3600 + m * 60 });
+  assert.equal(openingDay(bells, at(12, 0)), '2026-10-29');
+  assert.equal(openingDay(bells, at(19, 9)), '2026-10-29');
+  assert.equal(openingDay(bells, at(19, 10)), '2026-10-30');
+  // Сетки нет — сегодня.
+  assert.equal(openingDay({}, at(23, 0)), '2026-10-29');
 });

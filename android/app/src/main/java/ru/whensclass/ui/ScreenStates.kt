@@ -1,6 +1,12 @@
 package ru.whensclass.ui
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,8 +55,9 @@ internal fun ServerBroken(
 ) {
     val context = LocalContext.current
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -107,8 +114,9 @@ internal fun Unsupported(
         "На экране — то, что пришло раньше.",
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -131,6 +139,53 @@ internal fun Unsupported(
 }
 
 /**
+ * Один раз, когда расписание уже выбрано: у приложения есть канал новостей.
+ * И кнопка, и крестик убирают плашку насовсем.
+ */
+@Composable
+internal fun ChannelNotice(onDone: () -> Unit) {
+    val context = LocalContext.current
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Канал новостей",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onDone) {
+                    Icon(Icons.Default.Close, contentDescription = "Закрыть")
+                }
+            }
+            Text(
+                "У «Когда пара?» есть канал в Telegram: обновления, сбои и их починка.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(end = 10.dp),
+            )
+            ActionButton(
+                label = "Открыть канал",
+                onClick = {
+                    openLink(context, CHANNEL_URL)
+                    onDone()
+                },
+                modifier = Modifier.fillMaxWidth().padding(end = 10.dp),
+            )
+        }
+    }
+}
+
+internal const val CHANNEL_URL = "https://t.me/kogda_para_news"
+
+/**
  * Плашка «группы в таблице больше нет»: сервер отвечает 404 при здоровом
  * состоянии — группу переименовали, разделили или убрали, и старый
  * идентификатор больше ни на что не указывает. Выход один — выбрать заново.
@@ -138,8 +193,9 @@ internal fun Unsupported(
 @Composable
 internal fun Gone(groupName: String, teacherMode: Boolean, onRepick: () -> Unit) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -172,9 +228,6 @@ private const val SHEET_SECONDS = 8
 /**
  * Счёт ответов: сколько раз таблицу открывать не пришлось. Прячется под
  * долгим нажатием на название группы, нарочно без подсказки.
- *
- * Два счётчика показаны отдельно ([ScheduleStore.countOpen]): виджет
- * отвечает и без человека.
  */
 @Composable
 internal fun TallyDialog(loadTally: suspend () -> ScheduleStore.Tally, onDismiss: () -> Unit) {
@@ -184,8 +237,6 @@ internal fun TallyDialog(loadTally: suspend () -> ScheduleStore.Tally, onDismiss
     // поломкой.
     val counted = tally ?: return
 
-    // Крупное число — только открытия приложения: виджеты перерисовываются и
-    // тогда, когда на них никто не смотрит.
     val total = counted.opens
     val seconds = total * SHEET_SECONDS
     val spent = if (seconds < 60) {
@@ -206,9 +257,7 @@ internal fun TallyDialog(loadTally: suspend () -> ScheduleStore.Tally, onDismiss
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Столько раз вместо неё ответило приложение. Виджеты сверх того " +
-                        "перерисовывались ${plural(counted.draws.toInt(), "раз", "раза", "раз")} — " +
-                        "смотрели на них или нет.",
+                    "Столько раз вместо неё ответило приложение.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -238,7 +287,7 @@ internal fun TallyDialog(loadTally: suspend () -> ScheduleStore.Tally, onDismiss
 internal fun tallySince(day: LocalDate, today: LocalDate): String = when (day) {
     today -> "с сегодняшнего дня"
     today.minusDays(1) -> "со вчерашнего дня"
-    else -> "с " + day.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM", java.util.Locale("ru")))
+    else -> "с " + day.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM", java.util.Locale.forLanguageTag("ru")))
 }
 
 

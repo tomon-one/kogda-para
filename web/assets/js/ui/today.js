@@ -6,6 +6,7 @@ import { dayCards } from './days.js';
 import { othersList } from './lists.js';
 import { retakesActive, retakesView } from './retakes.js';
 import { roomsView } from './rooms.js';
+import { weekStrip } from './week.js';
 import { formatDurationLong, formatFetchedAt, formatSince, plural, tallySince } from '../time.js';
 import { sheetLink } from '../format.js';
 import { STATUS_UNREACHABLE } from '../repo.js';
@@ -14,6 +15,8 @@ import { STATUS_UNREACHABLE } from '../repo.js';
 var SOON = {
   exams: ['Экзамены', 'Появятся к сессии — колледж выкладывает их в декабре'],
 };
+
+var CHANNEL_URL = 'https://t.me/kogda_para_news';
 
 /** За сколько грузится таблица колледжа. Перемерено 8 сентября 2026 года. */
 var SHEET_SECONDS = 8;
@@ -38,11 +41,14 @@ export function mainScreen(app) {
   // узнать и те, кто вкладку не открывал.
   app.loadRetakes(false);
   var live = retakesActive(app.state.retakes, app.now().date);
+  // Полоска дней — у своего расписания, когда оно есть.
+  var strip = !route.kind && app.saved() ? weekStrip(app.scrollTarget(), app.now().date) : null;
   var head = h('div', { class: 'head' }, topbar(app, own), tabs(app, tab, teacherMode),
     live ? secondTabs(app, tab, true) : null);
   var content = h('main', { class: 'content' });
+  // Полоска — под вторым рядом вкладок, как в приложении, и прилипает под шапкой.
   var screen = h('div', { class: 'screen main' + (teacherMode && !route.kind ? ' with-bottom' : '') },
-    head, live ? null : secondTabs(app, tab, false), content);
+    head, live ? null : secondTabs(app, tab, false), strip, content);
 
   // Сбой и пропажа — на любой вкладке, как в приложении: иначе чужое
   // расписание во время сбоя выглядело бы свежим. На своём — у сегодняшнего
@@ -216,6 +222,25 @@ function plates(app) {
         ? 'Её пары не показываются и вернутся сами, когда она появится. Если её переименовали — выберите заново в настройках.'
         : 'Их пары не показываются и вернутся сами, когда они появятся. Если их переименовали — выберите заново в настройках.'),
       actionButton('Настройки', function () { app.go('settings'); })));
+  }
+  // Один раз, когда расписание уже выбрано: у сайта есть канал новостей.
+  // И кнопка, и крестик убирают плашку насовсем.
+  if (own && !app.channelSeen()) {
+    var channel = actionLink('Открыть канал', CHANNEL_URL);
+    channel.addEventListener('click', function () { app.setChannelSeen(); });
+    out.push(h('div', { class: 'plate' },
+      h('div', { class: 'plate-head' },
+        h('div', { class: 'plate-title' }, 'Канал новостей'),
+        h('button', { type: 'button', class: 'icon-button dialog-close', 'aria-label': 'Закрыть',
+          onclick: function () { app.setChannelSeen(); } }, icon('close'))),
+      h('div', { class: 'plate-text' }, 'У «Когда пара?» есть канал в Telegram: обновления, сбои и их починка.'),
+      channel));
+  }
+  // Без сети — сказать, что на экране не обновится: сам сбой сервера тут ни при чём.
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    out.push(h('div', { class: 'plate' },
+      h('div', { class: 'plate-title' }, 'Нет сети'),
+      h('div', { class: 'plate-text' }, 'Расписание не обновляется. На экране — последнее, что было скачано.')));
   }
   if (app.serverBroken()) {
     var server = app.server();

@@ -25,6 +25,9 @@
   --foreign-bg: rgba(0, 0, 0, 0.05);
   --selected-bg: rgba(194, 3, 2, 0.16);
   --button-border: rgba(194, 3, 2, 0.4);
+  --online: #086b35;
+  --tile: #f4f5f7;
+  --online-bg: rgba(8, 107, 53, 0.12);
   --divider: #e2e3e5;
   --outline: #808387;
   --overlay: rgba(0, 0, 0, 0.45);
@@ -47,6 +50,9 @@
     --foreign-bg: rgba(255, 255, 255, 0.07);
     --selected-bg: rgba(255, 107, 112, 0.18);
     --button-border: rgba(255, 107, 112, 0.35);
+    --online: #4cc38a;
+    --tile: #1c1c1c;
+    --online-bg: rgba(76, 195, 138, 0.14);
     --divider: #262626;
     --outline: #6e6e6e;
     --overlay: rgba(0, 0, 0, 0.65);
@@ -69,6 +75,9 @@
   --foreign-bg: rgba(255, 255, 255, 0.07);
   --selected-bg: rgba(255, 107, 112, 0.18);
   --button-border: rgba(255, 107, 112, 0.35);
+  --online: #4cc38a;
+  --tile: #1c1c1c;
+  --online-bg: rgba(76, 195, 138, 0.14);
   --divider: #262626;
   --outline: #6e6e6e;
   --overlay: rgba(0, 0, 0, 0.65);
@@ -82,7 +91,7 @@ html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   /* Фокус с клавиатуры не прячется под липкой шапкой. */
-  scroll-padding-top: 120px;
+  scroll-padding-top: 180px;
   /* Место под полосу прокрутки — всегда: окно запрещает прокрутку страницы,
      и без запаса полоса пропадала бы, а страница съезжала вбок. */
   scrollbar-gutter: stable;
@@ -239,6 +248,68 @@ p a, .point a { text-decoration: underline; }
 /* ——— вкладки ——— */
 
 .tabs { display: flex; }
+
+/* Полоска дней недели под вкладками (ui/week.js): общая подложка, выделение —
+   одна плашка, которая переезжает (--i — номер дня). */
+.week-strip {
+  position: -webkit-sticky;
+  position: sticky;
+  top: var(--head-h, 0);
+  z-index: 9;
+  display: flex;
+  margin: 6px 12px 8px;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--surface);
+  /* Поля полоски — фоном страницы: дни не просвечивают по краям, когда едут под ней. */
+  box-shadow: 0 0 0 6px var(--bg);
+}
+
+.week-pill {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc((100% - 8px) / 7);
+  border-radius: 10px;
+  background: var(--primary);
+  opacity: 0;
+  transform: translateX(calc(var(--i, 0) * 100%));
+}
+
+.week-strip.marked .week-pill { opacity: 1; }
+
+.week-day {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0 7px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  text-align: center;
+  position: relative;
+}
+
+.week-name { display: block; font-size: 11px; color: var(--muted); }
+.week-num { display: block; font-size: 16px; font-weight: 600; line-height: 20px; }
+
+.week-day.on { color: var(--on-primary); }
+.week-day.on .week-name { color: var(--on-primary); }
+
+/* Точка — сегодня. */
+.week-day.today::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: var(--primary);
+}
+
+.week-day.today.on::after { background: var(--on-primary); }
 
 .tab {
   flex: 1;

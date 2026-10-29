@@ -1,7 +1,6 @@
 package ru.whensclass.data
 
 import android.content.Context
-import androidx.glance.appwidget.GlanceAppWidgetManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -22,9 +21,6 @@ import kotlinx.serialization.json.Json
 import ru.whensclass.BuildConfig
 import ru.whensclass.notify.LessonAlarms
 import ru.whensclass.notify.Notifications
-import ru.whensclass.widget.NextLessonWidget
-import ru.whensclass.widget.ScheduleWidget
-import ru.whensclass.widget.WeekWidget
 import ru.whensclass.work.MidnightUpdater
 
 class ScheduleRepository(
@@ -110,12 +106,31 @@ class ScheduleRepository(
             .filter { it.day in soon }
         if (changes.isEmpty()) return
 
-        // Непрочитанное прежнее не затираем — дописываем ([ScheduleStore.pendingChanges]).
-        // Прочитанное или смахнутое — начинаем заново.
-        val pending = if (Notifications.changesShown(context)) store.pendingChanges() else emptyList()
+        // Непрочитанное прежнее и придержанное на ночь не затираем — дописываем
+        // ([ScheduleStore.pendingChanges]). Прочитанное или смахнутое — начинаем заново.
+        val held = store.changesHeld()
+        val pending = if (held || Notifications.changesShown(context)) store.pendingChanges() else emptyList()
         val lines = mergeChanges(pending, changes.map { it.day to it.text }, today)
         store.putPendingChanges(lines)
+        if (quietHours(ru.whensclass.widget.collegeNow())) {
+            store.setChangesHeld(true)
+            return
+        }
+        if (held) store.setChangesHeld(false)
+        showChanges(lines)
+    }
 
+    /** Ночь кончилась — придержанное одним уведомлением ([quietHours]). */
+    private suspend fun releaseHeldChanges() {
+        if (!store.changesHeld() || quietHours(ru.whensclass.widget.collegeNow())) return
+        store.setChangesHeld(false)
+        if (!store.notifyChangesEnabled()) return
+        val lines = mergeChanges(store.pendingChanges(), emptyList(), ru.whensclass.widget.collegeToday())
+        store.putPendingChanges(lines)
+        if (lines.isNotEmpty()) showChanges(lines)
+    }
+
+    private fun showChanges(lines: List<Pair<String, String>>) {
         // День — словами и датой, а не «Завтра»: уведомление висит в шторке до
         // утра, и наутро «Завтра» читалось бы как послезавтра. Снимается само
         // к концу последнего дня, о котором говорит.
@@ -179,20 +194,7 @@ class ScheduleRepository(
 
     private suspend fun updateWidgets() {
         ru.whensclass.widget.redrawWidgets(context)
-        // Считаем, только когда виджет и правда стоит на экране: перерисовка
-        // пустого места — не показ. Счётчик — не повод падать: при забитой
-        // памяти запись бросает, а виджеты уже перерисованы.
-        if (widgetsPlaced()) runCatching { store.countWidgetDraw() }
     }
-
-    private suspend fun widgetsPlaced(): Boolean = runCatching {
-        val manager = GlanceAppWidgetManager(context)
-        listOf(
-            ScheduleWidget::class.java,
-            WeekWidget::class.java,
-            NextLessonWidget::class.java,
-        ).any { manager.getGlanceIds(it).isNotEmpty() }
-    }.getOrDefault(false)
 
     /**
      * Расписания остальных выбранных групп — разом. Не достучались до какой-то
@@ -505,6 +507,7 @@ class ScheduleRepository(
         val subject = asked.id
         val extraGroups = if (teacherMode) emptyList() else store.currentExtraGroups().filter { it.id in asked.extras }
         if (subject == null) return@withContext RefreshResult.NoGroup
+        releaseHeldChanges()
         // Неделя — одна на весь заход: иначе запрос через полночь воскресенья
         // записал бы окно прошлой недели с меткой новой.
         val from = weekStart()
