@@ -14,6 +14,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -99,6 +100,9 @@ internal fun App(
     val shownSchedule by container.repository.shownSchedule.collectAsState(initial = null)
     val fetchedAt by container.repository.fetchedAt.collectAsState(initial = 0L)
     val storedTheme by container.store.theme.collectAsState(initial = "system")
+    // Null — ещё не прочитано: первый кадр иначе мелькал бы обычной тёмной.
+    val glowStored by container.store.glow.collectAsState(initial = null)
+    val glow = glowStored == true
     val welcomeSeen by container.store.welcomeSeen.collectAsState(initial = true)
     val loaded by container.store.loaded.collectAsState(initial = false)
     val notifyBefore by container.store.notifyBefore
@@ -378,14 +382,20 @@ internal fun App(
         }
     }
 
-    MaterialTheme(colorScheme = if (dark) DarkScheme else LightScheme) {
+    val scheme = when {
+        glow && dark -> GlassDarkScheme
+        glow -> GlassLightScheme
+        dark -> DarkScheme
+        else -> LightScheme
+    }
+    MaterialTheme(colorScheme = scheme) {
         Surface(
-            modifier = Modifier.fillMaxSize(),
+            modifier = if (glow) Modifier.fillMaxSize().drawBehind { glowBackdrop(dark) } else Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
         ) {
             // Пустой фон, пока настройки читаются с диска: это доли секунды,
             // но без него успевает мелькнуть чужой экран.
-            if (!loaded) return@Surface
+            if (!loaded || glowStored == null) return@Surface
             val screenStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
             // Экраны сменяются со сдвигом: вглубь — справа налево, назад —
@@ -475,6 +485,8 @@ internal fun App(
                         groupName = chosenName,
                         teacherMode = teacherMode,
                         theme = theme,
+                        glow = glow,
+                        onGlow = { on -> scope.launch { container.store.setGlow(on) } },
                         update = update,
                         installing = installing,
                         notifyBefore = notifyBefore,
@@ -622,6 +634,7 @@ internal fun App(
                         loadTally = { container.store.tally() },
                         serverBroken = serverStatus != "ok",
                         unreachable = serverStatus == ru.whensclass.data.STATUS_UNREACHABLE,
+                        editing = serverStatus == ru.whensclass.data.STATUS_EDITING,
                         unsupported = serverStatus == ru.whensclass.data.STATUS_UNSUPPORTED,
                         sourceUrl = tableUrl,
                         serverSince = serverSince,

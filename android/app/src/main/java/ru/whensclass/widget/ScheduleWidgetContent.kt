@@ -54,6 +54,7 @@ fun ScheduleWidgetContent(
     done: Boolean = false,
     failed: Boolean = false,
     serverBroken: Boolean = false,
+    editing: Boolean = false,
     gone: Boolean = false,
     unsupported: Boolean = false,
     sourceUrl: String? = null,
@@ -92,6 +93,7 @@ fun ScheduleWidgetContent(
             done,
             failed,
             serverBroken,
+            editing,
             gone,
             unsupported,
             // Пары дня прежние или неполные: сервер его не прочитал. Пустой
@@ -114,7 +116,7 @@ fun ScheduleWidgetContent(
             today == null -> {
                 val missing = missingDay(
                     schedule, day, serverBroken, checked = checkedToday(fetchedAt, now.toLocalDate()),
-                    unsupported = unsupported,
+                    unsupported = unsupported, editing = editing,
                 )
                 // К своей колонке и к этому дню, а не в книгу целиком.
                 val link = sheetLink(schedule, day, sourceUrl)
@@ -144,9 +146,14 @@ fun ScheduleWidgetContent(
                 colors, open = actionStartActivity(openDay(context, day)),
             )
             else -> {
-                // Сводка дня, как на экране: «2 пары · до 12:10». На низком виджете
-                // места под неё нет — пары важнее.
+                // Сводка дня, как на экране: «2 пары · до 12:10». Пары важнее: на
+                // низком виджете и там, где строка сводки отняла бы пару, её нет.
+                val summaryHeight = (4 + 15 * fit.scale).dp
                 val summary = if (fit.dense) null else ru.whensclass.ui.daySummary(today.lessons, schedule.groupNames, schedule.bellsOf(today))
+                    ?.takeIf {
+                        pairsShown(size.height, summaryHeight, fit, today.lessons.size) >=
+                            minOf(today.lessons.size, maxOf(1, pairsShown(size.height, 0.dp, fit, today.lessons.size)))
+                    }
                 if (summary != null) {
                     Text(
                         summary,
@@ -163,7 +170,7 @@ fun ScheduleWidgetContent(
                     fit,
                     colors,
                     modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
-                    reserved = if (summary != null) (4 + 15 * fit.scale).dp else 0.dp,
+                    reserved = if (summary != null) summaryHeight else 0.dp,
                 )
             }
         }
@@ -204,6 +211,7 @@ private fun Header(
     done: Boolean,
     failed: Boolean,
     serverBroken: Boolean,
+    editing: Boolean,
     gone: Boolean,
     unsupported: Boolean,
     unread: Boolean,
@@ -284,7 +292,7 @@ private fun Header(
                         // Сбой показываем и тогда, когда пары на экране есть:
                         // снимок прежний. Коротко — подробности на плашке в
                         // приложении.
-                        serverBroken -> " · сбой"
+                        serverBroken -> if (editing) " · правка таблицы" else " · сбой"
                         done -> " · обновлено"
                         else -> " · " + formatFetchedShort(fetchedAt, nowMillis)
                     },
@@ -292,7 +300,7 @@ private fun Header(
                     style = TextStyle(
                         fontSize = 11.sp,
                         color = when {
-                            failed || serverBroken || gone || unsupported -> colors.error
+                            failed || (serverBroken && !editing) || gone || unsupported -> colors.error
                             busy || done -> colors.accent
                             else -> colors.textDim
                         },

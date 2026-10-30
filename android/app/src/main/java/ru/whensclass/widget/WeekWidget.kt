@@ -89,6 +89,7 @@ class WeekWidget : GlanceAppWidget() {
                     currentState(ScheduleWidget.KEY_DONE) == true,
                     currentState(ScheduleWidget.KEY_FAILED) == true,
                     state?.serverBroken == true,
+                    state?.editing == true,
                     state?.gone == true,
                     state?.unsupported == true,
                     colors,
@@ -110,7 +111,7 @@ class WeekWidget : GlanceAppWidget() {
                         val missing = missingDay(
                             schedule, today, state?.serverBroken == true, week = true,
                             checked = checkedToday(state?.fetchedAt ?: 0L, today),
-                            unsupported = state?.unsupported == true,
+                            unsupported = state?.unsupported == true, editing = state?.editing == true,
                         )
                         MissingHint(
                             missing.text, colors,
@@ -145,6 +146,7 @@ private fun Header(
     done: Boolean,
     failed: Boolean,
     serverBroken: Boolean,
+    editing: Boolean,
     gone: Boolean,
     unsupported: Boolean,
     colors: Palette,
@@ -194,7 +196,7 @@ private fun Header(
                         // Пропажа и сбой — как в дневном виджете.
                         gone -> " · нет в таблице"
                         unsupported -> " · обновите приложение"
-                        serverBroken -> " · сбой"
+                        serverBroken -> if (editing) " · правка таблицы" else " · сбой"
                         done -> " · обновлено"
                         else -> " · " + formatFetchedShort(fetchedAt, nowMillis)
                     },
@@ -202,7 +204,7 @@ private fun Header(
                     style = TextStyle(
                         fontSize = 11.sp,
                         color = when {
-                            failed || serverBroken || gone || unsupported -> colors.error
+                            failed || (serverBroken && !editing) || gone || unsupported -> colors.error
                             busy || done -> colors.accent
                             else -> colors.textDim
                         },

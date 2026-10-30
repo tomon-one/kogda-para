@@ -49,8 +49,9 @@ import ru.whensclass.widget.roomLabel
 import ru.whensclass.widget.lessonTime
 import ru.whensclass.widget.shortenName
 
-/** Ширина колонки времени: «09:00–10:30» должно помещаться в одну строку. */
-private val TIME_COLUMN = 92.dp
+/** Ширина колонки времени: номер и начало пары; значкам групп под ними нужно больше. */
+private val TIME_COLUMN = 72.dp
+private val TIME_COLUMN_MARKS = 92.dp
 
 /** Уже этого (ширина экрана в dp, делённая на шрифт) — время над названием, а не сбоку. */
 private const val STACK_BELOW_DP = 340
@@ -75,9 +76,9 @@ internal fun LessonRow(
     // значкам — приглушённая строка на сером фоне и подпись.
     val foreign = groups.isNotEmpty() && 0 !in lesson.slots
     val main = if (past || foreign) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
-    // Колонка растёт со шрифтом: «09:00–10:30» в sp, колонка в dp.
+    // Колонка растёт со шрифтом: время в sp, колонка в dp.
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    val timeColumn = TIME_COLUMN * scale
+    val timeColumn = (if (groups.isEmpty()) TIME_COLUMN else TIME_COLUMN_MARKS) * scale
     // Тесно (крупный шрифт или масштаб экрана) — время строкой над названием:
     // сбоку оно оставляет названию слишком мало, и длинные слова рвутся.
     val stacked = LocalConfiguration.current.screenWidthDp / scale < STACK_BELOW_DP
@@ -92,7 +93,7 @@ internal fun LessonRow(
                 isNow -> MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
                 // В тёмной теме — белый 7 % поверх карточки, как на сайте:
                 // surfaceVariant от неё почти не отличим.
-                foreign -> if (MaterialTheme.colorScheme.surface.luminance() < 0.5f)
+                foreign -> if (MaterialTheme.colorScheme.isDark)
                     Color.White.copy(alpha = 0.07f).compositeOver(MaterialTheme.colorScheme.surface)
                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                 else -> MaterialTheme.colorScheme.tile
@@ -128,8 +129,6 @@ internal fun LessonRow(
             // Тип занятия и аудитория — то, ради чего сюда заглядывают: сразу
             // под названием и заметно.
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // Аудитория ужимается, тип занятия — нет: иначе длинное
-                // название места съедает строку целиком.
                 val shrink = Modifier.weight(1f, fill = false)
                 if (lesson.isOnline) {
                     Place(onlineLabel(lesson).replaceFirstChar { it.uppercase() }, muted = past || foreign, modifier = shrink)
@@ -139,34 +138,23 @@ internal fun LessonRow(
                     val room = roomLabel(lesson.room)
                     Place(room ?: "Не указано", muted = room == null || past || foreign, modifier = shrink)
                 }
-                kindName(lesson.kind)?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
 
             lesson.url?.let { OnlineLink(it, muted = past) }
 
             // Подпись группы — вместо преподавателя: в своём расписании
             // преподавателю важно, кому читается пара.
-            val group = lesson.groups
-            if (group != null) {
+            val who = lesson.groups?.let(::listOf) ?: lesson.teachers.map(::shortenName)
+            // Тип занятия — через точку после последней подписи: рядом с длинным
+            // местом он висел бы посреди его строк.
+            val kind = kindName(lesson.kind)
+            (if (kind == null) who else if (who.isEmpty()) listOf(kind)
+            else who.dropLast(1) + "${who.last()} · $kind").forEach {
                 Text(
-                    group,
+                    it,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else {
-                lesson.teachers.forEach {
-                    Text(
-                        shortenName(it),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
 
             if (lesson.isCancelled) {
@@ -217,7 +205,7 @@ internal fun LessonRow(
                         NowDot()
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            "идёт сейчас",
+                            "идёт",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -265,7 +253,7 @@ internal fun LessonRow(
                         NowDot()
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            "идёт сейчас",
+                            "идёт",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -291,19 +279,12 @@ private fun Place(text: String, muted: Boolean = false, modifier: Modifier = Mod
         color = if (muted) MaterialTheme.colorScheme.onSurfaceVariant
         else MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.SemiBold,
-        // Две строки: аудитория бывает и текстом — «Спортзал Б.Хмельницкого
+        // Три строки: аудитория бывает и текстом — «Спортзал Б.Хмельницкого
         // 2», «выездная, с 15.00». Многоточие — чтобы обрыв не читался
         // самостоятельным названием.
-        maxLines = 2,
+        maxLines = 3,
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier
-            .padding(end = 8.dp)
-            .background(
-                if (muted) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.12f)
-                else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                RoundedCornerShape(10.dp),
-            )
-            .padding(horizontal = 8.dp, vertical = 1.dp),
+        modifier = modifier,
     )
 }
 

@@ -19,10 +19,13 @@ import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
+import androidx.glance.layout.Row
+import androidx.glance.layout.Alignment
 import androidx.glance.layout.Column
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.padding
+import androidx.glance.layout.wrapContentWidth
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
@@ -65,6 +68,7 @@ class NextLessonWidget : GlanceAppWidget() {
             val next = nextLesson(schedule, now)
             val lesson = next?.lesson
             val broken = state?.serverBroken == true
+            val editing = state?.editing == true
             val gone = state?.gone == true
             val unsupported = state?.unsupported == true
 
@@ -90,7 +94,7 @@ class NextLessonWidget : GlanceAppWidget() {
                 if (lesson == null || next == null) {
                     Text(
                         noNextLesson(
-                            state?.groupName, schedule, today, broken,
+                            state?.groupName, schedule, today, broken, editing = editing,
                             checked = checkedToday(state?.fetchedAt ?: 0L, today),
                             unsupported = unsupported,
                         ),
@@ -110,7 +114,7 @@ class NextLessonWidget : GlanceAppWidget() {
                             failed -> "не обновилось ⟳"
                             gone -> "нет в таблице"
                             unsupported -> "обновите приложение"
-                            broken -> "сбой ⟳"
+                            broken -> if (editing) "правка ⟳" else "сбой ⟳"
                             done -> "обновлено"
                             else -> formatFetchedShort(state?.fetchedAt ?: 0L) + " ⟳"
                         },
@@ -147,7 +151,7 @@ class NextLessonWidget : GlanceAppWidget() {
                 val status = when {
                     gone -> "нет в таблице · "
                     unsupported -> "обновите приложение · "
-                    broken -> "сбой · "
+                    broken -> if (editing) "правка таблицы · " else "сбой · "
                     else -> ""
                 }
                 // Непрочитанный день — после времени: в узкой клетке
@@ -175,18 +179,29 @@ class NextLessonWidget : GlanceAppWidget() {
                     // Без «⧉»: нажатие на шапку открывает приложение, а не копирует.
                     place = if (tight) places(next) else null,
                 )
-                Text(
-                    head,
-                    maxLines = 1,
-                    style = TextStyle(
-                        fontSize = 11.sp,
-                        color = when {
-                            broken || gone -> colors.error
-                            ongoing -> colors.accent
-                            else -> colors.textDim
-                        },
-                    ),
-                )
+                val headColor = when {
+                    broken || gone -> colors.error
+                    ongoing -> colors.accent
+                    else -> colors.textDim
+                }
+                // Время начала — крупнее и жирным, как в «Дне» и на экране; остальное
+                // шапки мелко следом. Шапка с другим первым словом — одной строкой.
+                if (head.startsWith(time)) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            time,
+                            maxLines = 1,
+                            style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.text),
+                        )
+                        Text(
+                            head.removePrefix(time),
+                            maxLines = 1,
+                            style = TextStyle(fontSize = 11.sp, color = headColor),
+                        )
+                    }
+                } else {
+                    Text(head, maxLines = 1, style = TextStyle(fontSize = 11.sp, color = headColor))
+                }
                 Text(
                     subject,
                     maxLines = if (long && roomy) 2 else 1,
@@ -222,12 +237,27 @@ class NextLessonWidget : GlanceAppWidget() {
                             else -> colors.accent
                         },
                     ),
-                    modifier = lesson.url?.takeUnless { foreign || pair }?.let { url ->
-                        val context = LocalContext.current
-                        GlanceModifier.fillMaxWidth()
-                            .clickable(actionStartActivity(CopyLinkActivity.intent(context, url)))
-                    } ?: GlanceModifier.fillMaxWidth(),
+                    // Прозрачный фон — командой: без неё лаунчер оставил бы плашку прежней версии.
+                    modifier = GlanceModifier.fillMaxWidth().background(NO_SURFACE).cornerRadius(10.dp)
+                        .padding(horizontal = 0.dp)
+                        .let { base ->
+                        lesson.url?.takeUnless { foreign || pair }?.let { url ->
+                            base.clickable(actionStartActivity(CopyLinkActivity.intent(LocalContext.current, url)))
+                        } ?: base
+                    },
                 )
+                // Следующая за ней пара того же дня — мелко, если для строки есть место.
+                val then = next.then
+                if (then != null && !tight && roomy && !long) {
+                    Text(
+                        // Две пары номера (подгруппы с разными языками) — обе: какая своя, неизвестно.
+                        "потом " + (lessonStart(bells, then.number) ?: "${then.number} пара") + " · " +
+                            joinSubjects(distinctSubjects(listOf(then) + next.thenAlso)),
+                        maxLines = 1,
+                        style = TextStyle(fontSize = 11.sp, color = colors.textDim),
+                        modifier = GlanceModifier.padding(top = 2.dp),
+                    )
+                }
             }
         }
     }
@@ -248,6 +278,10 @@ data class NextLesson(
      * у её дня пары прежние, у дня раньше — пар может не хватать.
      */
     val unreadOn: LocalDate? = null,
+    /** Следующая своя пара того же дня. */
+    val then: LessonDto? = null,
+    /** Другие пары номера [then]. */
+    val thenAlso: List<LessonDto> = emptyList(),
 ) {
     val lessons: List<LessonDto> get() = listOf(lesson) + also
 }
@@ -279,7 +313,12 @@ private fun findNext(schedule: ScheduleDto, now: LocalDateTime): NextLesson? {
         // Отменённая половинка того же номера — её подгруппе эта пара не своя.
         val off = schedule.days.firstOrNull { it.date == date.toString() }?.lessons.orEmpty()
             .filter { it.number == lesson.number && it.isCancelled && !schedule.isNeighbours(it) }
-        return NextLesson(date, lesson, day.filter { it !== lesson && it.number == lesson.number }, off = off)
+        val then = day.filter { it.number > lesson.number }.minByOrNull { it.number }
+        return NextLesson(
+            date, lesson, day.filter { it !== lesson && it.number == lesson.number }, off = off,
+            then = then,
+            thenAlso = day.filter { then != null && it !== then && it.number == then.number },
+        )
     }
 
     currentLessonNumber(bells, today, now)
@@ -316,12 +355,14 @@ internal fun noNextLesson(
     checked: Boolean = true,
     /** Сервер эту сборку не обслуживает (426). */
     unsupported: Boolean = false,
+    /** Колледж правит таблицу — не сбой сервера. */
+    editing: Boolean = false,
 ): String {
     // «…группу или себя»: виджет ставит и преподаватель.
     if (groupName == null) return "Откройте приложение и выберите группу или себя"
     if (schedule == null) return "Расписание не загружено"
     if (unsupported) return "Нужно обновить приложение"
-    if (broken) return "Сбой: расписание не обновляется"
+    if (broken) return if (editing) "Колледж правит таблицу" else "Сбой: расписание не обновляется"
     // Пар впереди нет, но день сервер не прочитал — это не «пар нет».
     schedule.days.firstOrNull { day ->
         day.unread == UnreadDay.MISSING &&
@@ -392,13 +433,14 @@ internal fun nextLessonHead(
 }
 
 /** Три строки маленького виджета — в sp, без отступов. */
-private const val TIGHT_HEIGHT_SP = 52
+private const val TIGHT_HEIGHT_SP = 55
 
 /**
  * Четыре строки (название в две) — в sp, без отступов. По снимку экрана с TECNO
- * LF7n: в клетке высотой около 80 dp четыре строки помещаются.
+ * LF7n: в клетке высотой около 80 dp четыре строки помещаются. Время в шапке
+ * крупнее остального — на 3 sp больше, чем было при снимке.
  */
-private const val ROOMY_HEIGHT_SP = 63
+private const val ROOMY_HEIGHT_SP = 66
 
 /** Кегль названия пары и средняя ширина жирной кириллической буквы в его долях. */
 private const val SUBJECT_SP = 13

@@ -10,7 +10,7 @@ import { fitLabels, snackbar } from './ui/dom.js';
 import { collegeNow, parseIso } from './time.js';
 import { bellsOn, currentLessonNumber, parseTime } from './schedule.js';
 import { showReport } from './ui/report.js';
-import { state, app } from './state.js';
+import { state, app, OPENING } from './state.js';
 import { render, focusKey } from './render.js';
 import { parseRoute, go, back, home, onRoute, stepsNow } from './route.js';
 import { emptyList, loadLists, loadRetakes, loadRooms, refresh } from './data.js';
@@ -52,6 +52,15 @@ Object.assign(app, {
   setTheme: function (theme) {
     store.set('theme', theme);
     // Без перестройки экрана: тогда цвета перетекают, а не щёлкают.
+    var html = document.documentElement;
+    html.classList.add('theme-anim');
+    applyTheme();
+    setTimeout(function () { html.classList.remove('theme-anim'); }, 400);
+  },
+  /** «Стекло» (beta): свет за страницей и матовые полосы (glass.css). */
+  glass: function () { return store.get('glass') === true; },
+  setGlass: function (on) {
+    store.set('glass', on);
     var html = document.documentElement;
     html.classList.add('theme-anim');
     applyTheme();
@@ -170,7 +179,7 @@ function pick(mode, row) {
   } else {
     if (mode === 'self') repo.selectSelf(row);
     else repo.selectGroup(row);
-    state.wanted = repo.openingDate();
+    state.wanted = OPENING;
     // Уведомления — о новой своей группе, а не о прежней.
     pushTries = 0;
     syncPush();

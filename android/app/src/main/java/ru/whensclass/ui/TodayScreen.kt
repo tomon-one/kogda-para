@@ -4,12 +4,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.zIndex
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.Check
@@ -104,6 +106,8 @@ fun TodayScreen(
     serverBroken: Boolean = false,
     /** Сервер не отвечает телефону — не то же, что «не прочитал таблицу». */
     unreachable: Boolean = false,
+    /** Колледж правит таблицу (сказал автор) — не сбой сервера. */
+    editing: Boolean = false,
     /** Сервер больше не обслуживает эту сборку — нужно обновить приложение. */
     unsupported: Boolean = false,
     sourceUrl: String? = null,
@@ -231,6 +235,7 @@ fun TodayScreen(
                             gone -> if (teacherMode) "Вас нет в таблице" else "Группы нет в таблице"
                             unsupported -> "Нужно обновить приложение"
                             unreachable -> "Сервер расписания не отвечает"
+                            editing -> "Колледж правит таблицу"
                             serverBroken -> "Сервер не смог обновить расписание"
                             else -> null
                         },
@@ -278,7 +283,7 @@ fun TodayScreen(
                 Unsupported(onUpdateBadge)
             } else if (serverBroken) {
                 ServerBroken(
-                    sheetLink(schedule, today, sourceUrl), serverSince, now, unreachable,
+                    sheetLink(schedule, today, sourceUrl), serverSince, now, unreachable, editing,
                 )
             }
         }
@@ -287,11 +292,13 @@ fun TodayScreen(
         val platesInList = maxHeight < 480.dp && tab == Tab.STUDENTS && !teacherMode &&
             !schedule?.days.isNullOrEmpty()
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!platesInList) plates()
+            if (!platesInList) Column(Modifier.fillMaxWidth().holdTouches()) { plates() }
             ScheduleTabs(
                 current = tab,
                 teacherMode = teacherMode,
                 live = retakes?.activeOn(today) == true,
+                // Под плашками: у «Стекла» список заходит под них и под шапку.
+                modifier = Modifier.zIndex(-1f),
                 onPick = { picked ->
                     if (picked.ready) {
                         if (picked == Tab.TEACHERS && tab != Tab.TEACHERS) teachersEnterKey++
@@ -391,6 +398,7 @@ fun TodayScreen(
                     header = if (platesInList) plates else null,
                     groupsByName = groupsByName,
                     weekStrip = true,
+                    underHead = true,
                 )
             }
         }

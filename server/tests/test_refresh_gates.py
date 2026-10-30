@@ -200,6 +200,40 @@ def test_accept_next_lever_passes_a_sheet_rejected_against_previous(
     assert r.refresh(today=TODAY, force=True) is False
 
 
+def test_college_editing_lever_says_wait_and_goes_away_with_the_fix(
+    tmp_path, sheet, sent, fixture_csv
+):
+    """Рычаг college-editing: пока лист отвергается, новым версиям — `editing`
+    вместо сбоя; прежним — `stale`. Лист снова принят — рычаг снят сам;
+    забытый (старше EDITING_TTL) стирается."""
+    import os
+
+    from whensclass.api.payloads import meta_payload
+
+    store = SnapshotStore(tmp_path)
+    r = Refresher(store, tmp_path)
+    assert r.refresh(today=TODAY) is True
+    good = sheet["text"]
+    sheet["text"] = _drop_two_groups(fixture_csv)
+    assert r.refresh(today=TODAY, force=True) is False
+    lever = tmp_path / "college-editing"
+    lever.touch()
+    assert r.editing()
+    body = meta_payload(store.snapshot, store.generated, r.status, None, editing=r.editing())
+    assert body["status"] == "stale" and body["refresh"] == "editing"
+    sheet["text"] = good
+    assert r.refresh(today=TODAY, force=True) is True
+    assert not lever.exists()
+    # Поставлен на здоровой службе — снят следующим заходом, а не через TTL.
+    lever.touch()
+    assert r.refresh(today=TODAY, force=True) is True
+    assert not lever.exists()
+    lever.touch()
+    old = lever.stat().st_mtime - refresher_mod.EDITING_TTL.total_seconds() - 60
+    os.utime(lever, (old, old))
+    assert not r.editing() and not lever.exists()
+
+
 def test_group_drop_is_checked_on_the_next_week_sheet_too():
     """Новый лист, впервые увиденный сразу первым, с прежним дат не делит, но
     сверяется: соседняя неделя без трети групп — отказ; после каникул —
@@ -241,6 +275,89 @@ def test_published_day_emptied_for_many_groups_is_rejected():
     # прочитался пустым — не «вырезан».
     before.unread = {g.id: {day: True} for g in groups[:12]}
     gates._check_days_emptied(before, sheet(12), day)
+
+
+def test_holiday_and_day_cleared_everywhere_are_not_a_cut_day():
+    """Праздник, опустевший даже у части групп, — колледж убирает пары, не
+    отказ. День, пустой у всех групп, — отказ, пока служба не скажет, что он
+    держится (`cleared_ok`); частичная очистка — отказ и с ним."""
+    from whensclass.domain.models import ChangedAgainstPrevious, GroupRef, Lesson, Snapshot
+
+    holiday, workday = dt.date(2026, 11, 4), dt.date(2026, 11, 5)
+    groups = [GroupRef(name=f"Г-{i}", id=f"g-{i}", column=4 * i) for i in range(30)]
+    pair = [Lesson(number=1, subject="Физика")]
+
+    def sheet(day: dt.date, empty: int) -> Snapshot:
+        return Snapshot("лист", groups=groups, dates=[day],
+                        schedule={g.id: {day: [] if i < empty else pair} for i, g in enumerate(groups)})
+
+    gates._check_days_emptied(sheet(holiday, 0), sheet(holiday, 15), holiday)
+    asked = []
+    with pytest.raises(ChangedAgainstPrevious, match="у 30 групп из 30"):
+        gates._check_days_emptied(sheet(workday, 0), sheet(workday, 30), holiday,
+                                  cleared_ok=lambda d: asked.append(d) or False)
+    assert asked == [workday]
+    gates._check_days_emptied(sheet(workday, 0), sheet(workday, 30), holiday, cleared_ok=lambda d: True)
+    with pytest.raises(ChangedAgainstPrevious, match="у 29 групп из 30"):
+        gates._check_days_emptied(sheet(workday, 0), sheet(workday, 29), holiday, cleared_ok=lambda d: True)
+
+
+def test_cleared_today_is_refused_and_a_week_of_days_waits_one_hour():
+    """Сегодняшний день `cleared_ok` не спрашивают: ошибка здесь — пустой день
+    без плашки. Будущие спрашивают все разом, отказ — по первому."""
+    from whensclass.domain.models import ChangedAgainstPrevious, GroupRef, Lesson, Snapshot
+
+    today = dt.date(2026, 11, 5)
+    days = [today + dt.timedelta(days=i) for i in range(3)]
+    groups = [GroupRef(name=f"Г-{i}", id=f"g-{i}", column=4 * i) for i in range(30)]
+    pair = [Lesson(number=1, subject="Физика")]
+
+    def sheet(lessons) -> Snapshot:
+        return Snapshot("лист", groups=groups, dates=days,
+                        schedule={g.id: {d: list(lessons) for d in days} for g in groups})
+
+    asked = []
+    with pytest.raises(ChangedAgainstPrevious, match=str(today)):
+        gates._check_days_emptied(sheet(pair), sheet([]), today, cleared_ok=lambda d: asked.append(d) or True)
+    assert asked == days[1:]
+    asked.clear()
+    with pytest.raises(ChangedAgainstPrevious, match=str(days[1])):
+        gates._check_days_emptied(sheet(pair), sheet([]), today - dt.timedelta(days=1),
+                                  cleared_ok=lambda d: asked.append(d) or d == today)
+    assert asked == days
+
+
+def test_day_cleared_everywhere_is_accepted_after_an_hour_and_the_count_restarts(tmp_path, monkeypatch):
+    """Служба пропускает день, пустой у всех, только когда он пуст подряд не
+    меньше часа; вернулись пары хоть у одной группы — отсчёт сначала."""
+    from whensclass.service import refresher as refresher_mod
+
+    now = [dt.datetime(2026, 11, 5, 3, 0, tzinfo=dt.timezone.utc)]
+
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now[0]
+
+    monkeypatch.setattr(refresher_mod.dt, "datetime", Clock)
+    r = refresher_mod.Refresher.__new__(refresher_mod.Refresher)
+    r._cleared_since = {}
+    r._suspicions = []
+    day = dt.date(2026, 11, 5)
+
+    def ask(cleared: bool) -> bool:
+        before, r._cleared_since = r._cleared_since, {}
+        return r._cleared_held(before)(day) if cleared else False
+
+    assert not ask(True)
+    now[0] += dt.timedelta(minutes=40)
+    assert not ask(True)
+    now[0] += dt.timedelta(minutes=20)
+    assert ask(True)
+    assert len(r._suspicions) == 1 and "принят как выходной" in r._suspicions[0]
+    assert not ask(False)
+    now[0] += dt.timedelta(minutes=20)
+    assert not ask(True)
 
 
 def test_day_cut_out_with_its_date_is_rejected_but_a_cut_tail_is_not():

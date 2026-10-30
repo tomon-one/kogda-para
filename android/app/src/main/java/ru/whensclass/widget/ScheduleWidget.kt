@@ -10,7 +10,6 @@ import androidx.compose.runtime.getValue
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.state.updateAppWidgetState
@@ -61,10 +60,12 @@ class ScheduleWidget : GlanceAppWidget() {
                 colors,
                 now = now,
                 offset = currentOffset(),
+                base = currentState(KEY_DAY_BASE)?.let { LocalDate.ofEpochDay(it) },
                 busy = refreshing(),
                 done = currentState(KEY_DONE) == true,
                 failed = currentState(KEY_FAILED) == true,
                 serverBroken = state?.serverBroken == true,
+                editing = state?.editing == true,
                 gone = state?.gone == true,
                 unsupported = state?.unsupported == true,
                 sourceUrl = state?.sourceUrl,
@@ -83,10 +84,12 @@ class ScheduleWidget : GlanceAppWidget() {
         colors: Palette,
         now: LocalDateTime,
         offset: Int,
+        base: LocalDate?,
         busy: Boolean,
         done: Boolean,
         failed: Boolean,
         serverBroken: Boolean,
+        editing: Boolean,
         gone: Boolean,
         unsupported: Boolean,
         sourceUrl: String?,
@@ -99,13 +102,16 @@ class ScheduleWidget : GlanceAppWidget() {
             done = done,
             failed = failed,
             serverBroken = serverBroken,
+            editing = editing,
             gone = gone,
             unsupported = unsupported,
             sourceUrl = sourceUrl,
             colors = colors,
             now = now,
             // После последнего звонка — с завтрашнего дня, как список в приложении.
-            day = ru.whensclass.ui.openingDay(schedule?.bellsOn(now.toLocalDate()).orEmpty(), now).plusDays(offset.toLong()),
+            // Листнули — от дня, с которого листали ([KEY_DAY_BASE]), а не от
+            // нового дня открытия: последний звонок не уводит выбранный день.
+            day = dayBase(base, schedule, now).plusDays(offset.toLong()),
             offset = offset,
             modifier = GlanceModifier,
         )
@@ -126,10 +132,12 @@ class ScheduleWidget : GlanceAppWidget() {
     }
 
     suspend fun resetDayOffset(context: Context) {
-        val manager = GlanceAppWidgetManager(context)
-        manager.getGlanceIds(ScheduleWidget::class.java).forEach { id ->
+        widgetIds(context, ScheduleWidgetReceiver::class.java).forEach { id ->
             updateAppWidgetState(context, PreferencesGlanceStateDefinition, id) { prefs ->
-                prefs.toMutablePreferences().apply { this[KEY_DAY_OFFSET] = 0 }
+                prefs.toMutablePreferences().apply {
+                    this[KEY_DAY_OFFSET] = 0
+                    remove(KEY_DAY_BASE)
+                }
             }
             update(context, id)
         }
@@ -137,6 +145,8 @@ class ScheduleWidget : GlanceAppWidget() {
 
     companion object {
         val KEY_DAY_OFFSET = intPreferencesKey("day_offset")
+        /** День, от которого считается [KEY_DAY_OFFSET]: день открытия в минуту первого листания. */
+        val KEY_DAY_BASE = longPreferencesKey("day_base")
 
         /** Идёт ли сейчас обновление: нажатие должно отзываться сразу. */
         val KEY_BUSY = booleanPreferencesKey("busy")
@@ -169,3 +179,8 @@ class ScheduleWidget : GlanceAppWidget() {
         }
     }
 }
+
+/** От какого дня листает дневной виджет: сохранённый (не вчерашний) или день открытия сейчас. */
+internal fun dayBase(stored: LocalDate?, schedule: ScheduleDto?, now: LocalDateTime): LocalDate =
+    stored?.takeIf { !it.isBefore(now.toLocalDate()) }
+        ?: ru.whensclass.ui.openingDay(schedule?.bellsOn(now.toLocalDate()).orEmpty(), now)

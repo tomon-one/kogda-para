@@ -3,7 +3,6 @@ package ru.whensclass.widget
 import android.content.Context
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
-import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.state.PreferencesGlanceStateDefinition
@@ -29,14 +28,22 @@ class ShiftDayAction : ActionCallback {
         val schedule = ScheduleWidget.parse(
             runCatching { AppContainer.get(context).store.widgetState() }.getOrNull()?.scheduleJson
         )
-        val today = collegeToday()
-        val low = firstOffset(schedule, today)
-        val high = maxOf(low, lastOffset(schedule, today))
+        val now = collegeNow()
         updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
+            // От того же дня, что и стрелки: вечером день открытия — завтра.
+            val base = dayBase(
+                prefs[ScheduleWidget.KEY_DAY_BASE]?.let { java.time.LocalDate.ofEpochDay(it) }, schedule, now,
+            )
+            val low = firstOffset(schedule, base)
+            val high = maxOf(low, lastOffset(schedule, base))
             val current = prefs[ScheduleWidget.KEY_DAY_OFFSET] ?: 0
             // Назад — в прожитые дни недели: они уже лежат на телефоне.
             val next = (current + step).coerceIn(low, high)
-            prefs.toMutablePreferences().apply { this[ScheduleWidget.KEY_DAY_OFFSET] = next }
+            prefs.toMutablePreferences().apply {
+                this[ScheduleWidget.KEY_DAY_OFFSET] = next
+                // Вернулись на день открытия: дальше он снова считается по звонкам.
+                if (next == 0) remove(ScheduleWidget.KEY_DAY_BASE) else this[ScheduleWidget.KEY_DAY_BASE] = base.toEpochDay()
+            }
         }
         ScheduleWidget().update(context, glanceId)
     }
@@ -105,12 +112,11 @@ class RefreshAction : ActionCallback {
         }
         // Кнопка есть на обоих виджетах, а перерисовать нужно тот, на котором
         // нажали: чужая разметка сюда не встанет.
-        val manager = GlanceAppWidgetManager(context)
         when (glanceId) {
-            in manager.getGlanceIds(ScheduleWidget::class.java) ->
+            in widgetIds(context, ScheduleWidgetReceiver::class.java) ->
                 ScheduleWidget().update(context, glanceId)
 
-            in manager.getGlanceIds(WeekWidget::class.java) ->
+            in widgetIds(context, WeekWidgetReceiver::class.java) ->
                 WeekWidget().update(context, glanceId)
 
             else -> NextLessonWidget().update(context, glanceId)

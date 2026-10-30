@@ -34,6 +34,26 @@ export function dayCards(schedule, now, before, beforeDay, byName) {
   return list;
 }
 
+/** Строка карточки «Сегодня» 2 апреля (как в приложении, `DayList.kt`). */
+var BIRTHDAY = '🎂 Сегодня у автора день рождения. Он не вправе отменить пары, но очень хотел бы';
+
+var HOLIDAYS = {
+  '01-07': '⭐ С Рождеством!',
+  '02-23': '🎖️ С Днём защитника Отечества!',
+  '03-08': '🌷 С 8 Марта!',
+  '05-01': '🌱 С Первомаем!',
+  '05-09': '🕊️ С Днём Победы!',
+  '06-12': '🇷🇺 С Днём России!',
+  '11-04': '🤝 С Днём народного единства!',
+};
+
+/** Поздравление карточки «Сегодня» в праздник (как в приложении, `DayList.kt`). */
+export function holidayNote(date) {
+  var day = date.slice(5);
+  if (HOLIDAYS[day]) return HOLIDAYS[day];
+  return day >= '01-01' && day <= '01-08' ? '🎄 С Новым годом!' : null;
+}
+
 function dayCard(day, bells, now, teacher, groups, byName, nextFree) {
   var isToday = day.d === now.date;
   var past = day.d < now.date;
@@ -42,10 +62,13 @@ function dayCard(day, bells, now, teacher, groups, byName, nextFree) {
   var card = h('section', {
     class: 'day' + (isToday ? ' today' : '') + (past ? ' past' : ''),
     'data-day': day.d,
-  }, h('h3', { class: 'day-title' }, dayTitle(day.d, now.date),
+  }, h('h2', { class: 'day-title' }, dayTitle(day.d, now.date),
     summaryLine(daySummary(lessons, groups, bells))));
 
-  unreadNotes(day).forEach(function (note) {
+  var notes = unreadNotes(day);
+  if (isToday && !teacher && day.d.slice(5) === '04-02') notes = notes.concat(BIRTHDAY);
+  if (isToday && holidayNote(day.d)) notes = notes.concat(holidayNote(day.d));
+  notes.forEach(function (note) {
     card.appendChild(h('p', { class: 'day-note' }, note));
   });
   // Свой день не прочитан, и пар нет — это не «пар нет».
@@ -55,14 +78,15 @@ function dayCard(day, bells, now, teacher, groups, byName, nextFree) {
     return card;
   }
   // Своих пар нет, а у выбранных групп есть: это уже сказала сводка под датой
-  // («Пары только у …»), у самих пар подпись не повторяем.
+  // («Пары только у …»), у самих пар подпись не повторяем. Отменённые сводка
+  // не считает — у них подпись остаётся.
   var allForeign = groups.length > 0 && lessons.every(function (l) { return isForeign(l, groups); });
   lessons.forEach(function (lesson, index) {
     // Пара только у других групп — не «идёт сейчас»: человек на ней не сидит.
     var foreign = isForeign(lesson, groups);
     // С порядком: у одного номера бывают две пары — подгруппы в разных кабинетах.
     var key = day.d + ':' + lesson.n + ':' + (lesson.gr || (lesson.slots || []).join('-')) + ':' + index;
-    card.appendChild(lessonRow(lesson, bells, lesson.n === current && !isCancelled(lesson) && !foreign, key, groups, byName, allForeign));
+    card.appendChild(lessonRow(lesson, bells, lesson.n === current && !isCancelled(lesson) && !foreign, key, groups, byName, allForeign && !isCancelled(lesson)));
   });
   // Считаются только свои пары.
   var own = groups.length ? lessons.filter(function (l) { return !isForeign(l, groups); }) : lessons;
@@ -107,21 +131,29 @@ function lessonRow(lesson, bells, isNow, key, groups, byName, saidAbove) {
     // Чья пара — первой строкой: сначала видно, что она не своя.
     foreign && !saidAbove ? h('div', { class: 'sub only-at' }, onlyAt(lesson.slots, groups)) : null,
     h('div', { class: 'subject' + (isCancelled(lesson) ? ' cancelled' : '') }, lesson.s),
-    h('div', { class: 'lesson-meta' }, place, kind ? h('span', { class: 'kind' }, kind) : null),
+    h('div', { class: 'lesson-meta' }, place),
     lesson.u ? onlineLink(lesson.u, key) : null,
     // Подпись группы — вместо преподавателя: у преподавателя важно, кому
     // читается пара. Чья пара у выбранных групп — видно по значкам.
-    lesson.gr != null
-      ? h('div', { class: 'sub' }, lesson.gr)
-      : (lesson.t || []).map(function (t) { return h('div', { class: 'sub' }, shortenName(t)); }),
+    // Тип занятия — через точку после последней подписи: рядом с длинным местом
+    // он висел бы посреди его строк.
+    whoLines(lesson.gr != null ? [lesson.gr] : (lesson.t || []).map(shortenName), kind)
+      .map(function (line) { return h('div', { class: 'sub' }, line); }),
     note(lesson));
   return h('div', { class: 'lesson' + (isNow ? ' now' : '') + (foreign ? ' foreign' : '') },
-    h('div', { class: 'lesson-time' },
+    h('div', { class: 'lesson-time' + (groups.length ? ' with-marks' : '') },
       h('div', { class: 'pair' }, lesson.n + ' пара'),
       time ? timeBlock(time) : null,
       isNow ? nowLabel() : null,
       groups.length ? groupMarks(lesson.slots || [], groups, byName) : null),
     body);
+}
+
+/** Подписи под парой; [kind] — тип занятия через точку после последней. */
+function whoLines(who, kind) {
+  if (!kind) return who;
+  if (!who.length) return [kind];
+  return who.slice(0, -1).concat(who[who.length - 1] + ' · ' + kind);
 }
 
 /**
@@ -152,7 +184,7 @@ export function groupMark(label, own, name) {
 var PULSE_MS = 2400;
 
 function nowLabel() {
-  var el = h('div', { class: 'now-label' }, 'идёт сейчас');
+  var el = h('div', { class: 'now-label' }, 'идёт');
   var now = window.performance && performance.now ? performance.now() : Date.now();
   el.style.setProperty('--pulse-shift', -(now % PULSE_MS) + 'ms');
   return el;

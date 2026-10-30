@@ -417,6 +417,13 @@ class ScheduleStore(private val context: Context) {
         context.dataStore.edit { it[KEY_THEME] = value }
     }
 
+    /** «Стекло» (beta): красный свет за экраном тёмной темы, матовая полоска дней. По умолчанию выключено. */
+    val glow: Flow<Boolean> = context.dataStore.data.map { it[KEY_GLOW] == "1" }
+
+    suspend fun setGlow(on: Boolean) {
+        context.dataStore.edit { it[KEY_GLOW] = if (on) "1" else "0" }
+    }
+
     suspend fun currentGroupId(): String? = groupId.first()
 
     /**
@@ -442,6 +449,7 @@ class ScheduleStore(private val context: Context) {
             scheduleJson = prefs[KEY_SCHEDULE],
             serverBroken = (prefs[KEY_SERVER_STATUS] ?: "ok") != "ok",
             unsupported = prefs[KEY_SERVER_STATUS] == STATUS_UNSUPPORTED,
+            editing = prefs[KEY_SERVER_STATUS] == STATUS_EDITING,
             sourceUrl = prefs[KEY_SOURCE_URL],
             gone = prefs[KEY_GONE] == "1",
             fetchedAt = prefs[KEY_FETCHED_AT]?.toLongOrNull() ?: 0L,
@@ -751,6 +759,8 @@ class ScheduleStore(private val context: Context) {
         val gone: Boolean = false,
         /** Сервер эту сборку больше не обслуживает — нужно обновить приложение. */
         val unsupported: Boolean = false,
+        /** Колледж правит таблицу ([STATUS_EDITING]): вместо «сбой» — «правка таблицы». */
+        val editing: Boolean = false,
         val fetchedAt: Long,
         val theme: String,
     )
@@ -794,6 +804,7 @@ class ScheduleStore(private val context: Context) {
         val KEY_UNSUPPORTED_BUILD = stringPreferencesKey("unsupported_build")
         const val FORMAT = "2"
         val KEY_THEME = stringPreferencesKey("theme")
+        val KEY_GLOW = stringPreferencesKey("glow")
         val KEY_WIDGET_DAY = stringPreferencesKey("widget_day")
         val KEY_WELCOME = stringPreferencesKey("welcome_seen")
         val KEY_GROUP2_ID = stringPreferencesKey("group2_id")

@@ -470,6 +470,7 @@ def _settle_moved(
 
     back_to_main = False
     added: dict[str, GroupRef] = {}
+    own: dict[str, set[date]] = {}
     read: dict[str, list[date]] = {"section": [], "main": [], "": []}
     whys: dict[str, None] = {}
     absent: dict[tuple[str, str], list[date]] = {}
@@ -479,6 +480,13 @@ def _settle_moved(
         d = doubt[day]
         n_main, main = share(d.by_main)
         n_sect, sect = share(d.by_section)
+        others = any(by.get(day) for gid, by in snapshot.schedule.items() if gid not in d.by_main)
+        if not n_main and not n_sect and not others and not any(d.by_new.values()):
+            # В строках дня пусто при любом чтении: спорить не о чем, пар нет.
+            # Пусто только у спорных групп — другое: их колонки могли уехать.
+            for gid in d.by_main:
+                snapshot.schedule[gid].pop(day, None)
+            continue
         verdict = ""
         if n_main >= SETTLE_MIN_LESSONS and main >= SETTLE_KNOWN and main - sect >= SETTLE_GAP:
             verdict = "main"
@@ -519,11 +527,27 @@ def _settle_moved(
                     default=len(snapshot.groups) - 1,
                 )
                 snapshot.groups.insert(at + 1, added[gid])
+            own.setdefault(gid, set()).add(day)
             if lessons:
                 snapshot.schedule.setdefault(gid, {})[day] = list(lessons)
             if col != added[gid].column:
                 snapshot.day_columns.setdefault(gid, {})[day] = col
             names[gid] = name
+    if previous is not None and read[""]:
+        # Ни один день разделения не решён — подгруппы прежнего снимка остаются:
+        # иначе у выбравших их 404 и «выберите заново», а через заход всё вернётся.
+        have = {g.id for g in snapshot.groups}
+        for g in previous.groups:
+            m = SUBGROUP_RE.fullmatch(g.name)
+            if g.id in have or not m or (base := group_id(m.group(1))) not in have:
+                continue
+            added[g.id] = g
+            at = max(k for k, x in enumerate(snapshot.groups) if x.id in (base, *added))
+            snapshot.groups.insert(at + 1, g)
+            have.add(g.id)
+            names[g.id] = g.name
+    for gid, ref in added.items():
+        fill_subgroup(snapshot, ref, own.get(gid, set()))
     for (gid, why), days in absent.items():
         snapshot.unread_why.append(
             f"{names.get(gid, gid)} {days[0]:%d.%m}–{days[-1]:%d.%m}: группы нет в повторном "
@@ -546,6 +570,21 @@ def _settle_moved(
         "%s, не прочитаны — %s", span(read["section"]), span(read["main"]), span(read[""]),
         logger=log,
     )
+
+
+def fill_subgroup(snapshot: Snapshot, ref: GroupRef, own: set[date]) -> None:
+    """Подгруппа — часть группы: в дни, где лист пишет группу целиком (вне
+    недели разделения или день не решён), у неё пары и пометки группы."""
+    base = group_id(SUBGROUP_RE.fullmatch(ref.name).group(1))
+    parent = next((g for g in snapshot.groups if g.id == base), None)
+    for day, lessons in snapshot.schedule.get(base, {}).items():
+        if day not in own:
+            snapshot.schedule.setdefault(ref.id, {})[day] = list(lessons)
+            snapshot.day_columns.setdefault(ref.id, {})[day] = snapshot.day_columns.get(base, {}).get(
+                day, parent.column if parent else ref.column)
+    for day, known_before in snapshot.unread.get(base, {}).items():
+        if day not in own:
+            snapshot.unread.setdefault(ref.id, {})[day] = known_before
 
 
 def _day_bells(

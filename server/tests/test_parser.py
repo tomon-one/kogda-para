@@ -653,9 +653,10 @@ def test_too_little_to_judge_leaves_the_days_unread(fixture_csv):
 
 def test_group_split_into_subgroups_under_the_header_is_read_by_their_names(fixture_csv, monkeypatch):
     """Под повторным заголовком колледж разделил группу на подгруппы («С-926» на
-    «С-926/1» и «С-926/2»), и всё правее съехало на блок. Пары подгрупп — под
-    их именами и только в днях под заголовком; сама группа там не прочитана, а
-    не получает молча пары первой подгруппы."""
+    «С-926/1» и «С-926/2»), и всё правее съехало на блок. Пары подгрупп в днях
+    под заголовком — под их именами, а в остальных — пары и пометки группы:
+    там лист пишет её целиком. Сама группа под заголовком не прочитана, а не
+    получает молча пары первой подгруппы."""
     from whensclass.parser import csv_schedule
 
     monkeypatch.setattr(csv_schedule, "SETTLE_MIN_LESSONS", 8)
@@ -684,7 +685,9 @@ def test_group_split_into_subgroups_under_the_header_is_read_by_their_names(fixt
     for k in (1, 2):
         gid = f"gd-1125-{k}"
         assert any(g.id == gid and g.name == f"ГД-1125/{k}" for g in snap.groups)
-        assert snap.schedule[gid] == {day: gd[day] for day in read if gd.get(day)}
+        whole = {d: x for d, x in snap.schedule["gd-1125"].items() if d not in read}
+        assert whole and snap.schedule[gid] == {**whole, **{day: gd[day] for day in read if gd.get(day)}}
+        assert set(snap.unread.get(gid, {})) == set(below) - set(read)
     ids = [g.id for g in snap.groups]
     assert ids[ids.index("gd-1125") + 1:ids.index("gd-1125") + 3] == ["gd-1125-1", "gd-1125-2"]
     assert set(snap.unread["gd-1125"]) == set(below)
@@ -693,6 +696,14 @@ def test_group_split_into_subgroups_under_the_header_is_read_by_their_names(fixt
         if group.id != "gd-1125":
             for day in read:
                 assert snap.schedule[group.id].get(day) == honest.schedule[group.id].get(day), group.name
+
+    # Следующая версия не решила ни одного дня — подгруппы прежнего снимка не
+    # пропадают: их дни под заголовком не прочитаны, как у группы.
+    monkeypatch.setattr(csv_schedule, "SETTLE_MIN_LESSONS", 10**6)
+    again = parse_sheet([list(r) for r in rows], "фикстура", FIXTURE, previous=snap)
+    ids = [g.id for g in again.groups]
+    assert ids[ids.index("gd-1125") + 1:ids.index("gd-1125") + 3] == ["gd-1125-1", "gd-1125-2"]
+    assert set(again.unread["gd-1125-1"]) == set(below)
 
 
 def test_unknown_name_that_is_not_a_subgroup_is_not_a_new_group(fixture_csv, monkeypatch):
@@ -734,3 +745,57 @@ def test_repeated_header_with_an_extra_or_missing_head_row_is_still_a_header(fix
     snap = parse_sheet(rows, "фикстура", FIXTURE)
     assert snap.schedule == honest.schedule
     assert snap.unread == honest.unread
+
+
+def test_day_empty_by_both_headers_is_empty_not_unread():
+    """Спорный день без единой пары: чьи пары — вопроса нет, день не «не прочитан»."""
+    import datetime as dt
+    from whensclass.domain.models import GroupRef, Lesson, Snapshot
+    from whensclass.parser import csv_schedule as cs
+
+    empty, busy = dt.date(2026, 11, 4), dt.date(2026, 11, 5)
+    groups = [GroupRef(name="А-1", id="a-1", column=4)]
+    pair = Lesson(number=1, subject="Физика")
+    snapshot = Snapshot("лист", groups=groups, dates=[empty, busy],
+                        schedule={"a-1": {empty: [pair], busy: [pair]}})
+    doubt = {
+        empty: cs._Doubt(columns={"a-1": 4}, why="сдвиг", by_main={"a-1": []}, by_section={"a-1": []}),
+        busy: cs._Doubt(columns={"a-1": 4}, why="сдвиг", by_main={"a-1": [pair]}, by_section={"a-1": [pair]}),
+    }
+    cs._settle_moved(snapshot, doubt)
+    assert empty not in snapshot.schedule["a-1"]
+    assert empty not in snapshot.unread.get("a-1", {})
+    assert busy in snapshot.unread["a-1"]
+
+
+def test_day_empty_only_for_doubtful_groups_stays_unread():
+    """Пары есть у групп вне спорных: пустота спорной колонки — не выходной."""
+    import datetime as dt
+    from whensclass.domain.models import GroupRef, Lesson, Snapshot
+    from whensclass.parser import csv_schedule as cs
+
+    day = dt.date(2026, 10, 14)
+    groups = [GroupRef(name="А-1", id="a-1", column=4), GroupRef(name="Б-1", id="b-1", column=8)]
+    pair = Lesson(number=1, subject="Физика")
+    snapshot = Snapshot("лист", groups=groups, dates=[day], schedule={"a-1": {day: [pair]}, "b-1": {day: [pair]}})
+    cs._settle_moved(snapshot, {day: cs._Doubt(columns={"a-1": 4}, why="сдвиг", by_main={"a-1": []}, by_section={"a-1": []})})
+    assert day in snapshot.unread["a-1"]
+
+
+def test_subgroup_of_next_sheet_gets_group_lessons_in_current_sheet():
+    """Подгруппа названа только в следующем листе: в днях текущего она — группа."""
+    import datetime as dt
+    from whensclass.domain.models import GroupRef, Lesson, Snapshot
+    from whensclass.parser.csv_schedule import fill_subgroup
+
+    a, b = dt.date(2026, 11, 2), dt.date(2026, 11, 9)
+    base = GroupRef(name="С-926", id="s-926", column=4)
+    sub = GroupRef(name="С-926/1", id="s-926-1", column=5)
+    pair = Lesson(number=1, subject="Физика")
+    first = Snapshot("1", groups=[base], dates=[a], schedule={"s-926": {a: [pair]}}, unread={"s-926": {a: True}})
+    second = Snapshot("2", groups=[base, sub], dates=[b], schedule={"s-926": {b: [pair]}, "s-926-1": {b: [pair]}})
+    merged = first.merged_with(second)
+    fill_subgroup(merged, sub, set(second.dates))
+    assert merged.schedule["s-926-1"][a] == [pair]
+    assert merged.unread["s-926-1"] == {a: True}
+    assert merged.day_columns["s-926-1"][a] == 4

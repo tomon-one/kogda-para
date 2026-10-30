@@ -13,6 +13,21 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.graphics.drawscope.scale
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -47,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -79,6 +95,8 @@ fun ScheduleDays(
     groupsByName: Boolean = true,
     /** Полоска дней недели над списком ([WeekStrip]) — у своего расписания. */
     weekStrip: Boolean = false,
+    /** «Стекло»: список заходит под шапку и вкладки, они его размывают. Над списком ничего своего. */
+    underHead: Boolean = false,
 ) {
     val now = rememberNow(schedule.bellsOn(collegeToday()))
     val days = remember(schedule) { daysWithGaps(schedule) }
@@ -163,18 +181,33 @@ fun ScheduleDays(
         derivedStateOf {
             val info = listState.layoutInfo
             val item = info.visibleItemsInfo.firstOrNull {
-                it.index >= shift && it.offset + it.size - maxOf(it.offset, info.viewportStartOffset) >= it.size / 2
+                it.index >= shift && it.offset + it.size - maxOf(it.offset, 0) >= it.size / 2
             } ?: info.visibleItemsInfo.lastOrNull { it.index >= shift }
             item?.let { days.getOrNull(it.index - shift)?.date }
         }
     }
 
-    // Нажатый в полоске день держит выделение, пока человек сам не поведёт список:
-    // день у конца списка (его не докрутить до верха) иначе отдавал выделение соседу.
+    // Нажатый в полоске день держит выделение, пока человек сам не поведёт список,
+    // а у конца списка — пока список стоит в самом низу: последние дни не докрутить
+    // до верха, и выделение иначе уходило к дню, который наверху.
     var picked by remember { mutableStateOf<String?>(null) }
+    var touched by remember { mutableStateOf(false) }
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect {
-            if (it is androidx.compose.foundation.interaction.DragInteraction.Start) picked = null
+            if (it is androidx.compose.foundation.interaction.DragInteraction.Start) {
+                touched = true
+                if (listState.canScrollForward) picked = null
+            }
+        }
+    }
+    // Список повели к дню не пальцем (полночь, день из виджета) — выделение за ним.
+    LaunchedEffect(wanted) {
+        if (wanted != null) picked = null
+    }
+    LaunchedEffect(listState) {
+        // Сам повёл список от низа — нажатый день больше не держит.
+        androidx.compose.runtime.snapshotFlow { listState.canScrollForward }.collect { away ->
+            if (away && touched) picked = null
         }
     }
     val scope = rememberCoroutineScope()
@@ -191,9 +224,26 @@ fun ScheduleDays(
         appearing.value = false
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-    if (weekStrip) {
+    // «Стекло»: список уходит под полоску дней, и она размывает то, что под ней.
+    val glass = weekStrip && MaterialTheme.colorScheme.background.alpha < 1f && !rememberPowerSave()
+    val blurLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val darkGlass = MaterialTheme.colorScheme.isDark
+    val screen = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    val tabsBottom = if (underHead) LocalTabsBottom.current else null
+    // Сколько от верха списка до верха экрана: на столько список вытянут вверх,
+    // под вкладки и шапку. Только растёт — когда ряд вкладок уезжает, верх списка
+    // поднимается, и вытянутый край не должен отставать на кадр.
+    var reach by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val source = remember(blurLayer, listState, darkGlass, screen, tabsBottom) {
+        GlassSource(blurLayer, darkGlass, androidx.compose.ui.geometry.Size(screen.width.toFloat(), screen.height.toFloat()), tabsBottom) {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }
+    }
+    var stripHeight by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val strip: @Composable (Modifier) -> Unit = { stripModifier ->
         WeekStrip(
+            modifier = stripModifier,
+            glass = if (glass) source else null,
             // Лямбдой: день читается внутри полоски, и при листании перерисовывается
             // только она, а не весь список.
             shownDay = { (picked ?: shownDay)?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: today },
@@ -202,6 +252,7 @@ fun ScheduleDays(
                 wanted = null
                 val index = dayIndex(days, date.toString())
                 picked = days.getOrNull(index)?.date
+                touched = false
                 scope.launch {
                     // Видимый день — мягкой прокруткой с замедлением в конце; далёкий — как умеет список.
                     val seen = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index + shift }
@@ -216,14 +267,16 @@ fun ScheduleDays(
                 }
             },
             onDrag = { delta ->
-                picked = null
+                touched = true
+                if (listState.canScrollForward) picked = null
                 listState.dispatchRawDelta(-delta)
             },
         )
     }
+    val list: @Composable (Modifier, androidx.compose.ui.unit.Dp) -> Unit = { listModifier, top ->
     LazyColumn(
         state = listState,
-        modifier = Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) {
+        modifier = listModifier.fillMaxWidth().pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
                     awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
@@ -231,7 +284,7 @@ fun ScheduleDays(
                 }
             }
         },
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = top, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         header?.let { item(key = "header") { it() } }
@@ -246,6 +299,31 @@ fun ScheduleDays(
             }
         }
     }
+    }
+    if (glass) {
+        Box(modifier = modifier.fillMaxSize()) {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val under = if (tabsBottom == null) {
+                Modifier
+            } else {
+                // Строки стоят там же, где без этого: на сколько список вытянут
+                // вверх, на столько больше отступ над первой строкой.
+                Modifier
+                    .onGloballyPositioned { reach = maxOf(reach, it.positionInRoot().y.roundToInt()) }
+                    .layout { measurable, constraints ->
+                        val height = constraints.maxHeight + reach
+                        val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+                        layout(placeable.width, constraints.maxHeight) { placeable.place(0, -reach) }
+                    }
+            }
+            list(Modifier.fillMaxSize().then(under).glassSource(source), with(density) { (stripHeight + reach).toDp() })
+            strip(Modifier.onSizeChanged { stripHeight = it.height })
+        }
+    } else {
+        Column(modifier = modifier.fillMaxSize()) {
+            if (weekStrip) strip(Modifier)
+            list(Modifier.weight(1f), 0.dp)
+        }
     }
 }
 
@@ -273,6 +351,9 @@ private fun Modifier.appear(active: Boolean, order: Int): Modifier {
     }
 }
 
+/** Поле над полоской дней. */
+private val STRIP_TOP = 6.dp
+
 private val WEEK_NAMES = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 
 /**
@@ -281,6 +362,9 @@ private val WEEK_NAMES = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", 
  */
 @Composable
 private fun WeekStrip(
+    modifier: Modifier = Modifier,
+    /** «Стекло»: размывать список под полоской. */
+    glass: GlassSource? = null,
     shownDay: () -> LocalDate,
     today: LocalDate,
     onPick: (LocalDate) -> Unit,
@@ -300,11 +384,23 @@ private fun WeekStrip(
         )
     }
     val pillColor = MaterialTheme.colorScheme.primary
+    val dark = MaterialTheme.colorScheme.isDark
+    // У «Стекла» полоска висит над списком: размыто только под ней самой,
+    // вокруг список виден как есть — без отдельной полосы во всю ширину.
+    Box(modifier = modifier.fillMaxWidth().holdTouches().padding(start = 12.dp, end = 12.dp, top = STRIP_TOP, bottom = 8.dp)) {
+    if (glass != null) {
+        Box(
+            Modifier
+                .matchParentSize()
+                // Само стекло рисует список под полоской (GlassSource); здесь — только где оно.
+                .onGloballyPositioned { glass.window = it.boundsInRoot() },
+        )
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 8.dp)
             .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
+            .then(if (glass != null) Modifier.border(1.dp, if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f), RoundedCornerShape(14.dp)) else Modifier)
             .padding(4.dp)
             // Одно касание на всю полоску вместо семи кнопок: при листании
             // полоска перестраивается дешевле. Чтецу экрана — каждый день отдельно (ниже).
@@ -370,6 +466,7 @@ private fun WeekStrip(
             }
         }
     }
+    }
 }
 
 /** Первый день не раньше [date]; все раньше — последний. */
@@ -411,6 +508,21 @@ internal fun daysWithGaps(schedule: ScheduleDto): List<DayDto> {
         day = day.plusDays(1)
     }
     return out
+}
+
+/** Строка карточки «Сегодня» 2 апреля (как на сайте, `ui/days.js`). */
+private const val BIRTHDAY = "🎂 Сегодня у автора день рождения. Он не вправе отменить пары, но очень хотел бы"
+
+/** Поздравление карточки «Сегодня» в праздник (как на сайте, `ui/days.js`). */
+internal fun holidayNote(month: Int, day: Int): String? = when (month to day) {
+    1 to 7 -> "⭐ С Рождеством!"
+    2 to 23 -> "🎖️ С Днём защитника Отечества!"
+    3 to 8 -> "🌷 С 8 Марта!"
+    5 to 1 -> "🌱 С Первомаем!"
+    5 to 9 -> "🕊️ С Днём Победы!"
+    6 to 12 -> "🇷🇺 С Днём России!"
+    11 to 4 -> "🤝 С Днём народного единства!"
+    else -> "🎄 С Новым годом!".takeIf { month == 1 && day <= 8 }
 }
 
 /**
@@ -485,9 +597,15 @@ private fun DayCard(
         // прозрачностью: при прозрачности контраст падает так, что вчерашнюю
         // аудиторию не прочесть.
         Column {
-            DayHeader(date?.let(::formatDayTitle) ?: day.date, isToday, past, daySummary(day.lessons, groups, bells))
+            val notes = unreadNotes(day) + listOfNotNull(
+                BIRTHDAY.takeIf { isToday && !teacher && date?.monthValue == 4 && date.dayOfMonth == 2 },
+                date?.takeIf { isToday }?.let { holidayNote(it.monthValue, it.dayOfMonth) },
+            )
+            DayHeader(
+                date?.let(::formatDayTitle) ?: day.date, isToday, past, daySummary(day.lessons, groups, bells),
+                bottom = if (notes.isEmpty()) 8.dp else 4.dp,
+            )
 
-            val notes = unreadNotes(day)
             // Свой день не прочитан — «пар нет» тут было бы неправдой.
             val unknown = day.unread == UnreadDay.MISSING
             notes.forEachIndexed { index, note ->
@@ -495,8 +613,13 @@ private fun DayCard(
                     note,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = if (index == 0) 12.dp else 4.dp,
-                        bottom = if (index == notes.lastIndex && unknown && day.lessons.isEmpty()) 16.dp else 4.dp),
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = if (index == 0) 0.dp else 4.dp,
+                        bottom = when {
+                            index != notes.lastIndex -> 4.dp
+                            day.lessons.isNotEmpty() -> 8.dp
+                            unknown -> 16.dp
+                            else -> 4.dp
+                        }),
                 )
             }
             if (unknown && day.lessons.isEmpty()) {
@@ -511,6 +634,7 @@ private fun DayCard(
             } else {
                 // Своих пар нет, а у выбранных групп есть: это уже сказала сводка под
                 // датой («Пары только у …»), у самих пар подпись не повторяем.
+                // Отменённые сводка не считает — у них подпись остаётся.
                 val allForeign = groups.isNotEmpty() && day.lessons.none { 0 in it.slots }
                 day.lessons.forEach { lesson ->
                     // Отменённая пара в своё время — не «идёт сейчас». Пара
@@ -522,7 +646,7 @@ private fun DayCard(
                         past = past,
                         groups = groups,
                         groupsByName = groupsByName,
-                        saidAbove = allForeign,
+                        saidAbove = allForeign && !lesson.isCancelled,
                     )
                 }
                 // День, в котором отменили все свои пары.
@@ -634,8 +758,8 @@ private val FREE_STUDENT = listOf("Пар нет. Можно одичать")
 internal const val IDLE_MILLIS = (5 * 60 + 8) * 1000L
 
 @Composable
-private fun DayHeader(title: String, isToday: Boolean, past: Boolean = false, summary: String? = null) {
-    Column(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp)) {
+private fun DayHeader(title: String, isToday: Boolean, past: Boolean = false, summary: String? = null, bottom: Dp = 8.dp) {
+    Column(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottom)) {
         Text(
             title.replaceFirstChar { it.uppercase() },
             style = MaterialTheme.typography.titleMedium,
@@ -654,5 +778,95 @@ private fun DayHeader(title: String, isToday: Boolean, past: Boolean = false, su
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
+    }
+}
+
+/**
+ * Матовое стекло под полоской дней. Рисует его сам список, поверх себя, в
+ * прямоугольнике полоски ([window]): лист со светом того же места экрана (так
+ * стекло не отделяется от фона и закрывает чёткие строки под собой) и свою же
+ * копию, размытую. Копию, нарисованную полоской из чужого слоя, Android при
+ * листании не обновлял: под полоской застывал первый кадр.
+ */
+internal class GlassSource(
+    val blur: androidx.compose.ui.graphics.layer.GraphicsLayer,
+    val dark: Boolean,
+    val screen: androidx.compose.ui.geometry.Size,
+    /** Низ вкладок на экране: от верха экрана до него — тоже стекло; null — только полоска. */
+    val head: androidx.compose.runtime.State<Float>?,
+    /** Читается при отрисовке: список перерисовывает стекло на каждом шаге листания. */
+    val moved: () -> Any?,
+) {
+    /** Где список на экране. */
+    var origin = androidx.compose.ui.geometry.Offset.Zero
+
+    var flip = false
+
+    /** Где полоска на экране; null — ещё не разложена. */
+    var window by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+}
+
+/** Во сколько раз уменьшена копия, которую размывает стекло. */
+private const val GLASS_SCALE = 0.25f
+
+internal fun Modifier.glassSource(source: GlassSource): Modifier =
+    onGloballyPositioned { source.origin = it.positionInRoot() }
+        .drawWithContent {
+            source.moved()
+            val strip = source.window?.translate(-source.origin)
+            if (strip == null) {
+                drawContent()
+                return@drawWithContent
+            }
+            if ((source.head?.value ?: 0f) > 0f) {
+                // Шапка, вкладки и полоска — прямоугольник во всю ширину от верха
+                // экрана до низа полоски (в щели между ними список иначе виден
+                // чётким). Чёткий список — только ниже, здесь только размытая
+                // копия, а сквозь неё — свет за экраном: закрывать чёткий список
+                // листом на всю шапку стоило рывка на каждом кадре листания.
+                val window = androidx.compose.ui.geometry.Rect(0f, -source.origin.y, size.width, strip.bottom)
+                clipRect(top = window.bottom) { this@drawWithContent.drawContent() }
+                // Под шапкой лежат плашки и подписи: там список смазан сильнее и
+                // проступает слабее, иначе текст поверх него плохо читается.
+                drawBlurred(source, window, 18.dp.toPx(), 0.45f)
+                return@drawWithContent
+            }
+            drawContent()
+            val outline = androidx.compose.ui.graphics.Path().apply {
+                addRoundRect(androidx.compose.ui.geometry.RoundRect(strip, androidx.compose.ui.geometry.CornerRadius(14.dp.toPx())))
+            }
+            clipPath(outline) {
+                drawRect(glassBase(source.dark), strip.topLeft, strip.size)
+                drawRect(glowTopBrush(source.dark, source.screen, source.origin), strip.topLeft, strip.size)
+                this@drawWithContent.drawBlurred(source, strip, 10.dp.toPx(), 1f)
+            }
+        }
+
+/** Размытая копия списка в [window]. До Android 12 размытия нет — тогда ничего. */
+private fun androidx.compose.ui.graphics.drawscope.ContentDrawScope.drawBlurred(
+    source: GlassSource,
+    window: androidx.compose.ui.geometry.Rect,
+    radius: Float,
+    alpha: Float,
+) {
+    if (android.os.Build.VERSION.SDK_INT < 31) return
+    // Радиус каждый раз чуть другой: иначе Android считает размытый слой
+    // прежним и при листании показывает его старую картинку.
+    source.flip = !source.flip
+    // Размывается копия вчетверо меньше, потом растягивается.
+    val k = GLASS_SCALE
+    val r = radius * k + if (source.flip) 0.01f else 0f
+    source.blur.alpha = alpha
+    // Размытие растекается за края слоя: без обрезки под полоской оставалась
+    // мутная полоса шириной в радиус размытия.
+    source.blur.clip = true
+    source.blur.renderEffect = androidx.compose.ui.graphics.BlurEffect(r, r, androidx.compose.ui.graphics.TileMode.Clamp)
+    source.blur.record(size = androidx.compose.ui.unit.IntSize((window.width * k).toInt().coerceAtLeast(1), (window.height * k).toInt().coerceAtLeast(1))) {
+        scale(k, androidx.compose.ui.geometry.Offset.Zero) {
+            translate(-window.left, -window.top) { this@drawBlurred.drawContent() }
+        }
+    }
+    translate(window.left, window.top) {
+        scale(1f / k, androidx.compose.ui.geometry.Offset.Zero) { drawLayer(source.blur) }
     }
 }

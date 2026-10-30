@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,7 +37,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -117,17 +121,19 @@ fun MinimalSwitch(
     )
     val trackOn = MaterialTheme.colorScheme.primary
     val trackOff = MaterialTheme.colorScheme.surfaceVariant
-    val thumbOn = MaterialTheme.colorScheme.onPrimary
+    // Белый в обеих темах: чёрный onPrimary тёмной темы на треке читался дыркой.
+    val thumbOn = Color.White
     val thumbOff = MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
         modifier = modifier
             .size(width = 42.dp, height = 24.dp)
             .drawBehind {
-                drawRoundRect(
-                    color = lerp(trackOff, trackOn, progress),
-                    cornerRadius = CornerRadius(8.dp.toPx()),
-                )
+                // Включённый проступает поверх выключенного, а не смешивается с ним:
+                // у «Стекла» выключенный почти прозрачный, и на полпути трек пустел.
+                val corner = CornerRadius(8.dp.toPx())
+                drawRoundRect(color = trackOff, cornerRadius = corner)
+                drawRoundRect(color = trackOn, cornerRadius = corner, alpha = progress)
             }
             .then(
                 if (onCheckedChange == null) Modifier
@@ -365,17 +371,38 @@ fun copyToClipboard(
  * мал для пальца, а нажимают по названию, как в соседних строках.
  */
 @Composable
-fun SwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+fun SwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+    hint: String? = null,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .toggleable(value = checked, onValueChange = onCheckedChange, role = Role.Switch),
-        verticalAlignment = Alignment.CenterVertically,
+            .toggleable(value = checked, onValueChange = onCheckedChange, role = Role.Switch, enabled = enabled)
+            // Недоступная — бледнее, как у Material.
+            .alpha(if (enabled) 1f else 0.38f)
+            .padding(vertical = 12.dp),
+        // Тумблер — у первой строки подписи: у него та же высота, что у строки.
+        verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Длинная подпись переносится, а не налезает на тумблер.
-        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(end = 12.dp))
+        // Длинная подпись переносится, а не налезает на тумблер. Пояснение — внутри
+        // строки: отступы между строками не зависят от высоты подписи.
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            hint?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
         MinimalSwitch(checked = checked, onCheckedChange = null)
     }
 }
@@ -391,3 +418,10 @@ internal fun ClearSearch(query: String, onClear: () -> Unit) {
         )
     }
 }
+
+/**
+ * Касание здесь никуда не уходит. У «Стекла» список заходит под шапку, плашки
+ * и полоску дней, и промах в щель между ними нажимал кнопку пары под размытием.
+ */
+internal fun Modifier.holdTouches(): Modifier =
+    pointerInput(Unit) { detectTapGestures { } }

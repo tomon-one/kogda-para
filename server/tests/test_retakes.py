@@ -292,6 +292,11 @@ def test_last_day_counts_moved_and_undated_rows():
     assert last("14.10", "по договорённости") == dt.date(2026, 10, 31)
     assert last("по договорённости", title="График пересдач 2026-2027") is None
     assert last("по договорённости", title="График пересдач, декабрь 2026") == dt.date(2026, 12, 31)
+    # Через Новый год конец — последний месяц, а не первый в списке месяцев.
+    title = "График пересдач декабрь 2026 - январь 2027"
+    assert last("14.12", "20.01", "по договорённости", title=title) == dt.date(2027, 1, 31)
+    assert last("14.12", title="Пересдачи декабрь - январь 2027") == dt.date(2026, 12, 14)
+    assert last("по договорённости", title="Пересдачи ноябрь–декабрь 2026") == dt.date(2026, 12, 31)
 
 
 def test_sheet_whose_days_all_passed_is_closed(source, monkeypatch):
@@ -305,3 +310,17 @@ def test_sheet_whose_days_all_passed_is_closed(source, monkeypatch):
     source.now = lambda: dt.datetime(2026, 10, 24, 8, 0)
     source.refresh()
     assert source.payload["rows"] == [] and source.payload["title"] is None
+
+
+@pytest.mark.parametrize("title", [
+    "График пересдач декабрь-январь 2026-2027",
+    "График пересдач декабрь - январь 2026/27",
+    "График пересдач декабрь-январь 2026-2027 уч. год",
+    "График пересдач декабрь 2026 - январь",
+    "График пересдач декабрь 2026 - январь 2027",
+    "График пересдач декабрь - январь 2027",
+])
+def test_december_january_title_ends_in_next_year(title):
+    from whensclass.parser.retakes import _title_months
+
+    assert _title_months(title) == [(2026, 12), (2027, 1)]
