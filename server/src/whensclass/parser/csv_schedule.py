@@ -106,6 +106,24 @@ def parse_sheet(
     строку, что открывается в таблице: без него номер расходится с Sheets.
     """
     rows = [list(r) for r in rows]
+    draft = _draft_tail(rows)
+    if draft is not None:
+        at = sheet_rows[draft] if sheet_rows is not None and draft < len(sheet_rows) else draft
+        order = _retyped_order(rows, draft, limits.min_groups)
+        if order is not None:
+            _warn_once(
+                ("заново", at), "со строки %s до конца листа — те же дни набраны заново "
+                "и не беднее прежних: читаю их вместо прежних", at, logger=log,
+            )
+            rows = [rows[i] for i in order]
+            if sheet_rows is not None:
+                sheet_rows = [sheet_rows[i] for i in order]
+        else:
+            _warn_once(
+                ("черновик", at), "со строки %s до конца листа — повтор уже выложенных дат, "
+                "черновик недели: не читаю", at, logger=log,
+            )
+            rows = rows[:draft]
 
     def where(i: int) -> str:
         if sheet_rows is not None and i < len(sheet_rows):
@@ -572,6 +590,70 @@ def _settle_moved(
         "%s, не прочитаны — %s", span(read["section"]), span(read["main"]), span(read[""]),
         logger=log,
     )
+
+
+def _draft_tail(rows: list[list[str]]) -> int | None:
+    """Начало черновика внизу листа: с первой повторной даты до конца — только
+    даты, которые выше уже есть. Так колледж набирает неделю заново, не трогая
+    выложенную; выше лежит то, что видят люди, его и читаем. Повтор посреди
+    листа или новая дата после повтора — не черновик, а отказ, как раньше."""
+    seen: set[date] = set()
+    start = None
+    for i, row in enumerate(rows):
+        try:
+            day = _parse_date(_cell(row, 0))
+        except SourceFormatChanged:
+            day = None
+        if day is None:
+            continue
+        if day in seen:
+            start = i if start is None else start
+        elif start is not None:
+            return None
+        else:
+            seen.add(day)
+    return start
+
+
+RETYPED_FULL = 0.8
+
+
+def _retyped_order(rows: list[list[str]], start: int, min_groups: int) -> list[int] | None:
+    """Порядок строк, в котором дни, набранные заново внизу листа, стоят на
+    месте прежних; None — копия внизу ещё черновик.
+
+    Колледж вставляет неделю заново целиком (05.11: за одну правку, все дни) и
+    старую не стирает сразу; верна новая — она сходится с листом преподавателей.
+    Черновик отличает заполненность: каждый день внизу должен быть не беднее
+    `RETYPED_FULL` прежнего. Шапка между копиями — отказ от подмены: под ней
+    могли смениться колонки групп, и новая копия читалась бы чужими."""
+    def day_at(i: int) -> date | None:
+        try:
+            return _parse_date(_cell(rows[i], 0))
+        except SourceFormatChanged:
+            return None
+
+    marks = [(i, d) for i in range(len(rows)) if (d := day_at(i)) is not None]
+    tail = [(i, d) for i, d in marks if i >= start]
+    days = {d for _, d in tail}
+    old = [(i, d) for i, d in marks if i < start and d in days]
+    if not old or len(tail) != len(days):
+        return None
+    lo = old[0][0]
+    after = [i for i, d in marks if lo < i < start and d not in days]
+    hi = after[0] if after else start
+    if [d for i, d in old] != [d for _, d in tail] or any(i >= hi for i, _ in old):
+        return None
+    if any(len(header_blocks([rows[i]], min_groups)) for i in range(lo, len(rows))):
+        return None
+
+    def fill(at: int) -> int:
+        nxt = next((i for i, _ in marks if i > at), len(rows))
+        return sum(1 for r in rows[at:nxt] for c in r[2:] if c.strip())
+
+    if any(fill(n) < RETYPED_FULL * fill(o) for (o, _), (n, _) in zip(old, tail)):
+        return None
+    return list(range(lo)) + list(range(start, len(rows))) + list(range(hi, start))
 
 
 def fill_subgroup(snapshot: Snapshot, ref: GroupRef, own: set[date]) -> None:
