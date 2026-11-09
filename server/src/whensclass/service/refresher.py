@@ -94,6 +94,9 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         self._source_hashes: dict[str, str] = {}
         # Листы окна, пропущенные в последнем разборе (заголовок -> почему).
         self._dropped: dict[str, str] = {}
+        # Следующие листы окна больше предела (имя, заголовок, отказ): их текст
+        # не скачан, разбор выпускает их из окна, как отвергнутые.
+        self._too_large: list[tuple[str, str, gsheets.SheetTooLarge]] = []
         self._sheets: list[tuple[str, str | None]] | None = None
         # Имена листов, которые слежка уже видела в книге; None — ещё не
         # смотрела. На диске: иначе лист, заведённый, пока служба
@@ -126,6 +129,7 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
                     kind="crash",
                 )
             self._mark_running()
+            alerts.resend()
             try:
                 return self._refresh(today or _today(), force)
             except Exception as exc:
@@ -149,6 +153,7 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
     def _refresh(self, today: dt.date, force: bool, retried: bool = False) -> bool:
         self.checked_at = dt.datetime.now(dt.timezone.utc)
         texts: list[tuple[str, str | None, str, str]] = []
+        self._too_large = []
         try:
             if self._sheets is None or force:
                 # С понедельника, как окно приложения: иначе в воскресенье на
@@ -161,6 +166,14 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             for title, gid in self._sheets:
                 try:
                     text = gsheets.fetch_sheet_csv(gid=gid, title=title or None)
+                except gsheets.SheetTooLarge as exc:
+                    if not texts:
+                        raise
+                    # Следующий лист больше предела — окно без него, как без
+                    # отвергнутого: правки сегодняшнего листа идут дальше.
+                    log.warning("следующий лист %r больше предела — пока без него", title)
+                    self._too_large.append((title or f"gid {gid}", title, exc))
+                    continue
                 except httpx.HTTPStatusError as exc:
                     # 400 — мёртвый gid (проверено curl), 404 — на всякий
                     # случай. Остальные 4xx (429, 403) — Google на минуту,
@@ -236,6 +249,16 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             )
             return False
         except sheet_index.SheetNotFound as exc:
+            if not retried and self._sheets:
+                # Память поиска считала, что окно покрывает сегодня, а в листах
+                # сегодня нет: колледж перенёс неделю в другой лист. Память про
+                # эти листы уже не правда — забыть и искать заново.
+                log.warning("листы окна не покрывают %s, хоть память так считала — ищу заново", today)
+                index = SheetIndex(self.state_dir)
+                for title, _ in self._sheets:
+                    index.forget(title)
+                self._sheets = None
+                return self._refresh(today, force=True, retried=True)
             # Лист прочитан, но отвергнут воротами «пропал сегодняшний день»:
             # это такая же версия листа, как отвергнутая по формату, и
             # разбирать инцидент без неё нечем.
@@ -358,9 +381,12 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         """
         self._dropped = {}
         self._suspicions: list[str] = []
-        cleared_before, self._cleared_since = self._cleared_since, {}
+        cleared_ok = self._cleared_held()
         # Следующий лист окна, отвергнутый по формату: (имя, отказ).
         self._next_rejected: tuple[str, SourceFormatChanged] | None = None
+        for name, title, exc in self._too_large:
+            self._dropped[title] = f"следующий лист отвергнут: {exc}"
+            self._next_rejected = (name, SheetRejected(title, f"лист {name!r}: {exc}"))
         self._accepting = self._accept_next()
         # С чем сверять: прежний принятый снимок, а по рычагу — ни с чем.
         # История групп для сдвига по соседям (shift_seed) берётся из него и
@@ -436,15 +462,17 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             if dropped:
                 self._suspicions.append(dropped)
             _check_days_emptied(previous, snapshot, today, dropped=bool(self._dropped),
-                                cleared_ok=self._cleared_held(cleared_before))
+                                cleared_ok=cleared_ok)
             teachers = build_index(snapshot)
         except ValueError as exc:
             raise SourceFormatChanged(f"разбор споткнулся о значение: {exc}") from exc
         return snapshot, teachers
 
-    def _cleared_held(self, before: dict):
+    def _cleared_held(self):
         """Проверка для `_check_days_emptied`: день пуст у всех групп не меньше
-        DAY_CLEARED_HOLD. `before` — отсчёты прошлого разбора, день без него — с нуля."""
+        DAY_CLEARED_HOLD. Зовётся раз на разбор: отсчёты прошлого разбора живут,
+        только если день снова пуст у всех, — иначе с нуля."""
+        before, self._cleared_since = self._cleared_since, {}
         now = dt.datetime.now(dt.timezone.utc)
 
         def held(day: dt.date) -> bool:

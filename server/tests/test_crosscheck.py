@@ -135,10 +135,28 @@ def test_same_mismatch_is_told_once_across_restarts_and_failed_reads(tmp_path, m
 
 
 def test_unreadable_teacher_sheet_is_a_quiet_alert(tmp_path, monkeypatch):
-    sent = []
+    sent, quiet = [], []
     snap = _snapshot([Lesson(number=2, subject="Физика"), Lesson(number=3, subject="Химия")])
-    _run(tmp_path, monkeypatch, snap, lambda gid, title=None: "не тот лист", sent)
-    assert sent == ["crosscheck-sheet"]
+    _run(tmp_path, monkeypatch, snap, lambda gid, title=None: "не тот лист", sent, quiet)
+    assert sent == ["crosscheck-sheet"] and quiet == [True]
+
+
+def test_two_neighbours_off_on_one_day_wake_the_owner(tmp_path, monkeypatch):
+    """Обе группы в один день разошлись с листом преподавателей — похоже на
+    сдвиг колонки: тревога со звуком."""
+    sheet = _sheet(list(csv.reader(io.StringIO(SHEET))) + [
+        ["Петров Пётр Петрович", "1", "", "", "", "", "", "", "", "", ""],
+        ["", "", "", "", "", "", "", "", "", "", ""],
+        ["", "2", "10.40-12.10", "Право (Лек)", "", "", "253", "", "", "", ""],
+        ["", "", "", "Б-1", "", "", "", "", "", "", ""],
+        ["", "3", "12.30-14.00", "Экономика (Пр)", "", "", "254", "", "", "", ""],
+        ["", "", "", "Б-1", "", "", "", "", "", "", ""],
+    ])
+    snap = _snapshot([Lesson(number=2, subject="История"), Lesson(number=3, subject="Литература")])
+    snap.schedule["b-1"][MON] = [Lesson(number=2, subject="Музыка"), Lesson(number=3, subject="Рисование")]
+    sent, quiet = [], []
+    _run(tmp_path, monkeypatch, snap, lambda gid, title=None: sheet, sent, quiet)
+    assert sent == ["crosscheck"] and quiet == [False]
 
 
 def test_google_asking_to_slow_down_skips_the_check(tmp_path, monkeypatch):
@@ -180,6 +198,24 @@ def test_empty_date_frame_of_a_dropped_sheet_is_not_compared():
                     schedule={g.id: {today: [Lesson(number=1, subject="Физика")]} for g in groups})
     pairs = [TeacherPair("Ковач Т.", later, n, "Физика", "369", g.name) for g in groups for n in (1, 2, 3)]
     assert compare(snap, pairs, today) == []
+
+
+def test_lesson_of_two_teachers_is_one_lesson_of_the_group():
+    """В листе преподавателей пара двух преподавателей — две записи. Для группы
+    это одна пара: из трёх пар группы совпала одна, а не две из четырёх."""
+    import datetime as dt
+
+    from whensclass.domain.models import GroupRef, Lesson, Snapshot
+    from whensclass.parser.teacher_sheet import TeacherPair
+
+    day = dt.date(2026, 10, 5)
+    group = GroupRef(name="ИСП-901", id="isp-901", column=4)
+    snap = Snapshot("лист", groups=[group], dates=[day],
+                    schedule={group.id: {day: [Lesson(number=n, subject=s) for n, s in ((1, "Физика"), (2, "Химия"), (3, "История"))]}})
+    pairs = [TeacherPair(t, day, 1, "Физика", "369", group.name) for t in ("Ковач Т.", "Росси А.")]
+    pairs += [TeacherPair("Ковач Т.", day, n, s, "369", group.name) for n, s in ((2, "Биология"), (3, "Литература"))]
+    [m] = compare(snap, pairs, day)
+    assert (m.matched, m.total) == (1, 3)
 
 
 def test_one_group_with_two_pairs_comes_without_sound(tmp_path, monkeypatch):

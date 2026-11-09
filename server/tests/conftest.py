@@ -20,10 +20,12 @@ def fixture_csv() -> str:
 
 @pytest.fixture(autouse=True)
 def _fresh_header_warnings():
-    """Неувязки заголовка пишутся в журнал раз на процесс — тестам нужен чистый."""
-    from whensclass.parser import groups
+    """Неувязки заголовка пишутся в журнал раз на процесс — тестам нужен чистый.
+    Кэш разбора пар — тоже: из кэша пара приходит без своего предупреждения."""
+    from whensclass.parser import cells, groups
 
     groups._warned.clear()
+    cells.parse_lesson.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -61,6 +63,7 @@ def sent(monkeypatch):
     monkeypatch.setattr(alerts.httpx, "Client", Client)
     monkeypatch.setattr(settings, "ntfy_topic", "тема")
     alerts._last_sent.clear()
+    alerts._pending.clear()
     return box
 
 
