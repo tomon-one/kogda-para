@@ -15,7 +15,7 @@ import { render, focusKey, measureHead } from './render.js';
 import { parseRoute, go, back, home, onRoute, stepsNow } from './route.js';
 import { emptyList, loadLists, loadRetakes, loadRooms, refresh } from './data.js';
 import { mixedBuild } from './version.js';
-import { applyTheme, checkWorkerUpdate, countOpen, countReturn, registerWorker, testNotice, workerUpdated } from './site.js';
+import { applyTheme, closeReminders, closeStaleChanges, checkWorkerUpdate, countOpen, countReturn, registerWorker, testNotice, workerUpdated } from './site.js';
 
 var installEvent = null;
 
@@ -51,20 +51,14 @@ Object.assign(app, {
   },
   setTheme: function (theme) {
     store.set('theme', theme);
-    // Без перестройки экрана: тогда цвета перетекают, а не щёлкают.
-    var html = document.documentElement;
-    html.classList.add('theme-anim');
+    // Без перестройки экрана; цвета меняются сразу, как в приложении.
     applyTheme();
-    setTimeout(function () { html.classList.remove('theme-anim'); }, 400);
   },
   /** «Стекло» (beta): свет за страницей и матовые полосы (glass.css). */
   glass: function () { return store.get('glass') === true; },
   setGlass: function (on) {
     store.set('glass', on);
-    var html = document.documentElement;
-    html.classList.add('theme-anim');
     applyTheme();
-    setTimeout(function () { html.classList.remove('theme-anim'); }, 400);
   },
   installPrompt: function () { return installEvent; },
   install: function () {
@@ -177,15 +171,18 @@ function pick(mode, row) {
     else if (app.route.screen !== 'settings') go('settings', true);
     else render();
   } else {
+    var before = repo.chosen();
     if (mode === 'self') repo.selectSelf(row);
     else repo.selectGroup(row);
+    // Напоминание о паре прежней группы — прочь, как в приложении.
+    if (before && before.id !== row.id) closeReminders();
     state.wanted = OPENING;
     // Уведомления — о новой своей группе, а не о прежней.
     pushTries = 0;
     syncPush();
     home();
   }
-  refresh(true, false);
+  refresh(true, false, mode !== 'extra');
 }
 
 // ——— часы ———
@@ -237,6 +234,7 @@ function tick() {
     lastDate = date;
     state.wanted = date;
     refresh(false, false);
+    closeStaleChanges(date);
   }
   render();
 }
@@ -325,6 +323,7 @@ loadLists(false);
 testNotice();
 if (repo.chosen()) refresh(false, false);
 registerWorker();
+closeStaleChanges(collegeNow().date);
 // Служба должна знать нынешнюю подписку: браузер мог сменить её сам.
 syncPush();
 // Нажатие на уведомление по открытой странице — к своему расписанию, а не к

@@ -62,30 +62,75 @@ export function weekStrip(day, today) {
   strip.__today = today;
   // Экран перестраивается и при обновлении: с дня, что уже выделен, иначе плашка
   // каждый раз съезжала бы на день открытия и возвращалась.
-  var shown = document.querySelector('.week-day.on');
+  var shown = document.querySelector('.week-days:not(.week-leave) .week-day.on');
   var start = picked || (shown && shown.getAttribute('data-date')) || day;
   fill(strip, weekStart(start));
   mark(strip, start);
   // Экран перестроен и прокручен — выделить день, который на самом деле наверху.
   window.requestAnimationFrame(function () { mark(strip, picked || topDay() || day); });
+  swipeWeeks(strip);
   return strip;
 }
 
+/** Палец вбок по полоске — соседняя неделя (влево — следующая), как в приложении. */
+function swipeWeeks(strip) {
+  var x = null;
+  var y = 0;
+  strip.addEventListener('touchstart', function (e) {
+    x = e.touches.length === 1 ? e.touches[0].clientX : null;
+    if (x !== null) y = e.touches[0].clientY;
+  }, { passive: true });
+  strip.addEventListener('touchend', function (e) {
+    if (x === null) return;
+    var dx = e.changedTouches[0].clientX - x;
+    var dy = e.changedTouches[0].clientY - y;
+    x = null;
+    // Короткое или больше вниз, чем вбок, — это листание страницы, а не недели.
+    if (Math.abs(dx) < 48 || Math.abs(dx) < 1.5 * Math.abs(dy)) return;
+    var on = strip.__days.querySelector('.week-day.on');
+    go(strip, addDays(on ? on.getAttribute('data-date') : strip.__monday, dx < 0 ? 7 : -7));
+  }, { passive: true });
+}
+
 function fill(strip, monday) {
+  var old = strip.__days;
+  var forward = monday > strip.__monday;
   strip.__monday = monday;
-  while (strip.firstChild) strip.removeChild(strip.firstChild);
+  var days = h('div', { class: 'week-days' });
   // Выделение — одна плашка, она переезжает от дня к дню (motion.css).
-  strip.appendChild(h('span', { class: 'week-pill', 'aria-hidden': 'true' }));
+  days.appendChild(h('span', { class: 'week-pill', 'aria-hidden': 'true' }));
   NAMES.forEach(function (name, i) {
     var date = addDays(monday, i);
     var button = h('button', {
       type: 'button',
       class: 'week-day' + (date === strip.__today ? ' today' : ''),
       'data-date': date,
+      // «Сегодня» — для чтеца; выделенный день — нажатая кнопка (ниже).
+      'aria-current': date === strip.__today ? 'date' : null,
     }, h('span', { class: 'week-name' }, name), h('span', { class: 'week-num' }, String(Number(date.slice(8)))));
     button.addEventListener('click', function () { go(strip, date); });
-    strip.appendChild(button);
+    days.appendChild(button);
   });
+  strip.__days = days;
+  var leaving = strip.querySelector('.week-leave');
+  if (leaving) strip.removeChild(leaving);
+  var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!old || calm || !strip.isConnected) {
+    if (old) strip.removeChild(old);
+    strip.appendChild(days);
+    return;
+  }
+  // Новая неделя въезжает со стороны листания: вперёд — справа, назад —
+  // слева; прежняя увозит свою плашку, иначе пока новая не въехала, выделения
+  // нет вовсе (WeekStrip.kt).
+  strip.style.setProperty('--dir', forward ? '1' : '-1');
+  old.classList.add('week-leave');
+  old.addEventListener('animationend', function () {
+    if (old.parentNode) old.parentNode.removeChild(old);
+  });
+  days.classList.add('week-enter');
+  days.addEventListener('animationend', function () { days.classList.remove('week-enter'); });
+  strip.appendChild(days);
 }
 
 /** Выделить день; он из другой недели — сначала перерисовать полоску на неё. */
@@ -93,16 +138,15 @@ export function mark(strip, day) {
   if (!strip || !day) return;
   var monday = weekStart(day);
   if (monday !== strip.__monday) fill(strip, monday);
-  var buttons = strip.querySelectorAll('.week-day');
+  var buttons = strip.__days.querySelectorAll('.week-day');
   var index = -1;
   for (var i = 0; i < buttons.length; i++) {
     var on = buttons[i].getAttribute('data-date') === day;
     if (on) index = i;
     buttons[i].classList.toggle('on', on);
-    if (on) buttons[i].setAttribute('aria-current', 'date');
-    else buttons[i].removeAttribute('aria-current');
+    buttons[i].setAttribute('aria-pressed', on ? 'true' : 'false');
   }
-  strip.style.setProperty('--i', String(Math.max(index, 0)));
+  strip.__days.style.setProperty('--i', String(Math.max(index, 0)));
   strip.classList.toggle('marked', index >= 0);
 }
 
@@ -182,7 +226,7 @@ function headBottom() {
  * День наверху — первый, который виден под шапкой хотя бы наполовину: край
  * прошлого дня, торчащий из-под полоски, не перехватывает выделение.
  */
-function topDay() {
+export function topDay() {
   var top = headBottom();
   var cards = document.querySelectorAll('[data-day]');
   for (var i = 0; i < cards.length; i++) {

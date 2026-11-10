@@ -1,7 +1,9 @@
 package ru.whensclass.data
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -11,6 +13,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.NonCancellable
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -30,6 +34,9 @@ class ScheduleRepository(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** Живёт с процессом, как и сам репозиторий (AppContainer). */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     // Разбор — не на главном потоке: collectAsState собирает поток там же, где
     // идёт отрисовка, а недельный JSON на медленном телефоне разбирается заметно.
     val schedule: Flow<ScheduleDto?> = store.scheduleJson
@@ -40,6 +47,9 @@ class ScheduleRepository(
             body?.let { runCatching { json.decodeFromString<ScheduleDto>(it) }.getOrNull() }
         }
         .flowOn(Dispatchers.Default)
+        // Один разбор на всех: экран собирает и само расписание, и
+        // [shownSchedule] поверх него — без общего потока JSON разбирался дважды.
+        .shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 1)
 
     /** Остальные выбранные группы по порядку. */
     val extraGroups: Flow<List<ExtraGroup>> = store.extraGroups.distinctUntilChanged()
@@ -84,11 +94,15 @@ class ScheduleRepository(
         )
     }
 
-    /** Есть ли сегодняшний день в том, что лежит на телефоне. */
+    /**
+     * Лежит ли сегодня внутри сохранённого: дни есть и до, и начиная с него.
+     * Воскресенья и праздника в ответе нет — без этого каждый заход в такой
+     * день шёл бы полным путём, хотя снимок свежий.
+     */
     private fun coversToday(saved: ScheduleDto?): Boolean {
         if (saved == null) return false
         val today = ru.whensclass.widget.collegeToday().toString()
-        return saved.days.any { it.date == today }
+        return saved.days.any { it.date >= today } && saved.days.any { it.date <= today }
     }
 
     /**
@@ -403,8 +417,16 @@ class ScheduleRepository(
         }
 
     /** Расписание преподавателя — берём по запросу, на телефоне не храним. */
-    suspend fun teacherSchedule(teacherId: String): ScheduleDto? = withContext(Dispatchers.IO) {
-        runCatching { api.teacher(teacherId, from = weekStart(), days = DAYS) }.getOrNull()
+    suspend fun teacherSchedule(teacherId: String): ScheduleAnswer = withContext(Dispatchers.IO) {
+        loadOpened { api.teacher(teacherId, from = weekStart(), days = DAYS) }
+    }
+
+    /** Открытое расписание и код ошибки, если сервер ответил ею: «проверьте интернет» — только без ответа. */
+    private suspend fun loadOpened(load: () -> ScheduleDto): ScheduleAnswer {
+        val answer = runCatching(load)
+        val code = (answer.exceptionOrNull() as? HttpFailure)?.code
+        if (code == 426) markUnsupported()
+        return ScheduleAnswer(answer.getOrNull(), code)
     }
 
     /** Студент выбрал группу — заодно это и означает, что он студент. */
@@ -412,9 +434,12 @@ class ScheduleRepository(
         // Смотрим до смены роли: после неё «та же группа» уже не значит
         // «ничего не изменилось» — у преподавателя лежит чужое расписание.
         val unchanged = !store.teacherMode() && store.currentGroupId() == group.id
-        choiceLock.withLock {
-            store.setTeacherMode(false)
-            store.selectGroup(group.id, group.name, unchanged)
+        withContext(NonCancellable) {
+            choiceLock.withLock {
+                store.setTeacherMode(false)
+                store.selectGroup(group.id, group.name, unchanged)
+            }
+            followChoice()
         }
         return afterSelection()
     }
@@ -422,9 +447,12 @@ class ScheduleRepository(
     /** Преподаватель выбрал себя — дальше всё работает как у студента. */
     suspend fun selectSelfAsTeacher(teacher: GroupDto): RefreshResult {
         val unchanged = store.teacherMode() && store.teacherId.first() == teacher.id
-        choiceLock.withLock {
-            store.setTeacherMode(true)
-            store.selectTeacher(teacher.id, teacher.name, unchanged)
+        withContext(NonCancellable) {
+            choiceLock.withLock {
+                store.setTeacherMode(true)
+                store.selectTeacher(teacher.id, teacher.name, unchanged)
+            }
+            followChoice()
         }
         return afterSelection()
     }
@@ -435,14 +463,18 @@ class ScheduleRepository(
      * напоминания они не трогают.
      */
     suspend fun addExtraGroups(groups: List<GroupDto>): RefreshResult? {
-        val current = store.currentExtraGroups()
         val own = store.currentGroupId()
-        val added = groups
-            .filter { group -> group.id != own && current.none { it.id == group.id } }
-            .distinctBy { it.id }
-            .map { ExtraGroup(it.id, it.name) }
+        var added = emptyList<ExtraGroup>()
+        // Чтение и запись — одной правкой: фон мог отметить пропажу группы
+        // между ними, и запись прочитанного раньше списка её стёрла бы.
+        store.editExtras { current ->
+            added = groups
+                .filter { group -> group.id != own && current.none { it.id == group.id } }
+                .distinctBy { it.id }
+                .map { ExtraGroup(it.id, it.name) }
+            (current + added).take(MAX_GROUPS - 1)
+        }
         if (added.isEmpty()) return null
-        store.setExtraGroups(current + added)
         // Не пришла добавленная группа — повторить, как только будет связь:
         // её значок без пар читается как «пар нет».
         val result = refresh(force = true)
@@ -454,7 +486,7 @@ class ScheduleRepository(
 
     /** Убрать группу из остальных — вместе с её парами на экране, сразу и без сети. */
     suspend fun removeExtraGroup(id: String) {
-        store.setExtraGroups(store.currentExtraGroups().filter { it.id != id })
+        store.editExtras { list -> list.filter { it.id != id } }
     }
 
     /**
@@ -464,10 +496,25 @@ class ScheduleRepository(
      * работа, как только будет сеть.
      */
     /** Итог загрузки — для значка ⟳ на экране. */
-    private suspend fun afterSelection(): RefreshResult {
+    /**
+     * Виджеты и будильники — за записанным выбором, в одном неотменяемом куске
+     * с ним: выбор, записанный при уходе с экрана, иначе оставил бы напоминания
+     * прежней группы.
+     */
+    private suspend fun followChoice() {
         updateWidgets()
         LessonAlarms.reschedule(context)
-        val result = refresh(force = true)
+    }
+
+    private suspend fun afterSelection(): RefreshResult {
+        val result = try {
+            refresh(force = true)
+        } catch (error: CancellationException) {
+            // Выбор записан, а загрузку оборвали («назад» сразу после выбора,
+            // поворот): без повтора снимка не будет до следующего захода.
+            ru.whensclass.work.SyncWorker.now(context)
+            throw error
+        }
         if (result is RefreshResult.Failed) {
             ru.whensclass.work.SyncWorker.now(context)
         }
@@ -475,8 +522,8 @@ class ScheduleRepository(
     }
 
     /** Расписание группы — для просмотра чужого, без смены роли. */
-    suspend fun groupSchedule(groupId: String): ScheduleDto? = withContext(Dispatchers.IO) {
-        runCatching { api.schedule(groupId, from = weekStart(), days = DAYS) }.getOrNull()
+    suspend fun groupSchedule(groupId: String): ScheduleAnswer = withContext(Dispatchers.IO) {
+        loadOpened { api.schedule(groupId, from = weekStart(), days = DAYS) }
     }
 
     /**
@@ -638,11 +685,12 @@ class ScheduleRepository(
                     // Окна нет — снимок записан сборкой до 81-й, где обрубок не
                     // помечался: «добавилась пара» по нему было бы ложным.
                     val comparable = store.windowFrom() != null
-                    store.putSchedule(json.encodeToString(fresh), fresh.generatedAt, windowFrom = windowMark(from))
-                    // Записанное — уже на телефоне: объявить и переставить будильники
-                    // надо, даже если корутину отменили (ушли из приложения), иначе
-                    // сработал бы будильник об отменённой паре.
+                    // Запись — внутри: отменённое посреди записи ожидание (ушли из
+                    // приложения) оставляет снимок на телефоне, а объявить и
+                    // переставить будильники следующий заход уже не сможет — для
+                    // него снимок свежий. Иначе сработал бы будильник об отменённой паре.
                     withContext(NonCancellable) {
+                        store.putSchedule(json.encodeToString(fresh), fresh.generatedAt, windowFrom = windowMark(from))
                         updateWidgets()
                         // Об изменениях — только своей группы: остальные на экране
                         // для справки, и уведомлять о каждой их замене — шум.
@@ -673,5 +721,8 @@ class ScheduleRepository(
 
 /** Ответ /v1/rooms: `missing` — дня в таблице нет, а не сбой связи. */
 data class RoomsAnswer(val body: RoomsDto?, val missing: Boolean = false, val answered: Boolean = false)
+
+/** Открытое расписание; body null — не пришло, `code` — чем ответил сервер (null — не ответил). */
+data class ScheduleAnswer(val body: ScheduleDto?, val code: Int? = null)
 
 data class RetakesAnswer(val body: RetakesDto?, val answered: Boolean = false)

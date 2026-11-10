@@ -46,14 +46,12 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
 /** Разделы расписания. Пересдачи и экзамены колледж публикует отдельными листами. */
-enum class Tab(val title: String, val ready: Boolean, val emptyMessage: String = "") {
-    STUDENTS("Студентам", true),
-    TEACHERS("Преподавателям", true),
-    RETAKES("Пересдачи", true),
-    ROOMS("Аудитории", true),
-    // Говорим, какими будут, а не «пока пусто»: пустая вкладка без слов
-    // читается как недоделка.
-    EXAMS("Экзамены", false, "Появятся к сессии — колледж выкладывает их в декабре"),
+enum class Tab(val title: String) {
+    STUDENTS("Студентам"),
+    TEACHERS("Преподавателям"),
+    RETAKES("Пересдачи"),
+    ROOMS("Аудитории"),
+    EXAMS("Экзамены"),
 }
 
 /** Ниже этой высоты (альбомная, половина экрана) шапка и вкладки уезжают при прокрутке. */
@@ -70,10 +68,10 @@ private fun topTabs(teacherMode: Boolean): List<Tab> =
     if (teacherMode) listOf(Tab.TEACHERS, Tab.STUDENTS) else listOf(Tab.STUDENTS, Tab.TEACHERS)
 
 /**
- * Вкладки над разделом и сам раздел ([content]). Нижний ряд — пересдачи и
- * экзамены — уезжает вместе со списком и возвращается, когда список докручен до
- * верха, как на сайте: пока эти разделы пусты, он только отнимает место. Выбран
- * раздел из нижнего ряда или идут пересдачи ([live]) — ряд стоит.
+ * Вкладки над разделом и сам раздел ([content]). Нижний ряд — пересдачи,
+ * аудитории, экзамены — уезжает вместе со списком и возвращается, когда список
+ * докручен до верха, как на сайте. Выбран раздел из нижнего ряда, идут пересдачи
+ * ([live]) или человек так настроил ([rowStays]) — ряд стоит.
  */
 @Composable
 internal fun ScheduleTabs(
@@ -81,6 +79,7 @@ internal fun ScheduleTabs(
     teacherMode: Boolean,
     onPick: (Tab) -> Unit,
     live: Boolean = false,
+    rowStays: Boolean = false,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -88,11 +87,11 @@ internal fun ScheduleTabs(
     val top = topTabs(teacherMode)
     // В альбомной ряды уезжают всегда: шапка иначе отнимает больше половины высоты.
     val short = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < SHORT_SCREEN_DP
-    val pinned by rememberUpdatedState((current.ordinal >= 2 || live) && !short)
+    val pinned by rememberUpdatedState((current.ordinal >= 2 || live || rowStays) && !short)
     var rowHeight by remember { mutableIntStateOf(0) }
     // Насколько нижний ряд уехал вверх: от минус его высоты до нуля.
     var shift by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(current, live) { shift = 0f }
+    LaunchedEffect(current, live, rowStays) { shift = 0f }
     val collapse = remember {
         object : NestedScrollConnection {
             fun move(dy: Float): Float {
@@ -277,9 +276,7 @@ private fun TabButton(tab: Tab, current: Tab, onPick: (Tab) -> Unit, live: Boole
                 // сначала мельчает, а многоточие — только если и так не влезло.
                 overflow = TextOverflow.Ellipsis,
                 autoSize = FIT,
-                // Неготовые разделы видно, но они приглушены.
-                color = if (tab.ready) MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurface,
             )
         },
     )

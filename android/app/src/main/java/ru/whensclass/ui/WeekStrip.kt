@@ -1,5 +1,6 @@
 package ru.whensclass.ui
 
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.draggable
@@ -26,6 +27,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -36,7 +47,7 @@ import java.time.LocalDate
 // Полоска дней недели над списком.
 
 /** Поле над полоской дней. */
-private val STRIP_TOP = 6.dp
+internal val STRIP_TOP = 6.dp
 
 private val WEEK_NAMES = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 
@@ -59,14 +70,23 @@ internal fun WeekStrip(
     val monday = shown.minusDays((shown.dayOfWeek.value - 1).toLong())
     val index = shown.dayOfWeek.value - 1
     // Плашка едет только в отрисовке: при листании полоска не пересчитывается на
-    // каждом кадре, а цвет подписи меняется сразу — под плашкой это не видно.
+    // каждом кадре. Цвет подписей переходит за то же время (ниже).
     val pill = remember { androidx.compose.animation.core.Animatable(index.toFloat()) }
-    LaunchedEffect(index) {
-        pill.animateTo(
-            index.toFloat(),
-            androidx.compose.animation.core.tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        )
+    // Неделя сменилась — плашка уезжает вместе с днями, а не пробегает всю полоску.
+    var pillWeek by remember { mutableStateOf(monday) }
+    LaunchedEffect(index, monday) {
+        if (monday != pillWeek) {
+            pillWeek = monday
+            pill.snapTo(index.toFloat())
+        } else {
+            pill.animateTo(
+                index.toFloat(),
+                androidx.compose.animation.core.tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            )
+        }
     }
+    var sideways by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val weekSwipe = with(androidx.compose.ui.platform.LocalDensity.current) { 48.dp.toPx() }
     val pillColor = MaterialTheme.colorScheme.primary
     val dark = MaterialTheme.colorScheme.isDark
     // У «Стекла» полоска висит над списком: размыто только под ней самой,
@@ -92,31 +112,79 @@ internal fun WeekStrip(
                 rememberDraggableState { onDrag(it) },
                 androidx.compose.foundation.gestures.Orientation.Vertical,
             )
+            // Вбок — соседняя неделя: палец влево — следующая. Ось выбирает первое
+            // заметное движение, так что листание вверх-вниз с полоски не мешает.
+            .draggable(
+                rememberDraggableState { sideways += it },
+                androidx.compose.foundation.gestures.Orientation.Horizontal,
+                onDragStarted = { sideways = 0f },
+                onDragStopped = { velocity ->
+                    val step = when {
+                        sideways < -weekSwipe || velocity < -WEEK_FLING -> 1L
+                        sideways > weekSwipe || velocity > WEEK_FLING -> -1L
+                        else -> 0L
+                    }
+                    if (step != 0L) onPick(shownDay().plusWeeks(step))
+                },
+            )
             .pointerInput(monday) {
                 detectTapGestures { offset ->
                     val i = (offset.x / (size.width / 7f)).toInt().coerceIn(0, 6)
                     onPick(monday.plusDays(i.toLong()))
                 }
             }
-            .drawBehind {
-                val cell = size.width / 7
-                drawRoundRect(
-                    pillColor,
-                    topLeft = androidx.compose.ui.geometry.Offset(cell * pill.value, 0f),
-                    size = androidx.compose.ui.geometry.Size(cell, size.height),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()),
-                )
-            },
+            .clipToBounds(),
+    ) {
+    // Новая неделя въезжает со стороны листания: вперёд — справа, назад — слева.
+    AnimatedContent(
+        targetState = monday,
+        transitionSpec = {
+            val forward = if (targetState > initialState) 1 else -1
+            val move = androidx.compose.animation.core.tween<IntOffset>(300, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+            (slideInHorizontally(move) { it * forward } togetherWith slideOutHorizontally(move) { -it * forward })
+                .using(SizeTransform(clip = false))
+        },
+        label = "неделя",
+        modifier = Modifier.weight(1f),
+    ) { week ->
+    // Уезжающая неделя увозит свою плашку на том дне, где она стояла: иначе, пока
+    // новая не въехала, выделения нет вовсе.
+    val current = week == monday
+    val kept = remember { androidx.compose.runtime.mutableIntStateOf(index) }
+    if (current) androidx.compose.runtime.SideEffect { kept.intValue = index }
+    val marked = if (current) index else kept.intValue
+    Row(
+        modifier = Modifier.fillMaxWidth().drawBehind {
+            val cell = size.width / 7
+            drawRoundRect(
+                pillColor,
+                topLeft = androidx.compose.ui.geometry.Offset(cell * (if (current) pill.value else kept.intValue.toFloat()), 0f),
+                size = androidx.compose.ui.geometry.Size(cell, size.height),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()),
+            )
+        },
     ) {
         for (i in 0 until 7) {
-            val date = monday.plusDays(i.toLong())
-            val on = i == index
-            val fg = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+            val date = week.plusDays(i.toLong())
+            val on = i == marked
+            // Цвет подписи меняется вместе с ездой плашки, а не до неё.
+            val fg by androidx.compose.animation.animateColorAsState(
+                if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                androidx.compose.animation.core.tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                label = "подпись дня",
+            )
+            val nameColor by androidx.compose.animation.animateColorAsState(
+                if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                androidx.compose.animation.core.tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                label = "день недели",
+            )
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .semantics {
-                        contentDescription = "${WEEK_NAMES[i]}, ${date.dayOfMonth}"
+                        // Выбранный и сегодняшний — словами: цвет и точку чтец не видит.
+                        contentDescription = "${WEEK_NAMES[i]}, ${date.dayOfMonth}" + if (date == today) ", сегодня" else ""
+                        selected = current && on
                         onClick(label = "Перейти к дню") { onPick(date); true }
                     },
                 contentAlignment = Alignment.Center,
@@ -128,7 +196,7 @@ internal fun WeekStrip(
                     Text(
                         WEEK_NAMES[i],
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (on) fg else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = nameColor,
                     )
                     Text(
                         date.dayOfMonth.toString(),
@@ -151,4 +219,9 @@ internal fun WeekStrip(
         }
     }
     }
+    }
+    }
 }
+
+/** Скорость броска вбок (пикселей в секунду), с которой неделя сменится и без 48 dp пути. */
+private const val WEEK_FLING = 1500f

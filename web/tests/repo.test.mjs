@@ -264,6 +264,23 @@ test('смена группы стирает прежнее расписание
   assert.equal(repo.fetchedAt(), 0);
 });
 
+test('404 прежнего выбора не помечает новую группу пропавшей', async () => {
+  reset();
+  let release;
+  const slow = new Promise((resolve) => { release = resolve; });
+  server = (url) => url === '/v1/meta' ? [200, { gen: 'G1', status: 'ok' }] : [404, { error: 'нет' }];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (url) => (url === '/v1/meta' ? realFetch(url) : slow.then(() => realFetch(url)));
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  const pending = repo.refresh(true);
+  await new Promise((r) => setTimeout(r, 0));
+  repo.selectGroup({ id: 'isp-9', name: 'ИСП-9' });
+  release();
+  await pending;
+  globalThis.fetch = realFetch;
+  assert.equal(repo.goneSuspected(), false);
+});
+
 test('ответ на прежний выбор не записывается', async () => {
   reset();
   let release;
@@ -562,4 +579,19 @@ test('другая группа, не ответившая при перевод
   await repo.refresh(false);
   assert.ok(requests.some((url) => url.startsWith('/v1/schedule/isp-2?')));
   assert.equal(store.get('extraSchedules')['isp-2'].days[0].un, 'missing');
+});
+
+test('разобранное расписание запоминается до новой записи в хранилище', () => {
+  reset();
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  store.set('schedule', schedule('isp-1', 'ИСП-1', 'G1'));
+  const first = repo.saved();
+  assert.equal(repo.saved(), first);
+  assert.equal(repo.shown(), repo.shown());
+  store.set('schedule', schedule('isp-1', 'ИСП-1', 'G2'));
+  assert.notEqual(repo.saved(), first);
+  assert.equal(repo.saved().gen, 'G2');
+  store.set('extras', [{ id: 'isp-2', name: 'ИСП-2' }]);
+  store.set('extraSchedules', { 'isp-2': schedule('isp-2', 'ИСП-2', 'G2') });
+  assert.deepEqual(repo.shown().groupNames, ['ИСП-1', 'ИСП-2']);
 });

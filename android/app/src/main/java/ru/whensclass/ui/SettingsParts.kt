@@ -15,10 +15,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -132,8 +130,8 @@ internal fun PinWidgets() {
     }
     Section("Виджеты") {
         Hint("Добавить на домашний экран — лаунчер спросит, куда поставить.")
-        // Три кнопки одним рядом, одной ширины и высоты: «Ближайшая пара» на
-        // узком экране мельчает, а не растягивает ряд.
+        // Три кнопки одним рядом, одной высоты; ширина — по надписи, чтобы у всех
+        // трёх был один размер букв. Мельчает «Ближайшая пара» только на совсем узком.
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -144,7 +142,7 @@ internal fun PinWidgets() {
             ActionButton(
                 label = "Ближайшая пара",
                 onClick = { pin(NextLessonWidgetReceiver::class.java) },
-                modifier = tile,
+                modifier = Modifier.weight(1.7f),
                 side = 4.dp,
             )
         }
@@ -261,12 +259,7 @@ internal fun Section(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth().padding(top = 10.dp),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-    ) {
+    CardFrame(modifier.fillMaxWidth().padding(top = 10.dp)) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
                 title,

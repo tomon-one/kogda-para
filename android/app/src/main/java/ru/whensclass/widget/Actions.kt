@@ -36,13 +36,20 @@ class ShiftDayAction : ActionCallback {
             )
             val low = firstOffset(schedule, base)
             val high = maxOf(low, lastOffset(schedule, base))
-            val current = prefs[ScheduleWidget.KEY_DAY_OFFSET] ?: 0
+            val current = dayOffset(
+                prefs[ScheduleWidget.KEY_DAY_BASE]?.let { java.time.LocalDate.ofEpochDay(it) },
+                prefs[ScheduleWidget.KEY_DAY_OFFSET] ?: 0,
+                now,
+            )
             // Назад — в прожитые дни недели: они уже лежат на телефоне.
             val next = (current + step).coerceIn(low, high)
             prefs.toMutablePreferences().apply {
                 this[ScheduleWidget.KEY_DAY_OFFSET] = next
                 // Вернулись на день открытия: дальше он снова считается по звонкам.
-                if (next == 0) remove(ScheduleWidget.KEY_DAY_BASE) else this[ScheduleWidget.KEY_DAY_BASE] = base.toEpochDay()
+                // Только если по звонкам он тот же: листали днём, а вернулись
+                // после последнего звонка — иначе «‹» показал бы тот же завтрашний день.
+                if (next == 0 && base == dayBase(null, schedule, now)) remove(ScheduleWidget.KEY_DAY_BASE)
+                else this[ScheduleWidget.KEY_DAY_BASE] = base.toEpochDay()
             }
         }
         ScheduleWidget().update(context, glanceId)

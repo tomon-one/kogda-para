@@ -18,8 +18,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,7 +36,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import java.time.LocalDate
 import ru.whensclass.data.GroupDto
 import ru.whensclass.data.ScheduleDto
 import ru.whensclass.widget.plural
@@ -50,11 +47,13 @@ import ru.whensclass.widget.plural
 @Composable
 fun TeacherScreen(
     teachers: List<GroupDto>?,
-    loadSchedule: suspend (String) -> ScheduleDto?,
+    loadSchedule: suspend (String) -> ru.whensclass.data.ScheduleAnswer,
     pinned: List<String> = emptyList(),
     onTogglePin: (String) -> Unit = {},
     reloadKey: Int = 0,
     ownSchedule: ScheduleDto? = null,
+    /** Часы экрана по звонкам [ownSchedule]. */
+    now: java.time.LocalDateTime = rememberNow(),
     searchLabel: String = "Поиск по фамилии",
     /** Что за список — для «не загрузился»: экран служит и списком групп. */
     listName: String = "Список преподавателей",
@@ -69,6 +68,13 @@ fun TeacherScreen(
     enterKey: Int = 0,
     /** Открытого из «Пересдач» закрыли («К списку», «назад») — туда и вернуться, как на сайте. */
     onLeaveOpened: () -> Unit = {},
+    /** Сервер больше не обслуживает эту сборку — «проверьте интернет» было бы неправдой. */
+    unsupported: Boolean = false,
+    /**
+     * Плашки сбоя, когда шапке тесно (альбомная): строкой списка дней над днём
+     * открытия, а без списка — над экраном. Над вкладками они отняли бы у списка всё место.
+     */
+    plates: (@Composable () -> Unit)? = null,
     othersTitle: String = "Другие преподаватели",
     // Дно списка — без утверждений про колледж: листы преподавателей в книге
     // есть, скрытые и с именами длиннее 31 символа, и сервер их не читает.
@@ -130,12 +136,14 @@ fun TeacherScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             ScheduleDays(
                 schedule = ownSchedule,
-                today = rememberToday(),
+                today = now.toLocalDate(),
+                clock = now,
                 modifier = Modifier.weight(1f),
                 startDay = startDay,
                 startKey = startKey,
                 weekStrip = true,
                 underHead = true,
+                header = plates,
             )
             TextButton(
                 onClick = { browsing = true },
@@ -153,10 +161,14 @@ fun TeacherScreen(
         pickedId = teacher?.id
         pickedName = teacher?.name.orEmpty()
     }
-    var schedule by remember { mutableStateOf<ScheduleDto?>(null) }
+    // Прочитанное переживает поворот и смену вкладки: без сети иначе вместо
+    // него «Расписание не загрузилось».
+    var schedule by rememberSaveable(stateSaver = ScheduleSaver) { mutableStateOf<ScheduleDto?>(null) }
     // Чьё расписание в [schedule]: у другого открытого — не показывать.
-    var loadedFor by remember { mutableStateOf<String?>(null) }
+    var loadedFor by rememberSaveable { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+    // Чем ответил сервер на последнюю неудачу; null — не ответил.
+    var failedCode by remember { mutableStateOf<Int?>(null) }
     // ⟳ не дошёл до сервера — на экране прежнее, как на сайте.
     var reloadFailed by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -186,7 +198,9 @@ fun TeacherScreen(
     LaunchedEffect(pickedId, reloadKey) {
         val teacher = picked ?: return@LaunchedEffect
         loading = true
-        val fresh = loadSchedule(teacher.id)
+        val answer = loadSchedule(teacher.id)
+        val fresh = answer.body
+        failedCode = answer.code
         // Не загрузилось у того же — прежнее остаётся: человек его читал.
         val same = loadedFor == teacher.id && schedule != null
         reloadFailed = fresh == null && same
@@ -204,6 +218,11 @@ fun TeacherScreen(
             schedule = schedule.takeIf { loadedFor == chosen.id },
             loading = loading,
             reloadFailed = reloadFailed && !loading,
+            failedCode = failedCode,
+            unsupported = unsupported,
+            teacherList = listName == "Список преподавателей",
+            plates = plates,
+            today = now.toLocalDate(),
             onBack = { close() },
         )
         return
@@ -217,15 +236,8 @@ fun TeacherScreen(
 
     // Список отступает от клавиатуры.
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            label = { Text(searchLabel) },
-            trailingIcon = { ClearSearch(query) { query = "" } },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        )
+        plates?.invoke()
+        SearchField(query, { query = it }, searchLabel, Modifier.padding(horizontal = 16.dp))
 
         val list = teachers
         when {
@@ -324,9 +336,15 @@ private fun ChosenTeacher(
     schedule: ScheduleDto?,
     loading: Boolean,
     reloadFailed: Boolean,
+    failedCode: Int?,
+    unsupported: Boolean,
+    teacherList: Boolean,
+    plates: (@Composable () -> Unit)?,
+    today: java.time.LocalDate,
     onBack: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
+        if (schedule == null || schedule.days.isEmpty()) plates?.invoke()
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -356,17 +374,26 @@ private fun ChosenTeacher(
             loading && schedule == null -> Centered { CircularProgressIndicator() }
             schedule == null -> Centered {
                 Text(
-                    "Расписание не загрузилось. Проверьте интернет и нажмите ⟳ вверху.",
+                    when {
+                        // Сервер ответил: такого нет — ссылка или имя устарели.
+                        failedCode == 404 && teacherList ->
+                            "Такого преподавателя нет в таблице. Найдите его в списке."
+                        failedCode == 404 -> "Такой группы нет в таблице. Найдите её в списке."
+                        unsupported || failedCode != null ->
+                            "Расписание не загрузилось. " + failureText(true, unsupported, "его")
+                        else -> "Расписание не загрузилось. Проверьте интернет и нажмите ⟳ вверху."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
             // Дней нет — не пустой экран, а объяснение с выходом к таблице,
             // как у своего расписания.
-            else -> if (!explainMissing(schedule, rememberToday(), null)) {
+            else -> if (!explainMissing(schedule, today, null)) {
                 ScheduleDays(
                     schedule = schedule,
-                    today = rememberToday(),
+                    today = today,
                     weekStrip = true,
+                    header = plates,
                 )
             }
         }
@@ -443,3 +470,11 @@ private fun Centered(content: @Composable () -> Unit) {
         content()
     }
 }
+
+private val savedJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+/** Открытое расписание — в сохраняемом состоянии экрана строкой JSON. */
+private val ScheduleSaver = androidx.compose.runtime.saveable.Saver<ScheduleDto?, String>(
+    save = { it?.let { schedule -> savedJson.encodeToString(ScheduleDto.serializer(), schedule) } },
+    restore = { runCatching { savedJson.decodeFromString(ScheduleDto.serializer(), it) }.getOrNull() },
+)

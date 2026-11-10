@@ -11,6 +11,7 @@ import {
   shiftColumn, shortenName, tileLabel,
 } from '../assets/js/format.js';
 import {
+  coversDay,
   bellsOn, cleanSchedule, combineGroups, currentLessonNumber, dayBells, dayIndex, daySummary, openingDay, daysWithGaps, freeDay, freeOwnDay,
   lessonTime, ownOnly,
   onlyAt, shortLabels, subgroupsOf, unreadNotes, windowMark,
@@ -128,6 +129,17 @@ test('ссылка в таблицу — к блоку группы и дню', 
   // У преподавателя колонка — у первой пары дня.
   const teacher = { src_url: 'https://s#gid=1', bells: {}, days: [{ d: '2026-09-28', row: 10, l: [{ col: 'AB' }] }] };
   assert.equal(sheetLink(teacher, '2026-09-28', null), 'https://s#gid=1&range=AB10:AE21');
+  // День под повторным заголовком — в колонку дня, и без пар.
+  const moved = Object.assign({}, schedule, { days: [{ d: '2026-09-28', row: 76, col: 'GA', l: [] }] });
+  assert.equal(sheetLink(moved, '2026-09-28', null), schedule.src_url + '&range=GA76:GD87');
+});
+
+test('воскресенье внутри снимка — снимок свежий, за его краем — нет', () => {
+  const schedule = { days: [{ d: '2026-11-07', l: [] }, { d: '2026-11-09', l: [] }] };
+  assert.equal(coversDay(schedule, '2026-11-08'), true);
+  assert.equal(coversDay(schedule, '2026-11-10'), false);
+  assert.equal(coversDay(schedule, '2026-11-06'), false);
+  assert.equal(coversDay(null, '2026-11-08'), false);
 });
 
 test('окно и пропущенные дни', () => {
@@ -283,6 +295,12 @@ test('поиск и буквы', () => {
   assert.equal(matchesQuery('Арасака Ёринобу', 'еринобу'), true);
   assert.equal(matchesQuery('ИСП-924/1', 'дп'), false);
   assert.equal(matchesQuery('что угодно', '  '), true);
+  assert.equal(matchesQuery('Алагян Оник Левонович', 'alag'), true);
+  assert.equal(matchesQuery('Хабибуллина Анна', 'khabib'), true);
+  assert.equal(matchesQuery('ИСП-924/1', 'isp924'), true);
+  assert.equal(matchesQuery('ИСП-924/1', 'bcg'), true);
+  assert.equal(matchesQuery('Жданов Юрий', ';lfyjd'), true);
+  assert.equal(matchesQuery('Алагян Оник Левонович', 'zzz'), false);
   assert.equal(letterOf('Ёринобу Арасака'), 'Е');
   assert.equal(letterOf('01-26.РКИ'), '0–9');
   assert.equal(letterOf('«Кавычки»'), '#');

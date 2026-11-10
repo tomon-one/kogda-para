@@ -1,5 +1,7 @@
 package ru.whensclass.ui
 
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -21,7 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +43,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -67,7 +72,7 @@ fun ScheduleDays(
     modifier: Modifier = Modifier,
     startDay: String? = null,
     startKey: Int = 0,
-    /** Первой строкой списка — например, плашки, когда шапке тесно. */
+    /** Строкой перед днём, на котором список открылся, — например, плашки, когда шапке тесно. */
     header: (@Composable () -> Unit)? = null,
     /** Подписи выбранных групп у пар: названиями или номерами. */
     groupsByName: Boolean = true,
@@ -75,34 +80,48 @@ fun ScheduleDays(
     weekStrip: Boolean = false,
     /** «Стекло»: список заходит под шапку и вкладки, они его размывают. Над списком ничего своего. */
     underHead: Boolean = false,
+    /**
+     * Часы экрана, если они идут по звонкам этого же расписания (своё): вторые
+     * часы перекомпоновывали бы экран на каждом звонке ещё раз.
+     */
+    clock: LocalDateTime? = null,
 ) {
-    val now = rememberNow(schedule.bellsOn(collegeToday()))
+    val now = clock ?: rememberNow(schedule.bellsOn(collegeToday()))
     val days = remember(schedule) { daysWithGaps(schedule) }
-    val shift = if (header != null) 1 else 0
 
     // Открываемся на сегодняшнем дне, а не на понедельнике. Позиция задаётся
     // при создании списка, а не прокруткой после первого кадра: прокрутка
     // успевает показать понедельник и уехать с него на глазах. Дня нет —
     // ближайший к нему ([dayIndex]).
-    val target = startDay ?: openingDay(schedule.bellsOn(today), now).toString()
-    val opening = remember(days, target) { dayIndex(days, target) + shift }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = opening)
+    // День из виджета или напоминания остаётся у экрана и после того, как
+    // прошёл: прошедший — уже не повод открываться на нём.
+    val target = startDay?.takeIf { it >= today.toString() } ?: openingDay(schedule.bellsOn(today), now).toString()
+    val rows = remember(days, target, header != null) {
+        DayRows(if (header != null && days.isNotEmpty()) dayIndex(days, target) else -1)
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = rows.toward(dayIndex(days, target)))
 
-    // Поворот: в альбомной плашки уходят в список первой строкой ([header]), и
-    // номер строки, сохранённый в книжной, показал бы день раньше. Помним день.
+    // Поворот: в альбомной плашки уходят в список строкой ([header]), и
+    // номер строки, сохранённый в книжной, показал бы другой день. Помним день.
     var topDay by rememberSaveable { mutableStateOf<String?>(null) }
     var topOffset by rememberSaveable { mutableIntStateOf(0) }
     val restored = remember { topDay to topOffset }
     val daysNow by rememberUpdatedState(days)
-    val shiftNow by rememberUpdatedState(shift)
+    val rowsNow by rememberUpdatedState(rows)
     LaunchedEffect(listState) {
         val (day, offset) = restored
         if (day != null && daysNow.isNotEmpty()) {
-            listState.scrollToItem(dayIndex(daysNow, day) + shiftNow, offset)
+            val index = dayIndex(daysNow, day)
+            // День стоял вровень с верхом — с плашками над ним, если они там.
+            if (offset == 0) listState.scrollToItem(rowsNow.toward(index))
+            else listState.scrollToItem(rowsNow.of(index), offset)
         }
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-            .collect { (index, offset) ->
-                daysNow.getOrNull(index - shiftNow)?.let { topDay = it.date; topOffset = offset }
+            .collect { (row, offset) ->
+                // Наверху плашки — помним день под ними, вровень с верхом.
+                val index = rowsNow.day(row)
+                if (index == null) daysNow.getOrNull(row)?.let { topDay = it.date; topOffset = 0 }
+                else daysNow.getOrNull(index)?.let { topDay = it.date; topOffset = offset }
             }
     }
 
@@ -111,9 +130,13 @@ fun ScheduleDays(
     // дня пока нет в окне — ждём, пока обновление его принесёт. Переживает
     // поворот, чтобы тот не отменял пролистанное человеком.
     var wanted by rememberSaveable { mutableStateOf<String?>(target) }
-    val firstToday = rememberSaveable { today.toString() }
+    // День, к которому список уже уводили: поворот после полуночи не уводит снова.
+    var seenToday by rememberSaveable { mutableStateOf(today.toString()) }
     LaunchedEffect(today) {
-        if (today.toString() != firstToday) wanted = today.toString()
+        if (today.toString() != seenToday) {
+            seenToday = today.toString()
+            wanted = today.toString()
+        }
     }
     // Нажали на день в виджете, а экран жив: к этому дню.
     var handledStart by rememberSaveable { mutableIntStateOf(startKey) }
@@ -133,7 +156,7 @@ fun ScheduleDays(
     LaunchedEffect(wanted, days) {
         val want = wanted ?: return@LaunchedEffect
         if (days.isEmpty()) return@LaunchedEffect
-        listState.scrollToItem(dayIndex(days, want) + shift)
+        listState.scrollToItem(rows.toward(dayIndex(days, want)))
         if (days.any { it.date >= want }) wanted = null
     }
 
@@ -155,13 +178,13 @@ fun ScheduleDays(
 
     // Какой день наверху — для выделения в полоске: первый, который виден хотя бы
     // наполовину; край прошлого дня, торчащий сверху, выделение не перехватывает.
-    val shownDay by remember(days, shift) {
+    val shownDay by remember(days, rows) {
         derivedStateOf {
             val info = listState.layoutInfo
             val item = info.visibleItemsInfo.firstOrNull {
-                it.index >= shift && it.offset + it.size - maxOf(it.offset, 0) >= it.size / 2
-            } ?: info.visibleItemsInfo.lastOrNull { it.index >= shift }
-            item?.let { days.getOrNull(it.index - shift)?.date }
+                rows.day(it.index) != null && it.offset + it.size - maxOf(it.offset, 0) >= it.size / 2
+            } ?: info.visibleItemsInfo.lastOrNull { rows.day(it.index) != null }
+            item?.let { rows.day(it.index)?.let(days::getOrNull)?.date }
         }
     }
 
@@ -218,9 +241,13 @@ fun ScheduleDays(
         }
     }
     var stripHeight by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    // Палец на полоске листает список — через ту же цепочку, что и сам список:
+    // иначе шапка и ряды вкладок в альбомной не уезжают (ScheduleTabs, TodayScreen).
+    val stripScroll = remember { androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher() }
+    val stripConnection = remember { object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {} }
     val strip: @Composable (Modifier) -> Unit = { stripModifier ->
         WeekStrip(
-            modifier = stripModifier,
+            modifier = stripModifier.nestedScroll(stripConnection, stripScroll),
             glass = if (glass) source else null,
             // Лямбдой: день читается внутри полоски, и при листании перерисовывается
             // только она, а не весь список.
@@ -233,21 +260,24 @@ fun ScheduleDays(
                 touched = false
                 scope.launch {
                     // Видимый день — мягкой прокруткой с замедлением в конце; далёкий — как умеет список.
-                    val seen = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index + shift }
+                    val seen = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == rows.toward(index) }
                     if (seen != null) {
                         listState.animateScrollBy(
                             seen.offset.toFloat(),
                             androidx.compose.animation.core.tween(450, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                         )
                     } else {
-                        listState.animateScrollToItem(index + shift)
+                        listState.animateScrollToItem(rows.toward(index))
                     }
                 }
             },
             onDrag = { delta ->
                 touched = true
                 if (listState.canScrollForward) picked = null
-                listState.dispatchRawDelta(-delta)
+                val source = androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput
+                val left = delta - stripScroll.dispatchPreScroll(Offset(0f, delta), source).y
+                val used = -listState.dispatchRawDelta(-left)
+                stripScroll.dispatchPostScroll(Offset(0f, used), Offset(0f, left - used), source)
             },
         )
     }
@@ -265,15 +295,17 @@ fun ScheduleDays(
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = top, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        header?.let { item(key = "header") { it() } }
-        itemsIndexed(days, key = { _, day -> day.date }) { index, day ->
-            Box(modifier = Modifier.appear(appearing.value, index + shift - firstAtStart)) {
+        days.forEachIndexed { index, day ->
+            if (header != null && index == rows.headerAt) item(key = "header") { header() }
+            item(key = day.date) {
+            Box(modifier = Modifier.appear(appearing.value, rows.of(index) - firstAtStart)) {
             DayCard(
                 day, schedule.bellsOf(day), now, teacher = schedule.isTeacher,
                 groups = schedule.groupNames, groupsByName = groupsByName,
                 nextFree = days.getOrNull(index + 1)?.let { freeOwnDay(it, schedule.groupNames) } == true,
                 idle = idle,
             )
+            }
             }
         }
     }
@@ -282,7 +314,11 @@ fun ScheduleDays(
         Box(modifier = modifier.fillMaxSize()) {
             val density = androidx.compose.ui.platform.LocalDensity.current
             val under = if (tabsBottom == null) {
-                Modifier
+                // Не под шапкой (открытое расписание): над полоской отступ, и в нём
+                // уходящая под полоску пара была бы видна чётко, обрезанной.
+                Modifier.drawWithContent {
+                    clipRect(top = STRIP_TOP.toPx()) { this@drawWithContent.drawContent() }
+                }
             } else {
                 // Строки стоят там же, где без этого: на сколько список вытянут
                 // вверх, на столько больше отступ над первой строкой.
@@ -447,6 +483,8 @@ private fun DayHeader(title: String, isToday: Boolean, past: Boolean = false, su
                 past -> MaterialTheme.colorScheme.onSurfaceVariant
                 else -> MaterialTheme.colorScheme.onSurface
             },
+            // Чтецу — заголовок: по дням переходят жестом, как по заголовкам на сайте.
+            modifier = Modifier.semantics { heading() },
         )
         if (summary != null) {
             Text(

@@ -25,7 +25,8 @@ _KIND_ANY_RE = re.compile(r"\(\s*([^()]{1,12}?)\s*\)")
 # «ПР»). Одно написание — чтобы виджет не показывал две пометки одного типа.
 _KNOWN_KINDS = {
     k.casefold(): k
-    for k in ("Лек", "Пр", "Лаб", "Конс", "Экз", "Зач", "Сем", "Диф.зач", "Курс.р.")
+    # «Промежуточная аттестация (сессия)» — дни сессии в листе групп.
+    for k in ("Лек", "Пр", "Лаб", "Конс", "Экз", "Зач", "Сем", "Диф.зач", "Курс.р.", "Сессия")
 }
 
 # Отмену дописывают как придётся: отдельной строкой внутри ячейки,
@@ -406,6 +407,14 @@ def parse_lesson(
         # Как у замены пары: заболевший — первым, кто ведёт — последним.
         teachers = teachers[-1:]
         why = f"замена: {swap.group('why')}"
+        note = f"{note}; {why}" if note else why
+    bare = None if swap else _REPLACED_RE.search(subject)
+    if bare and not subject[bare.end():].strip() and subject[: bare.start()].strip(" ,;.-"):
+        # «X (Пр) ЗАМЕНА» и пусто после слова: пара та же, а два ФИО — прежний
+        # и новый преподаватель, как у замены с причиной.
+        subject = subject[: bare.start()].strip(" ,;.-")
+        why = "замена преподавателя" if len(teachers) > 1 else "замена"
+        teachers = teachers[-1:]
         note = f"{note}; {why}" if note else why
     replaced = replaced_subject(subject)
     if replaced is not None:

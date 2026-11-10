@@ -170,16 +170,29 @@ export function openingDate(schedule) {
   return openingDay(bellsOn(schedule || saved(), now.date), now);
 }
 
+// Разобранное запоминается по строке в хранилище: экран спрашивает его по
+// нескольку раз за отрисовку и каждые 10 с, а разбор недели — заметная работа.
+// Возвращённое не меняют: cleanSchedule и combineGroups дают новые объекты.
+var savedMemo = { raw: undefined, value: null };
+var shownMemo = { key: undefined, value: null };
+
 /** Сохранённое расписание, приведённое к форме; испорченное — забыть. */
 export function saved() {
+  var raw = store.raw('schedule');
+  if (raw === savedMemo.raw) return savedMemo.value;
   var body = store.get('schedule');
-  if (!body) return null;
-  try {
-    return cleanSchedule(body);
-  } catch (e) {
-    dropSchedule();
-    return null;
+  var value = null;
+  if (body) {
+    try {
+      value = cleanSchedule(body);
+    } catch (e) {
+      dropSchedule();
+      savedMemo = { raw: store.raw('schedule'), value: null };
+      return null;
+    }
   }
+  savedMemo = { raw: raw, value: value };
+  return value;
 }
 
 export function fetchedAt() {
@@ -205,6 +218,14 @@ function extraSchedules() {
  */
 export function shown() {
   var main = saved();
+  var key = [savedMemo.raw, store.raw('extras'), store.raw('extraSchedules'), isTeacher()];
+  var same = shownMemo.key && key.every(function (part, i) { return part === shownMemo.key[i]; });
+  if (same) return shownMemo.value;
+  shownMemo = { key: key, value: shownOf(main) };
+  return shownMemo.value;
+}
+
+function shownOf(main) {
   // Своя среди остальных бывает только из старого выбора — дважды не показываем.
   var list = extras().filter(function (g) { return !main || g.id !== main.g; });
   if (!main || !list.length) return main;
@@ -306,11 +327,16 @@ function refreshOnce(force) {
   var meta = null;
 
   var busy = null;
+  var silent = null;
   return api.meta().then(function (m) { meta = m; }, function (error) {
     meta = null;
     // 429 — сервер ответил, он занят (лимит nginx на адрес оператора): это не
     // «не отвечает», и плашки сбоя из-за него не будет.
     busy = error instanceof api.HttpError && error.status === 429 ? error : null;
+    // Принял соединение и молчит до тайм-аута: расписание упрётся в тот же
+    // тайм-аут — ещё полминуты крутилки ради той же неудачи. Обрыв без ожидания
+    // не повод: расписание после него приходит.
+    silent = error instanceof api.NetError && error.timeout ? error : null;
   })
     .then(function () {
       var now = Date.now();
@@ -334,7 +360,7 @@ function refreshOnce(force) {
         }
       }
       // Занят — своё и другие группы упрутся в тот же лимит: не тратить его.
-      if (busy) return { kind: 'failed', error: busy };
+      if (busy || silent) return { kind: 'failed', error: busy || silent };
       if (!force && !outdated && meta && meta.gen === store.get('gen')) {
         // Данные те же, но проверку показать надо: иначе кажется, что кнопка
         // обновления не работает.
@@ -351,12 +377,15 @@ function refreshOnce(force) {
         return { group: g, request: r };
       });
       return request.then(null, function (error) {
+        // Пока шёл запрос, выбрали другую: 404 прежней — не про новую.
+        if (subject() !== asked) return 'stale';
         if (isNotFound(error) && meta && health(meta) === 'ok' && noteNotFound('gone', Date.now())) {
           return 'gone';
         }
         throw error;
       }).then(function (fresh) {
         if (fresh === 'gone') return { kind: 'gone' };
+        if (fresh === 'stale') return { kind: 'fresh' };
         clearGone();
         store.remove('unreachable');
         store.set('lastOk', Date.now());
@@ -424,7 +453,8 @@ export function isRefreshing() {
 
 /**
  * Чужое расписание — по запросу, не хранится: {schedule} или {notFound} —
- * сервер такого не знает (ссылка устарела, опечатка), или {} — не загрузилось.
+ * сервер такого не знает (ссылка устарела, опечатка), или {} — не загрузилось
+ * ({answered} — сервер ответил ошибкой, дело не в интернете).
  */
 export function otherSchedule(kind, id) {
   var from = weekStart(collegeNow().date);
@@ -438,6 +468,7 @@ export function otherSchedule(kind, id) {
       return {};
     }
   }, function (error) {
-    return isNotFound(error) ? { notFound: true } : {};
+    if (isNotFound(error)) return { notFound: true };
+    return error instanceof api.HttpError ? { answered: true } : {};
   });
 }

@@ -109,6 +109,7 @@ internal fun App(
     // Null — ещё не прочитано: первый кадр иначе мелькал бы обычной тёмной.
     val glowStored by container.store.glow.collectAsState(initial = null)
     val glow = glowStored == true
+    val rowStays by container.store.rowStays.collectAsState(initial = false)
     val welcomeSeen by container.store.welcomeSeen.collectAsState(initial = true)
     val loaded by container.store.loaded.collectAsState(initial = false)
     val notifyBefore by container.store.notifyBefore
@@ -238,11 +239,14 @@ internal fun App(
         // Свежие — следом и оба разом, а не по очереди.
         if (groups.isNullOrEmpty()) repository.cachedGroups().takeIf { it.isNotEmpty() }?.let { groups = it }
         if (teachers.isNullOrEmpty()) repository.cachedTeachers().takeIf { it.isNotEmpty() }?.let { teachers = it }
-        if (listsFresh) return@LaunchedEffect
+        // Экран выбора — всегда со свежими, как на сайте: группу могли
+        // разделить днём, и «/1» в списке полусуточной давности не нашлась бы.
+        val picking = screen == Screen.GROUPS
+        if (listsFresh && !picking) return@LaunchedEffect
         // Свежие списки — не чаще раза в LISTS_FRESH_MILLIS, если сохранённые
         // есть: как на сайте. «Повторить» и пустой список — сразу.
         val age = System.currentTimeMillis() - container.store.listsFetchedAt()
-        if (!listsRetry && !groups.isNullOrEmpty() && !teachers.isNullOrEmpty() && age in 0 until LISTS_FRESH_MILLIS) {
+        if (!picking && !listsRetry && !groups.isNullOrEmpty() && !teachers.isNullOrEmpty() && age in 0 until LISTS_FRESH_MILLIS) {
             listsFresh = true
             return@LaunchedEffect
         }
@@ -267,6 +271,11 @@ internal fun App(
     // Навигация своя, поэтому системному «назад» о ней надо сказать: иначе
     // оно закрывает приложение с любого экрана.
     BackHandler(enabled = screen != Screen.TODAY) {
+        // Сменили роль кнопкой на экране выбора — назад к прежнему выбору, как стрелка.
+        if (screen == Screen.GROUPS && !pickExtra && pickTeacher != null && pickTeacher != teacherMode) {
+            pickTeacher = null
+            return@BackHandler
+        }
         val back = if (screen == Screen.GROUPS) groupsFrom else Screen.TODAY
         pickExtra = false
         pickTeacher = null
@@ -353,7 +362,10 @@ internal fun App(
 
     // И сразу забираем свежее расписание: после установки новой версии старые
     // данные на экране выглядят как поломка.
-    LaunchedEffect(Unit) { container.repository.refresh() }
+    var opening by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        try { container.repository.refresh() } finally { opening = false }
+    }
     // Кого показываем — зависит от роли: группу или самого преподавателя.
     val chosenName = if (teacherMode) teacherName else groupName
     val current = when {
@@ -430,9 +442,9 @@ internal fun App(
                     )
 
                     Screen.GROUPS -> if (pickExtra) {
-                        GroupPickerScreen(
+                        PickerScreen(
                             // Своя и уже выбранные — не в списке: дважды одну не показываем.
-                            groups = groups?.filter { group ->
+                            items = groups?.filter { group ->
                                 group.id != groupId && extraGroups.none { it.id == group.id }
                             },
                             onRetry = retryLists,
@@ -454,33 +466,37 @@ internal fun App(
                         // Список преподавателей: человек выбирает себя. Роль
                         // меняется вместе с выбором, а не до него — иначе на
                         // мгновение показывается чужое расписание.
-                        SelfPickerScreen(
-                            teachers = teachers,
+                        PickerScreen(
+                            items = teachers,
+                            teachers = true,
                             onRetry = retryLists,
                             loadDiagnostics = { container.repository.diagnostics() },
                             onUpdate = toUpdate,
-                            canGoBack = chosenName != null,
+                            // Пришли сюда кнопкой «Я преподаватель» — назад к выбору группы.
+                            canGoBack = chosenName != null || pickTeacher == true && !teacherMode,
                             onBack = {
+                                val switched = pickTeacher == true && !teacherMode
                                 pickTeacher = null
-                                screen = groupsFrom
+                                if (!switched) screen = groupsFrom
                             },
-                            onStudentMode = { pickTeacher = false },
+                            onSwitchRole = { pickTeacher = false },
                             onPick = { teacher ->
                                 afterPick { container.repository.selectSelfAsTeacher(teacher) }
                             },
                         )
                     } else {
-                        GroupPickerScreen(
-                            groups = groups,
+                        PickerScreen(
+                            items = groups,
                             onRetry = retryLists,
                             loadDiagnostics = { container.repository.diagnostics() },
                             onUpdate = toUpdate,
-                            canGoBack = chosenName != null,
+                            canGoBack = chosenName != null || pickTeacher == false && teacherMode,
                             onBack = {
+                                val switched = pickTeacher == false && teacherMode
                                 pickTeacher = null
-                                screen = groupsFrom
+                                if (!switched) screen = groupsFrom
                             },
-                            onTeacherMode = { pickTeacher = true },
+                            onSwitchRole = { pickTeacher = true },
                             onPick = { group: GroupDto ->
                                 afterPick { container.repository.selectGroup(group) }
                             },
@@ -493,6 +509,8 @@ internal fun App(
                         theme = theme,
                         glow = glow,
                         onGlow = { on -> scope.launch { container.store.setGlow(on) } },
+                        rowStays = rowStays,
+                        onRowStays = { on -> scope.launch { container.store.setRowStays(on) } },
                         update = update,
                         installing = installing,
                         notifyBefore = notifyBefore,
@@ -604,6 +622,7 @@ internal fun App(
                     )
 
                     Screen.TODAY -> TodayScreen(
+                        rowStays = rowStays,
                         retakes = retakes,
                         retakesFailed = retakesFailed,
                         retakesAnswered = retakesAnswered,
@@ -634,6 +653,7 @@ internal fun App(
                         fetchedAt = fetchedAt,
                         hasUpdate = update != null,
                         refreshing = refreshing,
+                        loading = opening,
                         refreshFailed = refreshFailed,
                         refreshError = refreshError,
                         onErrorShown = { refreshError = null },
@@ -661,6 +681,12 @@ internal fun App(
                         onUpdateBadge = {
                             focusUpdate = true
                             screen = Screen.SETTINGS
+                            // «Нужно обновить» пришло раньше, чем полчаса прошлой проверки
+                            // истекли: спросить заново, иначе «Версия» откроется без новой сборки.
+                            if (update == null) scope.launch {
+                                (container.updates.checkForScreen(force = true) as? AppUpdate.Check.Available)
+                                    ?.let { update = it.release }
+                            }
                         },
                         onRefresh = refreshNow,
                     )
@@ -708,6 +734,8 @@ internal fun refreshFailure(error: Throwable, teacher: Boolean = false): String 
         // 503 — когда снимка нет вовсе (новый сервер, потерянные данные).
         503 -> "Сервер сейчас не отдаёт это расписание, на экране прежнее. Не пройдёт за час — " +
             "напишите автору в Telegram: @toomonn"
+        // Число людям ни о чём: 5xx — сбой самого сервера, не интернета.
+        in 500..599 -> "Не удалось обновить: сбой на сервере, на экране прежнее. Повторите позже"
         else -> "Не удалось обновить: сервер ответил ${error.code}"
     }
     else -> "Не удалось обновить: нет связи с сервером"

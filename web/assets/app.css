@@ -27,6 +27,7 @@
   /* Не плотнее: красный текст выбранного чипа на нём — 4,7:1 (не меньше 4,5). */
   --selected-bg: rgba(194, 3, 2, 0.10);
   --button-border: rgba(194, 3, 2, 0.4);
+  --today-border: rgba(194, 3, 2, 0.35);
   --online: #086b35;
   --tile: #f4f5f7;
   --online-bg: rgba(8, 107, 53, 0.12);
@@ -52,6 +53,7 @@
     --foreign-bg: rgba(255, 255, 255, 0.07);
     --selected-bg: rgba(255, 107, 112, 0.18);
     --button-border: rgba(255, 107, 112, 0.35);
+    --today-border: rgba(255, 107, 112, 0.35);
     --online: #4cc38a;
     --tile: #1c1c1c;
     --online-bg: rgba(76, 195, 138, 0.14);
@@ -77,6 +79,7 @@
   --foreign-bg: rgba(255, 255, 255, 0.07);
   --selected-bg: rgba(255, 107, 112, 0.18);
   --button-border: rgba(255, 107, 112, 0.35);
+  --today-border: rgba(255, 107, 112, 0.35);
   --online: #4cc38a;
   --tile: #1c1c1c;
   --online-bg: rgba(76, 195, 138, 0.14);
@@ -92,8 +95,9 @@
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
-  /* Фокус с клавиатуры не прячется под липкой шапкой. */
-  scroll-padding-top: 180px;
+  /* Фокус с клавиатуры не прячется под липкой шапкой: её высоту с полоской
+     и плашками меряет render.js. */
+  scroll-padding-top: calc(var(--covered, 166px) + 14px);
   /* Место под полосу прокрутки — всегда: окно запрещает прокрутку страницы,
      и без запаса полоса пропадала бы, а страница съезжала вбок. */
   scrollbar-gutter: stable;
@@ -220,7 +224,7 @@ p a, .point a { text-decoration: underline; }
   -webkit-touch-callout: none;
 }
 
-.fetched { font-size: 12px; color: var(--muted); }
+.fetched { font-size: 11px; color: var(--muted); }
 
 .icon-button {
   display: inline-flex;
@@ -247,6 +251,12 @@ p a, .point a { text-decoration: underline; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* «Уменьшить движение» — ⟳ стоит, как в приложении с выключенными анимациями:
+   что идёт работа, видно по неактивной кнопке, итог — галочкой или крестиком. */
+@media (prefers-reduced-motion: reduce) {
+  .icon.spin svg { animation: none; }
+}
+
 /* ——— вкладки ——— */
 
 .tabs { display: flex; }
@@ -257,12 +267,13 @@ p a, .point a { text-decoration: underline; }
 .week-strip {
   position: -webkit-sticky;
   position: sticky;
-  top: calc(var(--head-h, 0px) + var(--row-shift, 0px) + 8px);
+  top: calc(var(--head-h, 0px) + var(--row-shift, 0px) + 6px);
   z-index: 9;
   display: flex;
   width: calc(100% - 24px);
   max-width: 420px;
-  margin: 8px auto;
+  /* Над полоской 6, как в приложении (под рядом вкладок у того свои 8). */
+  margin: 6px auto 8px;
   padding: 4px;
   border-radius: 14px;
   background: var(--surface);
@@ -275,12 +286,29 @@ p a, .point a { text-decoration: underline; }
   .week-strip { box-shadow: 0 0 0 1px var(--divider); }
 }
 
-.week-pill {
+/* Дни недели — своим рядом: при смене недели новый въезжает, прежний уезжает
+   (motion.css), края полоски их обрезают. */
+.week-strip { overflow: hidden; }
+.week-days {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.week-leave {
   position: absolute;
   top: 4px;
   bottom: 4px;
   left: 4px;
-  width: calc((100% - 8px) / 7);
+  right: 4px;
+}
+
+.week-pill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: calc(100% / 7);
   opacity: 0;
   transform: translateX(calc(var(--i, 0) * 100%));
 }
@@ -309,8 +337,9 @@ p a, .point a { text-decoration: underline; }
   position: relative;
 }
 
-.week-name { display: block; font-size: 11px; color: var(--muted); }
-.week-num { display: block; font-size: 16px; font-weight: 600; line-height: 20px; }
+/* Подписи полоски — как labelSmall и titleMedium приложения: 11/16 с разрядкой и 16/24. */
+.week-name { display: block; font-size: 11px; line-height: 16px; font-weight: 500; letter-spacing: 0.5px; color: var(--muted); }
+.week-num { display: block; font-size: 16px; font-weight: 600; line-height: 24px; }
 
 .week-day.on { color: var(--on-primary); }
 .week-day.on .week-name { color: var(--on-primary); }
@@ -330,10 +359,12 @@ p a, .point a { text-decoration: underline; }
 
 .week-day.today.on::after { background: var(--on-primary); }
 
+/* 48 px — высота вкладки Material в приложении. */
 .tab {
   flex: 1;
   min-width: 0;
-  padding: 12px 8px 10px;
+  padding: 14px 8px;
+  line-height: 20px;
   text-align: center;
   font-size: 14px;
   font-weight: 500;
@@ -374,7 +405,6 @@ p a, .point a { text-decoration: underline; }
   .head .tab:last-child::after { background: linear-gradient(to left, transparent, var(--primary) 96px); }
 }
 
-.tab.muted { color: var(--muted); }
 .tabs.soon { margin-bottom: 8px; }
 
 /* Ряд разделов над полоской: виден при открытии, уходит под шапку при листании вниз. */

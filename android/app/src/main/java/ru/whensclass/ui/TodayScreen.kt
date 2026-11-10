@@ -46,7 +46,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,11 +55,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import ru.whensclass.data.GroupDto
 import ru.whensclass.data.RetakesDto
 import ru.whensclass.data.RoomsAnswer
-import ru.whensclass.data.RoomsDto
 import ru.whensclass.data.ScheduleDto
 import ru.whensclass.data.ScheduleStore
 import ru.whensclass.data.sheetLink
@@ -76,22 +73,26 @@ import ru.whensclass.widget.plural
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TodayScreen(
+    /** Нижний ряд вкладок стоит при листании (настройка «Второй ряд вкладок не уезжает»). */
+    rowStays: Boolean = false,
     startDay: String? = null,
     /** Растёт на каждое открытие с днём по живому экрану (onNewIntent). */
     startKey: Int = 0,
     groupName: String,
     teachers: List<GroupDto>?,
-    loadTeacherSchedule: suspend (String) -> ScheduleDto?,
+    loadTeacherSchedule: suspend (String) -> ru.whensclass.data.ScheduleAnswer,
     pinnedTeachers: List<String> = emptyList(),
     onTogglePinnedTeacher: (String) -> Unit = {},
     schedule: ScheduleDto?,
     fetchedAt: Long,
     hasUpdate: Boolean,
     refreshing: Boolean,
+    /** Идёт загрузка, которую ⟳ не показывает (при открытии): без снимка — «загружается», а не «проверьте интернет». */
+    loading: Boolean = false,
     teacherMode: Boolean = false,
     reloadKey: Int = 0,
     groups: List<GroupDto>? = null,
-    loadGroupSchedule: suspend (String) -> ScheduleDto? = { null },
+    loadGroupSchedule: suspend (String) -> ru.whensclass.data.ScheduleAnswer = { ru.whensclass.data.ScheduleAnswer(null) },
     pinnedGroups: List<String> = emptyList(),
     onTogglePinnedGroup: (String) -> Unit = {},
     selfTeacherId: String? = null,
@@ -175,7 +176,6 @@ fun TodayScreen(
             onErrorShown()
         }
     }
-    val scope = rememberCoroutineScope()
 
     var showTally by remember { mutableStateOf(false) }
     if (showTally) {
@@ -277,7 +277,7 @@ fun TodayScreen(
         // В таблицу — к своей колонке и сегодняшнему дню, если сервер
         // рассказал, где они; иначе просто в книгу.
         val plates: @Composable () -> Unit = {
-            if (gone) Gone(groupName, teacherMode, onRepick)
+            if (gone) Gone(groupName, teacherMode, onRepick, shown = schedule != null)
             if (channelNotice) ChannelNotice(onChannelSeen)
             if (unsupported) {
                 Unsupported(onUpdateBadge)
@@ -291,22 +291,21 @@ fun TodayScreen(
         // вместе со списком, иначе неподвижная шапка отнимает у него всё место.
         val platesInList = maxHeight < 480.dp && tab == Tab.STUDENTS && !teacherMode &&
             !schedule?.days.isNullOrEmpty()
+        // Преподаватель и открытые расписания: плашки ставит сам экран — в список
+        // дней, а без него над собой.
+        val platesInScreen = maxHeight < 480.dp && (tab == Tab.TEACHERS || tab == Tab.STUDENTS && teacherMode)
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!platesInList) Column(Modifier.fillMaxWidth().holdTouches()) { plates() }
+            if (!platesInList && !platesInScreen) Column(Modifier.fillMaxWidth().holdTouches()) { plates() }
             ScheduleTabs(
                 current = tab,
                 teacherMode = teacherMode,
                 live = retakes?.activeOn(today) == true,
+                rowStays = rowStays,
                 // Под плашками: у «Стекла» список заходит под них и под шапку.
                 modifier = Modifier.zIndex(-1f),
                 onPick = { picked ->
-                    if (picked.ready) {
-                        if (picked == Tab.TEACHERS && tab != Tab.TEACHERS) teachersEnterKey++
-                        tab = picked
-                    } else {
-                        // Раздел откроется, когда колледж опубликует эти листы.
-                        scope.launch { snackbar.showSnackbar(picked.emptyMessage) }
-                    }
+                    if (picked == Tab.TEACHERS && tab != Tab.TEACHERS) teachersEnterKey++
+                    tab = picked
                 },
             ) {
                 when (tab) {
@@ -315,11 +314,14 @@ fun TodayScreen(
                         // это список групп, чьё расписание можно посмотреть.
                         tabStates.SaveableStateProvider("groups") {
                             TeacherScreen(
+                                now = now,
                                 teachers = groups,
                                 loadSchedule = loadGroupSchedule,
                                 pinned = pinnedGroups,
                                 onTogglePin = onTogglePinnedGroup,
                                 reloadKey = reloadKey,
+                                unsupported = unsupported,
+                                plates = if (platesInScreen) plates else null,
                                 searchLabel = "Поиск по названию группы",
                                 listName = "Список групп",
                                 othersTitle = "Другие группы",
@@ -336,19 +338,37 @@ fun TodayScreen(
                     Tab.TEACHERS -> {
                         // Отсутствие своего расписания преподавателя объясняется так
                         // же, как у студента, — до списка чужих фамилий.
-                        if (teacherMode && explainMissing(schedule, today, sourceUrl, loading = refreshing)) {
+                        // Пропажа без снимка — объяснение на плашке, «проверьте интернет» под ней было бы неправдой.
+                        // Своих дней нет, а ответ есть — объяснение над списком: без него
+                        // других не открыть, и имя из «Пересдач» вело бы в тупик.
+                        val noOwnDays = teacherMode && schedule != null && schedule.days.isEmpty()
+                        if (teacherMode && !noOwnDays &&
+                            (gone && schedule == null || explainMissing(schedule, today, sourceUrl, loading = refreshing || loading))
+                        ) {
                             return@ScheduleTabs
                         }
                         // С ролью — своя память: у преподавателя это его вкладка.
                         tabStates.SaveableStateProvider("teachers:$teacherMode") {
+                          Column {
+                            if (noOwnDays) {
+                                Text(
+                                    "На эти дни ваших пар в таблице нет: колледж их ещё не выложил.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
+                            }
                             TeacherScreen(
+                                now = now,
                                 teachers = teachers,
                                 loadSchedule = loadTeacherSchedule,
                                 pinned = pinnedTeachers,
                                 onTogglePin = onTogglePinnedTeacher,
                                 reloadKey = reloadKey,
+                                unsupported = unsupported,
+                                plates = if (platesInScreen) plates else null,
                                 // В роли преподавателя своё расписание уже загружено.
-                                ownSchedule = if (teacherMode) schedule else null,
+                                ownSchedule = if (teacherMode && !noOwnDays) schedule else null,
                                 // День, на который нажали в виджете.
                                 startDay = if (teacherMode) startDay else null,
                                 startKey = startKey,
@@ -360,13 +380,14 @@ fun TodayScreen(
                                 enterKey = teachersEnterKey,
                                 onLeaveOpened = { tab = Tab.RETAKES },
                             )
+                          }
                         }
                         return@ScheduleTabs
                     }
 
                     Tab.ROOMS -> {
                         tabStates.SaveableStateProvider("rooms") {
-                            RoomsScreen(loadRooms, today, now.toLocalTime(), roomsMemory)
+                            RoomsScreen(loadRooms, today, now.toLocalTime(), roomsMemory, unsupported)
                         }
                         return@ScheduleTabs
                     }
@@ -375,7 +396,7 @@ fun TodayScreen(
                         tabStates.SaveableStateProvider("retakes") {
                             // Не загрузились — при входе на вкладку пробовать снова, а не ждать возврата в приложение.
                             LaunchedEffect(Unit) { if (retakesFailed) onRetryRetakes() }
-                            RetakesScreen(retakes, retakesFailed, today, onRetryRetakes, answered = retakesAnswered, teachers = teachers, onOpenTeacher = { id ->
+                            RetakesScreen(retakes, retakesFailed, today, onRetryRetakes, answered = retakesAnswered, unsupported = unsupported, teachers = teachers, onOpenTeacher = { id ->
                                 openTeacher = id
                                 openTeacherKey++
                                 tab = Tab.TEACHERS
@@ -384,10 +405,17 @@ fun TodayScreen(
                         return@ScheduleTabs
                     }
 
+                    // Листа экзаменов в таблице ещё нет: говорим, когда будет, а не
+                    // показываем пустоту — она читается как недоделка.
+                    Tab.EXAMS -> {
+                        Explanation("Экзаменов нет", "Расписание экзаменов колледж выкладывает к сессии, в декабре.")
+                        return@ScheduleTabs
+                    }
+
                     else -> Unit
                 }
 
-                if (explainMissing(schedule, today, sourceUrl, loading = refreshing)) return@ScheduleTabs
+                if (gone && schedule == null || explainMissing(schedule, today, sourceUrl, loading = refreshing || loading)) return@ScheduleTabs
                 schedule ?: return@ScheduleTabs
 
                 ScheduleDays(
@@ -399,6 +427,7 @@ fun TodayScreen(
                     groupsByName = groupsByName,
                     weekStrip = true,
                     underHead = true,
+                    clock = now,
                 )
             }
         }

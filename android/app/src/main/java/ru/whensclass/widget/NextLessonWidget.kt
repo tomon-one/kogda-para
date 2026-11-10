@@ -25,7 +25,6 @@ import androidx.glance.layout.Column
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.padding
-import androidx.glance.layout.wrapContentWidth
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
@@ -121,7 +120,8 @@ class NextLessonWidget : GlanceAppWidget() {
                         style = TextStyle(
                             fontSize = 11.sp,
                             color = when {
-                                failed || broken || gone -> colors.error
+                                // Правка таблицы — не сбой: приглушённо, как у «Дня» и экрана.
+                                failed || (broken && !editing) || gone || unsupported -> colors.error
                                 busy || done -> colors.accent
                                 else -> colors.textDim
                             },
@@ -180,7 +180,7 @@ class NextLessonWidget : GlanceAppWidget() {
                     place = if (tight) places(next) else null,
                 )
                 val headColor = when {
-                    broken || gone -> colors.error
+                    (broken && !editing) || gone -> colors.error
                     ongoing -> colors.accent
                     else -> colors.textDim
                 }

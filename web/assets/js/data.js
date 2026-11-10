@@ -52,10 +52,10 @@ export function loadLists(force) {
   });
 }
 
-var retakesLoading = false;
-var retakesAt = 0;
 /** Лист пересдач меняется редко, служба смотрит его раз в час. */
 var RETAKES_FRESH_MS = 30 * 60 * 1000;
+/** Занятость кабинетов меняется вместе с расписанием: не старше пяти минут. */
+var ROOMS_FRESH_MS = 5 * 60 * 1000;
 /** Не загрузилось — сама пробует снова не чаще этого: связь могла вернуться. */
 var RETRY_MS = 2 * 60 * 1000;
 
@@ -65,65 +65,58 @@ var RETRY_SHOWN_MS = 600;
 /** Почему раздел не загрузился — для текста: сервер ответил ошибкой — дело не в интернете. */
 function failedBy(error) { return error instanceof HttpError ? 'server' : 'net'; }
 
-/** Лист пересдач: при первом открытии вкладки и когда полежал полчаса. */
-export function loadRetakes(force) {
-  if (retakesLoading) return;
-  if (!force && state.retakes && state.retakes !== 'failed' && Date.now() - retakesAt < RETAKES_FRESH_MS) return;
-  if (!force && state.retakes === 'failed' && Date.now() - retakesAt < RETRY_MS) return;
-  retakesLoading = true;
+var sections = {};
+
+/**
+ * Раздел с сервера под ключом [key] (он же — ключ причины сбоя): при первом
+ * открытии и когда полежал [freshMs]. [slot] читает и пишет его в state.
+ * [on404] — чем считать 404 (кабинеты: дня в таблице нет), иначе это сбой.
+ */
+function loadSection(key, freshMs, slot, fetch, force, on404) {
+  var mark = sections[key] || (sections[key] = { loading: false, at: 0 });
+  if (mark.loading) return;
+  var have = slot.get();
+  var age = Date.now() - mark.at;
+  if (!force && have && have !== 'failed' && age < freshMs) return;
+  if (!force && have === 'failed' && age < RETRY_MS) return;
+  mark.loading = true;
   var started = Date.now();
-  if (force && state.retakes === 'failed') {
-    state.retakes = null;
+  if (force && have === 'failed') {
+    slot.set(null);
     render();
   }
-  api.retakes().then(function (body) {
-    retakesLoading = false;
-    retakesAt = Date.now();
-    state.retakes = body;
+  fetch().then(function (body) {
+    mark.loading = false;
+    mark.at = Date.now();
+    slot.set(body);
     render();
   }, function (error) {
     setTimeout(function () {
-      retakesLoading = false;
-      retakesAt = Date.now();
+      mark.loading = false;
+      mark.at = Date.now();
+      var missing = on404 && error instanceof HttpError && error.status === 404;
       // Уже показанный список не прячем из-за одного неудачного запроса.
-      if (!state.retakes || state.retakes === 'failed') state.retakes = 'failed';
-      state.failedBy.retakes = failedBy(error);
+      var shown = slot.get();
+      if (missing || !shown || shown === 'failed') slot.set(missing ? on404 : 'failed');
+      state.failedBy[key] = failedBy(error);
       render();
     }, force ? Math.max(0, RETRY_SHOWN_MS - (Date.now() - started)) : 0);
   });
 }
 
-var roomsLoading = {};
-var roomsAt = {};
-/** Занятость кабинетов меняется вместе с расписанием: не старше пяти минут. */
-var ROOMS_FRESH_MS = 5 * 60 * 1000;
+/** Лист пересдач: при первом открытии вкладки и когда полежал полчаса. */
+export function loadRetakes(force) {
+  loadSection('retakes', RETAKES_FRESH_MS, {
+    get: function () { return state.retakes; },
+    set: function (value) { state.retakes = value; },
+  }, api.retakes, force);
+}
 
 export function loadRooms(date, force) {
-  if (roomsLoading[date]) return;
-  var have = state.rooms[date];
-  if (!force && have && have !== 'failed' && Date.now() - (roomsAt[date] || 0) < ROOMS_FRESH_MS) return;
-  if (!force && have === 'failed' && Date.now() - (roomsAt[date] || 0) < RETRY_MS) return;
-  roomsLoading[date] = true;
-  var started = Date.now();
-  if (force && have === 'failed') {
-    state.rooms[date] = null;
-    render();
-  }
-  api.rooms(date).then(function (body) {
-    roomsLoading[date] = false;
-    roomsAt[date] = Date.now();
-    state.rooms[date] = body;
-    render();
-  }, function (error) {
-    setTimeout(function () {
-      roomsLoading[date] = false;
-      roomsAt[date] = Date.now();
-      var missing = error instanceof HttpError && error.status === 404;
-      if (missing || !have || have === 'failed') state.rooms[date] = missing ? 'missing' : 'failed';
-      state.failedBy['rooms:' + date] = failedBy(error);
-      render();
-    }, force ? Math.max(0, RETRY_SHOWN_MS - (Date.now() - started)) : 0);
-  });
+  loadSection('rooms:' + date, ROOMS_FRESH_MS, {
+    get: function () { return state.rooms[date]; },
+    set: function (value) { state.rooms[date] = value; },
+  }, function () { return api.rooms(date); }, force, 'missing');
 }
 
 var otherTicket = 0;
@@ -147,7 +140,7 @@ export function loadOther(kind, id) {
     if (r.schedule || r.notFound || !prev) {
       state.other = {
         kind: kind, id: id, loading: false, schedule: r.schedule || null, at: r.schedule ? Date.now() : null,
-        notFound: !!r.notFound, failed: !r.schedule && !r.notFound, ticket: ticket,
+        notFound: !!r.notFound, failed: !r.schedule && !r.notFound, answered: !!r.answered, ticket: ticket,
       };
     } else {
       state.other = { kind: kind, id: id, loading: false, schedule: prev.schedule, at: prev.at, failed: true, ticket: ticket };
@@ -174,6 +167,10 @@ function failText(result) {
     if (error.status === 503) {
       return 'Сервер сейчас не отдаёт это расписание, на экране прежнее. ' +
         'Не пройдёт за час — напишите автору в Telegram: @toomonn';
+    }
+    // Число людям ни о чём: 5xx — сбой самого сервера, не интернета (App.kt).
+    if (error.status >= 500 && error.status < 600) {
+      return 'Не удалось обновить: сбой на сервере, на экране прежнее. Повторите позже';
     }
     return 'Не удалось обновить: сервер ответил ' + error.status;
   }
@@ -227,13 +224,18 @@ var SPIN_MS = 450;
 
 /**
  * Обновить своё расписание. `manual` — нажали ⟳: тогда неудача — плашкой, и
- * заодно перечитывается открытое чужое расписание.
+ * заодно перечитывается открытое чужое расписание. ⟳ крутится и даёт галочку
+ * только от нажатия и выбора группы (`spin`), как в приложении: заходы при
+ * открытии, возврате и раз в час идут молча.
  */
-export function refresh(force, manual) {
+export function refresh(force, manual, spin) {
   if (!repo.chosen()) return;
-  if (!state.refreshing && !state.spinningDown) state.spinStart = Date.now();
+  if (manual || spin) {
+    if (!state.spinning && !state.spinningDown) state.spinStart = Date.now();
+    state.spinning = true;
+    state.flash = false;
+  }
   state.refreshing = true;
-  state.flash = false;
   state.lastRefresh = Date.now();
   if (manual && app.route.id && state.other) {
     state.other.failed = true;
@@ -258,10 +260,12 @@ export function refresh(force, manual) {
       snackbar(failText(result));
     }
     state.refreshing = repo.isRefreshing();
-    if (state.refreshing) {
+    // Видимый оборот кончается с последним заходом, чьим бы он ни был.
+    if (state.refreshing || !state.spinning) {
       render();
       return;
     }
+    state.spinning = false;
     // Значок доводит оборот до конца — хотя бы один целый: замерший на
     // полповороте выглядит зависшим. Потом галочка или крестик.
     state.spinningDown = true;
@@ -269,7 +273,7 @@ export function refresh(force, manual) {
     var turns = Math.max(1, Math.ceil((Date.now() - state.spinStart) / SPIN_MS));
     setTimeout(function () {
       state.spinningDown = false;
-      if (state.refreshing) return;
+      if (state.spinning) return;
       state.flash = true;
       state.flashAt = Date.now();
       if (manual) announce(refreshLabel(app) || 'Расписание обновлено');

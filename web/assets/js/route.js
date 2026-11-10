@@ -4,8 +4,9 @@ import * as repo from './repo.js';
 import * as store from './store.js';
 import { closeDialog } from './ui/dom.js';
 import { MAX_GROUPS } from './schedule.js';
-import { state, nav, app, OPENING } from './state.js';
+import { state, nav, app, OPENING, isSection, tabOrder } from './state.js';
 import { render } from './render.js';
+import { topDay } from './ui/week.js';
 import { emptyList, loadLists, loadOther } from './data.js';
 
 /** Адрес, присланный человеку без своего выбора: открыть его после выбора. */
@@ -34,7 +35,7 @@ export function parseRoute() {
   if (head === 'pick') {
     return { screen: 'pick', mode: parts[1] === 'self' ? 'self' : parts[1] === 'extra' || parts[1] === 'second' ? 'extra' : 'group' };
   }
-  if (head === 'retakes' || head === 'rooms') return { screen: 'main', kind: head, id: null };
+  if (isSection(head)) return { screen: 'main', kind: head, id: null };
   if (head === 'teachers' || head === 'groups') {
     // Id строит служба из названия: латиница, цифры, дефис. Прочее из адреса
     // в запрос не пускать: «..%2F» nginx раскодирует в чужой путь.
@@ -90,7 +91,7 @@ export function onRoute() {
   if (!chosen && route.screen !== 'pick') {
     // Ссылку на чужое расписание или вкладку из чата не терять: откроется после выбора.
     var pending = route.kind && route.id ? route.kind + '/' + route.id
-      : route.kind === 'retakes' || route.kind === 'rooms' ? route.kind
+      : isSection(route.kind) ? route.kind
         : (history.state && history.state.pending) || null;
     route = { screen: 'pick', mode: 'group' };
     history.replaceState({ steps: stepsNow(), pending: pending }, '', location.pathname + location.search + '#pick');
@@ -106,6 +107,9 @@ export function onRoute() {
   var isOwn = route.screen === 'main' && !route.kind;
   var enteredList = route.screen === 'main' && (route.kind !== app.route.kind || route.id !== app.route.id);
   var oldRoute = app.route;
+  if (oldRoute.id && (route.kind !== oldRoute.kind || route.id !== oldRoute.id)) {
+    state.openedTop[oldRoute.kind + '/' + oldRoute.id] = topDay();
+  }
   app.route = route;
   // Глубже — справа, назад — слева. Внутри главного экрана шапка и вкладки
   // стоят на месте, едет только содержимое: иначе смена вкладки выглядела бы
@@ -125,6 +129,9 @@ export function onRoute() {
   nav.appear = nav.depth != null && nav.depth < 2 && depth >= 2;
   nav.depth = depth;
   if ((isOwn && !wasOwn) || (route.id && enteredList)) state.wanted = route.id || state.wanted === OPENING ? OPENING : repo.openingDate();
+  // Возврат на вкладку — к пролистанному дню открытого на ней.
+  if (route.id && enteredList && state.restoreTop) state.wanted = state.restoreTop;
+  if (route.id) state.restoreTop = null;
   if (route.id) loadOther(route.kind, route.id);
   // Экран выбора — всегда за свежими (ответ по ETag, без изменений — пустой):
   // после «Выбрать заново» в старом списке нет новой группы.
@@ -141,9 +148,8 @@ function tabOf(route) {
   return route.kind === 'teachers' ? 'teachers' : 'students';
 }
 
-/** Порядок вкладок: у преподавателя его раздел первым. */
 function tabIndex(tab) {
-  return (repo.isTeacher() ? ['teachers', 'students'] : ['students', 'teachers']).indexOf(tab);
+  return tabOrder(repo.isTeacher()).indexOf(tab);
 }
 
 function depthOf(route) {
