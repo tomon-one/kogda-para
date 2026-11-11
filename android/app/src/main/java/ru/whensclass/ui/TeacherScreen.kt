@@ -88,7 +88,7 @@ fun TeacherScreen(
     var browsing by rememberSaveable { mutableStateOf(false) }
     // Нажали на свой день виджета или своё уведомление — к своему расписанию,
     // а не к открытому коллеге. Только на новое нажатие, не на поворот.
-    var handledKey by rememberSaveable { mutableStateOf(startKey) }
+    var handledKey by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(startKey) }
     LaunchedEffect(startKey) {
         if (startKey != handledKey) {
             handledKey = startKey
@@ -99,7 +99,7 @@ fun TeacherScreen(
     var pickedName by rememberSaveable { mutableStateOf("") }
     // С нуля, а не с нынешнего [openKey]: вкладку открывает само нажатие на имя,
     // и при первом входе на неё ключ уже новый — его надо исполнить.
-    var handledOpen by rememberSaveable { mutableStateOf(0) }
+    var handledOpen by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
     // Открытый из «Пересдач» — не память вкладки: нажатие на саму вкладку
     // возвращает то, что было открыто на ней (как на сайте).
     var viaOpen by rememberSaveable { mutableStateOf(false) }
@@ -120,7 +120,7 @@ fun TeacherScreen(
             pickedName = teachers?.firstOrNull { it.id == openId }?.name.orEmpty()
         }
     }
-    var handledEnter by rememberSaveable { mutableStateOf(enterKey) }
+    var handledEnter by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(enterKey) }
     LaunchedEffect(enterKey) {
         if (enterKey != handledEnter) {
             handledEnter = enterKey
@@ -266,14 +266,16 @@ fun TeacherScreen(
                     found.filter { it.id !in pinned && it.id != selfId }
                 }
 
+                // Без общего зазора: строки одной буквы — одна карточка ([lettered]);
+                // отдельные карточки сверху отступают сами.
                 LazyColumn(
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     self?.let { own ->
                         item(key = "self-title") { SectionTitle("Ваше расписание") }
                         item(key = "self") {
                             TeacherRow(
+                                modifier = Modifier.padding(bottom = 6.dp),
                                 teacher = own,
                                 pinned = own.id in pinned,
                                 isSelf = true,
@@ -290,6 +292,7 @@ fun TeacherScreen(
                             contentType = { "teacher" },
                         ) { teacher ->
                             TeacherRow(
+                                modifier = Modifier.padding(bottom = 6.dp),
                                 teacher = teacher,
                                 pinned = true,
                                 isSelf = teacher.id == selfId,
@@ -312,13 +315,15 @@ fun TeacherScreen(
                     if (others.isNotEmpty() && (self != null || favourites.isNotEmpty())) {
                         item(key = "others") { SectionTitle(othersTitle) }
                     }
-                    items(others, key = { it.id }, contentType = { "teacher" }) { teacher ->
+                    // По буквам, как в «Найдите себя»: одна карточка на букву.
+                    lettered(others, name = { it.name }, key = { it.id }, onPick = { pick(it) }) { teacher ->
                         TeacherRow(
                             teacher = teacher,
                             pinned = false,
                             isSelf = teacher.id == selfId,
                             onOpen = { pick(teacher) },
                             onTogglePin = { onTogglePin(teacher.id) },
+                            inCard = true,
                         )
                     }
                     if (query.isBlank()) {
@@ -416,14 +421,21 @@ private fun TeacherRow(
     pinned: Boolean,
     onOpen: () -> Unit,
     onTogglePin: () -> Unit,
+    modifier: Modifier = Modifier,
     isSelf: Boolean = false,
+    /** Строка внутри общей карточки буквы ([lettered]): своей подложки нет. */
+    inCard: Boolean = false,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surface),
+        modifier = if (inCard) {
+            modifier.fillMaxWidth()
+        } else {
+            modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surface)
+        },
     ) {
             Column(
                 modifier = Modifier
