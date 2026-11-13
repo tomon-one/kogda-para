@@ -72,7 +72,7 @@ export function weekStrip(day, today) {
   return strip;
 }
 
-/** Палец вбок по полоске — соседняя неделя (влево — следующая), как в приложении. */
+/** Палец вбок по полоске — соседняя неделя (влево — следующая). */
 function swipeWeeks(strip) {
   var x = null;
   var y = 0;
@@ -156,6 +156,10 @@ export function mark(strip, day) {
 var picked = null;
 var touched = false;
 
+// День встаёт на 8 под полоской (headBottom в приложении — на 14): край
+// прошлого дня в промежутке не торчит.
+var LANDING = 6;
+
 /** К дню — плавной прокруткой (без неё, если в системе «уменьшить движение»). */
 function go(strip, date) {
   var cards = document.querySelectorAll('[data-day]');
@@ -163,10 +167,10 @@ function go(strip, date) {
   for (var i = 0; i < cards.length && !card; i++) if (cards[i].getAttribute('data-day') >= date) card = cards[i];
   card = card || cards[cards.length - 1];
   if (!card) return;
-  var y = card.getBoundingClientRect().top + window.pageYOffset - headBottom() - 8;
+  var y = card.getBoundingClientRect().top + window.pageYOffset - headBottom() + LANDING;
   var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   // Выделен день, к которому пришли: нажатого (воскресенье, невыложенный
-  // будень) в списке может не быть — как в приложении.
+  // будень) в списке может не быть.
   picked = card.getAttribute('data-day');
   touched = false;
   mark(strip, picked);
@@ -215,7 +219,9 @@ window.addEventListener('scroll', function () {
 function headBottom() {
   var head = document.querySelector('.head');
   var strip = document.querySelector('.week-strip');
-  var top = head ? head.getBoundingClientRect().bottom : 0;
+  // Шапка не прилипает (альбомная) — после прокрутки её над полоской не будет.
+  var sticky = head && window.getComputedStyle(head).position === 'sticky';
+  var top = sticky ? head.getBoundingClientRect().bottom : 0;
   if (!strip) return top;
   // Прилипает полоска не вплотную к шапке, а на свой top (у «Стекла» с зазором).
   var stuck = parseFloat(window.getComputedStyle(strip).top);

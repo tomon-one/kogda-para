@@ -98,7 +98,9 @@ export function retakesView(app) {
   }
   app.loadRetakes(false);
   if (!data.rows || !data.rows.length) {
-    wrap.appendChild(h('p', { class: 'nothing' }, 'Действующего графика пересдач в таблице колледжа нет.'));
+    wrap.appendChild(h('div', { class: 'explanation' },
+      h('h2', null, 'Пересдач нет'),
+      h('p', null, 'Действующего графика пересдач в таблице колледжа нет.')));
     return wrap;
   }
 
@@ -158,7 +160,7 @@ export function retakesView(app) {
   return wrap;
 }
 
-/** Почему раздел не загрузился (data.js, failedBy) — те же слова, что в приложении. */
+/** Почему раздел не загрузился (data.js, failedBy); слова те же, что в приложении. */
 export function failureText(why) {
   return why === 'server' ? 'Сервер не смог их отдать. Повторите позже.' : 'Нет связи с сервером. Проверьте интернет.';
 }
