@@ -1,6 +1,7 @@
 package ru.whensclass.widget
 
 import ru.whensclass.data.LessonDto
+import ru.whensclass.data.STATUS_EDITING
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -40,16 +41,22 @@ fun nextTick(bells: Map<String, List<String>>, now: LocalDateTime): LocalDateTim
     return listOfNotNull(bell, midnight).min()
 }
 
+/**
+ * «сегодня», «завтра» или «вчера»; иначе null. Одно правило на заголовок дня, виджет и чипы
+ * кабинетов: считавшие сами расходились с подсветкой в первые минуты после полуночи.
+ */
+fun dayPrefix(day: LocalDate, today: LocalDate = collegeToday()): String? = when (day) {
+    today -> "сегодня"
+    today.plusDays(1) -> "завтра"
+    today.minusDays(1) -> "вчера"
+    else -> null
+}
+
 /** Короткая подпись дня для виджета: «сегодня, 7 сентября», «пт, 11 сентября». */
-fun formatDayTitleShort(day: LocalDate): String {
-    val today = collegeToday()
-    return when (day) {
-        today -> "сегодня, " + day.format(SHORT_DAY)
-        today.plusDays(1) -> "завтра, " + day.format(SHORT_DAY)
-        // Виджет листается и назад, к прожитым дням недели.
-        today.minusDays(1) -> "вчера, " + day.format(SHORT_DAY)
-        else -> day.format(DateTimeFormatter.ofPattern("EEE, d MMMM", RU))
-    }
+fun formatDayTitleShort(day: LocalDate, today: LocalDate = collegeToday()): String {
+    val prefix = dayPrefix(day, today)
+    if (prefix != null) return "$prefix, " + day.format(SHORT_DAY)
+    return day.format(DateTimeFormatter.ofPattern("EEE, d MMMM", RU))
 }
 
 /** Подпись дня в недельном виджете: «пн, 8 сент.». */
@@ -75,15 +82,9 @@ fun formatDayRange(from: LocalDate, to: LocalDate): String = when {
     else -> from.format(SHORT_DAY) + " – " + to.format(SHORT_DAY)
 }
 
-fun formatDayTitle(day: LocalDate): String {
-    val today = collegeToday()
+fun formatDayTitle(day: LocalDate, today: LocalDate = collegeToday()): String {
     // «Вчера» помогает: прошедшие дни остаются в списке, и их надо отличать с одного взгляда.
-    val prefix = when (day) {
-        today -> "сегодня"
-        today.plusDays(1) -> "завтра"
-        today.minusDays(1) -> "вчера"
-        else -> null
-    }
+    val prefix = dayPrefix(day, today)
     val date = day.format(DAY_FORMAT)
     return if (prefix != null) "$prefix, $date" else date
 }
@@ -98,6 +99,37 @@ fun formatFetchedAt(millis: Long): String {
         LocalDate.now() -> "проверено в $time"
         LocalDate.now().minusDays(1) -> "проверено вчера в $time"
         else -> "проверено " + moment.format(DateTimeFormatter.ofPattern("d MMMM в HH:mm", RU))
+    }
+}
+
+/**
+ * Строка о службе под названием группы: читает ли она таблицу и когда читала. null — сказать
+ * нечего (сервер не отвечает телефону или сборка не та), и тогда остаётся время проверки телефона.
+ * Путать их нельзя: `checked` — часы службы, `fetchedAt` — телефона.
+ */
+fun serviceLine(
+    status: String,
+    checkedIso: String?,
+    sinceIso: String?,
+    today: LocalDate = LocalDate.now(),
+): String? = when (status) {
+    "ok" -> checkedIso
+        ?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+        ?.takeIf { it > 0 }
+        ?.let { "Служба читает таблицу, " + formatFetchedAt(it) }
+    STATUS_EDITING -> sinceIso?.let { "Колледж правит таблицу " + sinceShort(it, today) }
+    "stale" -> sinceIso?.let { "Служба не читает таблицу " + sinceShort(it, today) }
+    else -> null
+}
+
+/** «с 13:00», «со вчерашнего дня», «с 5 сентября» — начало сбоя коротко, для шапки. */
+fun sinceShort(iso: String, today: LocalDate = LocalDate.now()): String? {
+    val since = runCatching { Instant.parse(iso) }.getOrNull() ?: return null
+    val local = LocalDateTime.ofInstant(since, ZoneId.systemDefault())
+    return when (local.toLocalDate()) {
+        today -> "с " + local.format(DateTimeFormatter.ofPattern("HH:mm", RU))
+        today.minusDays(1) -> "со вчерашнего дня"
+        else -> "с " + local.format(SHORT_DAY)
     }
 }
 
@@ -161,8 +193,11 @@ fun lessonTime(bells: Map<String, List<String>>, number: Int): String? {
 }
 
 /** Названия пар одного номера без повторов: у преподавателя одна пара в двух залах — две записи. */
-fun distinctSubjects(lessons: List<LessonDto>): List<String> =
-    lessons.map { it.subject.trim(' ', '.') }.distinctBy { it.lowercase() }
+fun distinctSubjects(
+    lessons: List<LessonDto>,
+    names: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
+): List<String> =
+    lessons.map { names.text(it).trim(' ', '.') }.distinctBy { it.lowercase() }
 
 /**
  * Названия пар одного номера в одну строку: общая часть один раз —

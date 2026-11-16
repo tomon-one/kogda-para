@@ -1,9 +1,5 @@
 package ru.whensclass.ui
 
-import android.os.Build
-import android.Manifest
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
@@ -27,29 +23,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.withStateAtLeast
 import ru.whensclass.AppContainer
 import ru.whensclass.data.sheetLink
-import ru.whensclass.data.AppUpdate
+import ru.whensclass.data.addExtraGroups
+import ru.whensclass.data.cachedGroups
+import ru.whensclass.data.cachedTeachers
+import ru.whensclass.data.freshGroups
+import ru.whensclass.data.freshTeachers
+import ru.whensclass.data.followRenamedPins
+import ru.whensclass.data.rooms
+import ru.whensclass.data.retakes
+import ru.whensclass.data.teacherSchedule
+import ru.whensclass.data.groupSchedule
+import ru.whensclass.data.selectGroup
+import ru.whensclass.data.selectSelfAsTeacher
+import ru.whensclass.data.removeExtraGroup
 import ru.whensclass.data.DEFAULT_NOTIFY_BEFORE
 import ru.whensclass.data.GroupDto
-import ru.whensclass.data.RetakesDto
 import ru.whensclass.data.MAX_GROUPS
 import ru.whensclass.data.subgroupsOf
 import ru.whensclass.data.RefreshResult
-import ru.whensclass.data.ReleaseDto
 import ru.whensclass.data.setNotifyChanges
 import ru.whensclass.data.setNotifyGroupsGone
 import ru.whensclass.data.setNotifyServer
@@ -61,7 +61,7 @@ import ru.whensclass.widget.ThemeChoice
 
 /** Экраны приложения. Их четыре, поэтому обходимся без библиотеки навигации. */
 // Порядок важен: по нему считается, куда «едет» экран при переходе.
-private enum class Screen { WELCOME, GROUPS, TODAY, SETTINGS }
+internal enum class Screen { WELCOME, GROUPS, TODAY, SETTINGS, SUBJECTS }
 
 
 @Composable
@@ -78,25 +78,15 @@ internal fun App(
     val container = remember { AppContainer.get(context) }
     val scope = rememberCoroutineScope()
 
-    // Разрешение на уведомления спрашиваем сами: с Android 13 оно не выдаётся по умолчанию. Отказ
-    // ничего не ломает — в настройках останется подсказка.
-    val askNotifications = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { }
-    // Один раз, а не на каждое пересоздание экрана (поворот).
-    var askedNotifications by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (askedNotifications) return@LaunchedEffect
-        askedNotifications = true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifications) {
-            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
+    AskNotificationPermission(notifications)
 
     val groupName by container.store.groupName.collectAsState(initial = null)
     val groupId by container.store.groupId.collectAsState(initial = null)
     val extraGroups by container.repository.extraGroups.collectAsState(initial = emptyList())
     val groupsByName by container.store.groupsByName.collectAsState(initial = true)
+    val shortSubjects by container.store.shortSubjects.collectAsState(initial = false)
+    val subjectShorts by container.store.subjectShorts.collectAsState(initial = emptyMap())
+    val subjects = ru.whensclass.data.SubjectNames(shortSubjects, subjectShorts)
     // Пока не прочитано — считаем увиденной: плашка не мигает при каждом запуске.
     val channelSeen by container.store.channelSeen.collectAsState(initial = true)
     val schedule by container.repository.schedule.collectAsState(initial = null)
@@ -122,12 +112,13 @@ internal fun App(
     val serverStatus by container.store.serverStatus.collectAsState(initial = "ok")
     val tableUrl by container.store.sourceUrl.collectAsState(initial = null)
     val serverSince by container.store.serverSince.collectAsState(initial = null)
+    val serverChecked by container.store.serverChecked.collectAsState(initial = null)
+    val digestMinutes by container.store.digestMinutes.collectAsState(initial = 0)
     val gone by container.store.gone.collectAsState(initial = false)
     val notFoundPending by container.store.notFoundPending.collectAsState(initial = false)
     val teacherName by container.store.teacherName.collectAsState(initial = null)
     val teacherId by container.store.teacherId.collectAsState(initial = null)
     val pinnedGroups by container.store.pinnedGroups.collectAsState(initial = emptyList())
-    var groups by remember { mutableStateOf<List<GroupDto>?>(null) }
     // Тема применяется сразу, не ожидая круга через хранилище: его задерживает перерисовка виджетов.
     var chosenTheme by remember { mutableStateOf<ThemeChoice?>(null) }
     val theme = chosenTheme ?: ThemeChoice.from(storedTheme)
@@ -137,13 +128,7 @@ internal fun App(
     var screen by rememberSaveable { mutableStateOf(if (openUpdate) Screen.SETTINGS else Screen.TODAY) }
     // Откуда пришли к выбору группы: туда и «назад» — и стрелкой, и жестом.
     var groupsFrom by rememberSaveable { mutableStateOf(Screen.SETTINGS) }
-    var update by remember { mutableStateOf<ReleaseDto?>(null) }
-    // Отдельно от update: «новее нет» и «до сервера не достучались» — разные вещи.
-    var updateFailed by remember { mutableStateOf(false) }
-    // Почему не удалось скачать: без этого провал молчалив.
-    var updateError by rememberSaveable { mutableStateOf<String?>(null) }
-    var checkingUpdate by remember { mutableStateOf(false) }
-    var updateChecked by remember { mutableStateOf(false) }
+    val upd = rememberUpdateUi(container, scope, context, lifecycle, openUpdate, openSeq)
     var refreshing by remember { mutableStateOf(false) }
     // Почему ручное обновление не вышло — текстом для плашки.
     var refreshError by remember { mutableStateOf<String?>(null) }
@@ -154,106 +139,25 @@ internal fun App(
         val result = container.repository.addExtraGroups(groups)
         if (result is RefreshResult.Partial) refreshError = partialText(result.missed, result.fresh)
     }
-    val download by container.updates.download.collectAsState()
-    val installing = download == AppUpdate.Download.Running
-    var focusUpdate by rememberSaveable { mutableStateOf(openUpdate) }
-    // Списки держим здесь, чтобы не перезагружать на каждое переключение вкладки; пока пусто —
-    // повтор при каждом заходе.
-    var teachers by remember { mutableStateOf<List<GroupDto>?>(null) }
-    // Лист пересдач: при открытии расписания, не чаще раза в полчаса (служба сама смотрит его раз в час).
-    var retakes by remember { mutableStateOf<RetakesDto?>(null) }
-    var retakesFailed by remember { mutableStateOf(false) }
-    // Не пришёл, хотя сервер ответил (ошибкой), — а не «нет связи».
-    var retakesAnswered by remember { mutableStateOf(false) }
-    var retakesAt by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
-    var retakesRetry by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    // Списки и пересдачи держим здесь, чтобы не перезагружать на каждое переключение вкладки.
+    val lists = rememberListsUi(container, screen)
+    val rt = rememberRetakesUi(container, screen)
     val roomsMemory = remember { RoomsMemory() }
-    // Свежие списки за этот заход уже пришли — дальше хватит их.
-    var listsFresh by remember { mutableStateOf(false) }
-    // «Повторить» — в сеть, даже если сохранённые моложе 12 часов.
-    var listsRetry by remember { mutableStateOf(false) }
-    var reloadKey by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     // Какой список показывать на экране выбора: null — по текущей роли.
     var pickTeacher by rememberSaveable { mutableStateOf<Boolean?>(null) }
     // Тот же экран, но выбирают не свою группу, а ещё одну к ней.
     var pickExtra by rememberSaveable { mutableStateOf(false) }
 
-    // Итог загрузки обновления. Установщик открывается, когда человек в приложении: из фона Android 10+ его не пускает.
-    LaunchedEffect(download) {
-        val done = download as? AppUpdate.Download.Done ?: return@LaunchedEffect
-        when (val result = done.result) {
-            is AppUpdate.Result.Failed -> updateError = result.why
-            is AppUpdate.Result.Ready -> container.updates.install(result)
-            // Сессия не открылась — прежний путь: окно системного установщика.
-            is AppUpdate.Result.Manual -> lifecycle.withStateAtLeast(Lifecycle.State.RESUMED) {
-                runCatching { context.startActivity(result.intent) }
-                    .onFailure { updateError = "установщик Android не найден" }
-            }
-        }
-        container.updates.taken()
-    }
-
     // Новое нажатие по живому экрану: к дню из виджета или к обновлению; уведомление без дня — к расписанию.
     LaunchedEffect(openSeq) {
         if (openSeq == 0) return@LaunchedEffect
         if (openUpdate) {
-            focusUpdate = true
+            upd.focus = true
             screen = Screen.SETTINGS
         } else {
             pickExtra = false
             pickTeacher = null
             screen = Screen.TODAY
-        }
-    }
-
-    LaunchedEffect(screen, retakesRetry, ScreenClock.resumes) {
-        if (screen != Screen.TODAY) return@LaunchedEffect
-        if (retakes != null && System.currentTimeMillis() - retakesAt < RETAKES_FRESH_MILLIS) return@LaunchedEffect
-        retakesFailed = false
-        val answer = container.repository.retakes()
-        val fresh = answer.body
-        retakesAnswered = answer.answered
-        if (fresh != null) {
-            retakes = fresh
-            retakesAt = System.currentTimeMillis()
-        } else if (retakes == null) {
-            retakesFailed = true
-        }
-    }
-
-    // И на каждое возвращение, пока свежих списков нет: иначе после первого запуска без связи они не перечитались бы.
-    LaunchedEffect(screen, reloadKey, ScreenClock.resumes) {
-        val repository = container.repository
-        // Сохранённые — сразу, без сети: экран открывается и в метро.
-        // Свежие — следом и оба разом, а не по очереди.
-        if (groups.isNullOrEmpty()) repository.cachedGroups().takeIf { it.isNotEmpty() }?.let { groups = it }
-        if (teachers.isNullOrEmpty()) repository.cachedTeachers().takeIf { it.isNotEmpty() }?.let { teachers = it }
-        // Экран выбора — всегда со свежими, как на сайте: группу могли разделить днём, и «/1» в
-        // старом списке не нашлась бы.
-        val picking = screen == Screen.GROUPS
-        if (listsFresh && !picking) return@LaunchedEffect
-        // Свежие — не чаще LISTS_FRESH_MILLIS, если сохранённые есть, как на сайте; «Повторить» и
-        // пустой список — сразу.
-        val age = System.currentTimeMillis() - container.store.listsFetchedAt()
-        if (!picking && !listsRetry && !groups.isNullOrEmpty() && !teachers.isNullOrEmpty() && age in 0 until LISTS_FRESH_MILLIS) {
-            listsFresh = true
-            return@LaunchedEffect
-        }
-        listsRetry = false
-        val (freshGroups, freshTeachers) = coroutineScope {
-            val g = async { repository.freshGroups() }
-            val t = async { repository.freshTeachers() }
-            g.await() to t.await()
-        }
-        freshGroups?.let { groups = it }
-        freshTeachers?.let { teachers = it }
-        // Ни свежего, ни сохранённого — «не загрузился», а не вечный спиннер.
-        if (groups == null) groups = emptyList()
-        if (teachers == null) teachers = emptyList()
-        if (freshGroups != null && freshTeachers != null) {
-            listsFresh = true
-            container.store.setListsFetchedAt(System.currentTimeMillis())
-            repository.followRenamedPins(freshGroups, freshTeachers)
         }
     }
 
@@ -264,23 +168,24 @@ internal fun App(
             pickTeacher = null
             return@BackHandler
         }
-        val back = if (screen == Screen.GROUPS) groupsFrom else Screen.TODAY
+        val back = when (screen) {
+            Screen.GROUPS -> groupsFrom
+            // Из таблицы сокращений — назад в настройки, откуда пришли.
+            Screen.SUBJECTS -> Screen.SETTINGS
+            else -> Screen.TODAY
+        }
         pickExtra = false
         pickTeacher = null
         screen = back
     }
 
     // «Повторить» у списков — заново и сеть, даже если свежие уже приходили.
-    val retryLists: () -> Unit = {
-        listsFresh = false
-        listsRetry = true
-        reloadKey++
-    }
+    val retryLists: () -> Unit = lists::retryNow
 
     // Сервер эту сборку не обслуживает (426): списки не придут — к обновлению, а не «проверьте интернет».
     val toUpdate: (() -> Unit)? = if (serverStatus == ru.whensclass.data.STATUS_UNSUPPORTED) {
         {
-            focusUpdate = true
+            upd.focus = true
             screen = Screen.SETTINGS
         }
     } else {
@@ -305,9 +210,9 @@ internal fun App(
         scope.launch {
             refreshing = true
             // Списки на ⟳ не перезапрашиваются: они — раз в 12 часов.
-            reloadKey++
+            lists.reload()
             // Пересдачи и кабинеты, что не загрузились, — заново вместе с расписанием.
-            if (retakes == null) retakesRetry++
+            if (rt.body == null) rt.retry()
             roomsMemory.nudge++
             // Напрямую, без WorkManager: он может отложить задачу на минуты, а человек ждёт ответа.
             val result = container.repository.refresh(force = true)
@@ -323,19 +228,6 @@ internal fun App(
                 else -> Unit
             }
             refreshing = false
-        }
-    }
-
-    // Проверка обновления — по правилам [AppUpdate.checkForScreen]; по уведомлению — раз на открытие.
-    var forcedOpen by rememberSaveable { mutableIntStateOf(-1) }
-    LaunchedEffect(openSeq, ScreenClock.resumes) {
-        val force = openUpdate && forcedOpen != openSeq
-        if (openUpdate) forcedOpen = openSeq
-        when (val result = container.updates.checkForScreen(force = force)) {
-            is AppUpdate.Check.Available -> update = result.release
-            AppUpdate.Check.UpToDate -> update = null
-            // Не дозвонились — известное прежде не забываем.
-            AppUpdate.Check.Failed -> Unit
         }
     }
 
@@ -359,22 +251,7 @@ internal fun App(
         ThemeChoice.SYSTEM -> isSystemInDarkTheme()
     }
 
-    // Тема внутри приложения, а значки системной полосы снаружи: без связки светлая тема при тёмной
-    // системе даёт белые значки на белом.
-    val view = LocalView.current
-    SideEffect {
-        val window = (view.context as android.app.Activity).window
-        WindowCompat.getInsetsController(window, view).apply {
-            isAppearanceLightStatusBars = !dark
-            isAppearanceLightNavigationBars = !dark
-        }
-        // До Android 10 полосу навигации красит enableEdgeToEdge — по теме
-        // системы, а не приложения.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            @Suppress("DEPRECATION")
-            window.navigationBarColor = (if (dark) DarkScheme else LightScheme).background.toArgb()
-        }
-    }
+    ApplyDarkTheme(dark)
 
     val scheme = when {
         glow && dark -> GlassDarkScheme
@@ -418,7 +295,7 @@ internal fun App(
                     Screen.GROUPS -> if (pickExtra) {
                         PickerScreen(
                             // Своя и уже выбранные — не в списке: дважды одну не показываем.
-                            items = groups?.filter { group ->
+                            items = lists.groups?.filter { group ->
                                 group.id != groupId && extraGroups.none { it.id == group.id }
                             },
                             onRetry = retryLists,
@@ -439,7 +316,7 @@ internal fun App(
                         // Список преподавателей: человек выбирает себя. Роль меняется вместе с
                         // выбором, иначе на миг покажется чужое расписание.
                         PickerScreen(
-                            items = teachers,
+                            items = lists.teachers,
                             teachers = true,
                             onRetry = retryLists,
                             loadDiagnostics = { container.repository.diagnostics() },
@@ -458,7 +335,7 @@ internal fun App(
                         )
                     } else {
                         PickerScreen(
-                            items = groups,
+                            items = lists.groups,
                             onRetry = retryLists,
                             loadDiagnostics = { container.repository.diagnostics() },
                             onUpdate = toUpdate,
@@ -483,14 +360,29 @@ internal fun App(
                         onGlow = { on -> scope.launch { container.store.setGlow(on) } },
                         rowStays = rowStays,
                         onRowStays = { on -> scope.launch { container.store.setRowStays(on) } },
-                        update = update,
-                        installing = installing,
+                        update = upd.update,
+                        installing = upd.installing,
                         notifyBefore = notifyBefore,
                         notifyEnabled = notifyEnabled,
                         notifyChanges = notifyChanges,
                         notifyUpdates = notifyUpdates,
                         notifyServer = notifyServer,
                         notifyGroupsGone = notifyGroupsGone,
+                        digestMinutes = digestMinutes,
+                        onDigest = { on ->
+                            scope.launch {
+                                container.store.setDigestMinutes(
+                                    if (on) container.store.digestLast() else 0,
+                                )
+                                ru.whensclass.notify.Digest.reschedule(context)
+                            }
+                        },
+                        onDigestTime = { minutes ->
+                            scope.launch {
+                                container.store.setDigestMinutes(minutes)
+                                ru.whensclass.notify.Digest.reschedule(context)
+                            }
+                        },
                         exactAlarms = exactAlarms,
                         notifications = notifications,
                         phone = phone,
@@ -518,46 +410,16 @@ internal fun App(
                         onNotifyGroupsGone = { on ->
                             scope.launch { container.store.setNotifyGroupsGone(on) }
                         },
-                        focusUpdate = focusUpdate,
-                        onUpdateFocused = { focusUpdate = false },
-                        checkingUpdate = checkingUpdate,
-                        updateChecked = updateChecked,
-                        updateFailed = updateFailed,
-                        updateError = updateError,
+                        focusUpdate = upd.focus,
+                        onUpdateFocused = { upd.focus = false },
+                        checkingUpdate = upd.checking,
+                        updateChecked = upd.checked,
+                        updateFailed = upd.failed,
+                        updateError = upd.error,
                         loadDiagnostics = { container.repository.diagnostics() },
                         sheetUrl = { sheetLink(schedule, ru.whensclass.widget.collegeToday(), tableUrl) },
-                        onCheckUpdate = {
-                            scope.launch {
-                                checkingUpdate = true
-                                updateError = null
-                                when (val result = container.updates.check()) {
-                                    is AppUpdate.Check.Available -> {
-                                        update = result.release
-                                        updateFailed = false
-                                    }
-                                    AppUpdate.Check.UpToDate -> {
-                                        update = null
-                                        updateFailed = false
-                                    }
-                                    AppUpdate.Check.Failed -> updateFailed = true
-                                }
-                                checkingUpdate = false
-                                updateChecked = true
-                            }
-                        },
-                        onUpdate = {
-                            scope.launch {
-                                updateError = null
-                                // Запомненная сборка могла уйти с сервера (держатся две последние):
-                                // качать выложенную сейчас.
-                                when (val result = container.updates.check(github = false)) {
-                                    is AppUpdate.Check.Available -> update = result.release
-                                    AppUpdate.Check.UpToDate -> update = null
-                                    AppUpdate.Check.Failed -> Unit
-                                }
-                                update?.let { container.updates.start(it) }
-                            }
-                        },
+                        onCheckUpdate = upd::check,
+                        onUpdate = upd::start,
                         onTheme = { choice ->
                             chosenTheme = choice
                             scope.launch {
@@ -574,8 +436,11 @@ internal fun App(
                         extraGroups = extraGroups,
                         groupsByName = groupsByName,
                         onGroupsByName = { byName -> scope.launch { container.store.setGroupsByName(byName) } },
+                        shortSubjects = shortSubjects,
+                        onShortSubjects = { on -> scope.launch { container.store.setShortSubjects(on) } },
+                        onSubjects = { screen = Screen.SUBJECTS },
                         // Подгруппы своей группы, ещё не выбранные, — строками с «Добавить», сколько влезет.
-                        subgroups = groupName?.let { name -> subgroupsOf(name, groups.orEmpty()) }.orEmpty()
+                        subgroups = groupName?.let { name -> subgroupsOf(name, lists.groups.orEmpty()) }.orEmpty()
                             .filter { group -> extraGroups.none { it.id == group.id } }
                             .take(MAX_GROUPS - 1 - extraGroups.size),
                         onAddGroup = {
@@ -592,22 +457,31 @@ internal fun App(
                         onBack = { screen = Screen.TODAY },
                     )
 
+                    Screen.SUBJECTS -> SubjectsScreen(
+                        schedule = schedule,
+                        names = subjects,
+                        onSave = { full, short ->
+                            scope.launch { container.store.setSubjectShort(full, short) }
+                        },
+                        onBack = { screen = Screen.SETTINGS },
+                    )
+
                     Screen.TODAY -> TodayScreen(
                         rowStays = rowStays,
-                        retakes = retakes,
-                        retakesFailed = retakesFailed,
-                        retakesAnswered = retakesAnswered,
-                        onRetryRetakes = { retakesRetry++ },
+                        retakes = rt.body,
+                        retakesFailed = rt.failed,
+                        retakesAnswered = rt.answered,
+                        onRetryRetakes = rt::retry,
                         loadRooms = { container.repository.rooms(it) },
                         roomsMemory = roomsMemory,
                         startDay = startDay,
                         startKey = openSeq,
                         groupName = chosenName.orEmpty(),
                         teacherMode = teacherMode,
-                        teachers = teachers,
+                        teachers = lists.teachers,
                         loadTeacherSchedule = { container.repository.teacherSchedule(it) },
                         loadGroupSchedule = { container.repository.groupSchedule(it) },
-                        groups = groups,
+                        groups = lists.groups,
                         pinnedGroups = pinnedGroups,
                         onTogglePinnedGroup = { id ->
                             scope.launch { container.store.togglePinnedGroup(id) }
@@ -619,10 +493,11 @@ internal fun App(
                         },
                         schedule = shownSchedule,
                         groupsByName = groupsByName,
+                        subjects = subjects,
                         channelNotice = !channelSeen,
                         onChannelSeen = { scope.launch { container.store.setChannelSeen() } },
                         fetchedAt = fetchedAt,
-                        hasUpdate = update != null,
+                        hasUpdate = upd.update != null,
                         refreshing = refreshing,
                         loading = opening,
                         refreshFailed = refreshFailed,
@@ -635,6 +510,7 @@ internal fun App(
                         unsupported = serverStatus == ru.whensclass.data.STATUS_UNSUPPORTED,
                         sourceUrl = tableUrl,
                         serverSince = serverSince,
+                        serverChecked = serverChecked,
                         // Показать нечего, сервер говорит «нет такой группы» — сразу «выбрать заново», как на сайте.
                         gone = gone || (notFoundPending && shownSchedule == null),
                         onRepick = {
@@ -643,20 +519,15 @@ internal fun App(
                             groupsFrom = Screen.TODAY
                             screen = Screen.GROUPS
                         },
-                        reloadKey = reloadKey,
+                        reloadKey = lists.reloadKey,
                         onSettings = {
-                            focusUpdate = false
+                            upd.focus = false
                             screen = Screen.SETTINGS
                         },
                         onUpdateBadge = {
-                            focusUpdate = true
+                            upd.focus = true
                             screen = Screen.SETTINGS
-                            // «Нужно обновить» пришло раньше, чем истекли полчаса прошлой проверки:
-                            // спросить заново, иначе «Версия» откроется без сборки.
-                            if (update == null) scope.launch {
-                                (container.updates.checkForScreen(force = true) as? AppUpdate.Check.Available)
-                                    ?.let { update = it.release }
-                            }
+                            upd.refreshIfMissing()
                         },
                         onRefresh = refreshNow,
                     )
@@ -666,48 +537,3 @@ internal fun App(
         }
     }
 }
-
-/** Свежие списки групп и преподавателей — не чаще этого, если сохранённые есть. */
-internal const val LISTS_FRESH_MILLIS = 12L * 60 * 60 * 1000
-
-/**
- * Своё пришло, другие группы не все. Про прежние пары — только если они есть: у только что
- * добавленной группы их нет.
- */
-internal fun partialText(missed: List<String>, fresh: Set<String>): String {
-    val one = missed.size == 1
-    val names = missed.joinToString(", ")
-    return when {
-        missed.all { it in fresh } ->
-            if (one) "Не загрузилась группа $names: её пары придут со следующим обновлением"
-            else "Не загрузились группы $names: их пары придут со следующим обновлением"
-        missed.none { it in fresh } ->
-            if (one) "Не обновилась группа $names: на экране её прежние пары"
-            else "Не обновились группы $names: на экране их прежние пары"
-        else -> "Не обновились группы $names: пары придут со следующим обновлением"
-    }
-}
-
-/**
- * Почему ручное обновление не удалось — словами для плашки. 503 — «расписания на сервере нет»
- * (docs/api.md); занятость nginx — 429.
- */
-internal fun refreshFailure(error: Throwable, teacher: Boolean = false): String = when (error) {
-    is ru.whensclass.data.HttpFailure -> when (error.code) {
-        429 -> "Сервер занят, попробуйте через минуту"
-        426 -> "Эта версия приложения больше не поддерживается — обновите его"
-        // Первый час после пропажи ([ScheduleStore.gone]) код ответа выглядел бы поломкой приложения.
-        404 -> if (teacher) "Вас не нашлось в таблице. Не вернётся за час — выберите себя заново"
-        else "Группы не нашлось в таблице. Не вернётся за час — выберите её заново"
-        // 503 — когда снимка нет вовсе (новый сервер, потерянные данные).
-        503 -> "Сервер сейчас не отдаёт это расписание, на экране прежнее. Не пройдёт за час — " +
-            "напишите автору в Telegram: @toomonn"
-        // Число людям ни о чём: 5xx — сбой самого сервера, не интернета.
-        in 500..599 -> "Не удалось обновить: сбой на сервере, на экране прежнее. Повторите позже"
-        else -> "Не удалось обновить: сервер ответил ${error.code}"
-    }
-    else -> "Не удалось обновить: нет связи с сервером"
-}
-
-/** Лист пересдач перечитывается не чаще этого: он меняется редко. */
-internal const val RETAKES_FRESH_MILLIS = 30L * 60 * 1000

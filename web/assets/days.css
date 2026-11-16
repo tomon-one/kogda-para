@@ -4,9 +4,6 @@
 /* ——— плашки ——— */
 
 .plate {
-  background: var(--surface);
-  border: 1px solid var(--divider);
-  border-radius: 20px;
   padding: 10px 14px;
   margin-bottom: 12px;
 }
@@ -17,20 +14,25 @@
 /* В шапке — с теми же полями, что у содержимого. */
 .head > .plate { margin: 4px 12px; }
 /* Плашка-новость, не беда: заголовок обычным цветом и крестик справа. */
-.plate-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -6px -10px 0 0; }
-.plate-head .plate-title { color: var(--fg); }
+.plate-head { display: flex; align-items: center; justify-content: space-between; margin: -6px -10px 0 0; }
+.plate-head .plate-title { margin-right: 8px; color: var(--fg); }
 /* Ожидание, не сбой: без красного. */
 .plate-title.plate-quiet { color: var(--fg); }
 .plate-quiet ~ .plate-since { color: var(--muted); }
+
+/* «Где преподаватель сейчас»: что идёт или окно между парами. */
+.teacher-now {
+  padding: 10px 14px;
+  margin-bottom: 12px;
+}
+.teacher-now-line { font-size: 14px; line-height: 22px; font-weight: 600; }
+.teacher-now-note { font-size: 12px; line-height: 16px; color: var(--muted); }
 
 /* ——— дни ——— */
 
 /* День — карточка, пары в ней — плитки: видно, где кончается одна пара и
    начинается другая, без линеек. */
 .day {
-  background: var(--surface);
-  border: 1px solid var(--divider);
-  border-radius: 20px;
   overflow: hidden;
   margin-bottom: 12px;
 }
@@ -44,6 +46,25 @@
   font-size: 16px;
   line-height: 24px;
   font-weight: 700;
+  /* Дата и метки — одной строкой, сводка — под ними. */
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+.day-name { flex: 1 1 auto; min-width: 0; }
+
+/* Метка дня: график колледжа или непрочитанный день. */
+.day-state {
+  margin-left: 8px;
+  padding: 0 8px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--muted);
+  border: 1px solid var(--divider);
+  border-radius: 999px;
+  white-space: nowrap;
 }
 
 .day.today .day-title { color: var(--primary); }
@@ -51,6 +72,16 @@
 .day.past .day-title { color: var(--muted); }
 
 .day-summary {
+  flex-basis: 100%;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+/* Пояснение под выключателем в настройках. */
+.switch-hint {
   display: block;
   margin-top: 2px;
   font-size: 12px;
@@ -58,6 +89,28 @@
   font-weight: 400;
   color: var(--muted);
 }
+
+/* Таблица сокращений: полное название сверху, своё — полем под ним. */
+.subject-table { margin-top: 6px; }
+.subject-row { display: block; margin-top: 10px; }
+.subject-full {
+  display: block;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.subject-input {
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--divider);
+  border-radius: var(--radius);
+}
+.subject-input:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 
 .day-empty {
   padding: 0 16px 14px;
@@ -77,7 +130,7 @@
   display: flex;
   margin: 0 5px 4px;
   padding: 10px 12px;
-  border-radius: 14px;
+  border-radius: var(--radius);
   background: var(--tile);
 }
 

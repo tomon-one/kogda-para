@@ -43,6 +43,8 @@ internal fun Week(
     modifier: GlanceModifier,
     /** Расписание преподавателя: фразы пустого дня — только его прежние. */
     teacher: Boolean = false,
+    /** Как показывать названия предметов. */
+    subjects: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
 ) {
     val today = now.toLocalDate()
     // Ключ и по дате: через полночь тот же список дней делится на прожитые и предстоящие заново.
@@ -74,11 +76,12 @@ internal fun Week(
                     DayTitle(day, colors)
                     if (day.lessons.isEmpty()) {
                         // Следующий — будний, пришёл с сервера и тоже пустой: «повезло дважды».
+                        // Правило одно с экраном ([ru.whensclass.ui.freeOwnDay]).
                         val nextFree = all.getOrNull(all.indexOf(day) + 1)?.let {
-                            it.lessons.isEmpty() && !it.absent && it.unread == null &&
-                                it.date.dayOfWeek != java.time.DayOfWeek.SUNDAY && it.date == day.date.plusDays(1)
+                            it.date == day.date.plusDays(1) &&
+                                ru.whensclass.ui.freeOwnDay(it.date, it.absent, it.unread, it.lessons)
                         } == true
-                        EmptyLine(day.date, colors, day.absent, day.unread != null, teacher, nextFree)
+                        EmptyLine(day.date, colors, day.absent, day.unread != null, teacher, nextFree, day.state)
                     } else {
                         // Заголовок дня занял одного ребёнка. С другими группами пар бывает больше
                         // девяти — последняя строка говорит, сколько не поместилось.
@@ -88,6 +91,7 @@ internal fun Week(
                             LessonLine(
                                 day.date,
                                 it,
+                                subjects.text(it),
                                 day.ownBells.ifEmpty { bells },
                                 colors,
                                 // Отменённая — не идущая.
@@ -231,6 +235,8 @@ private fun span(day: WeekDay, bells: Map<String, List<String>>): String? {
 private fun EmptyLine(
     date: LocalDate, colors: Palette, absent: Boolean = false, unread: Boolean = false,
     teacher: Boolean = false, nextFree: Boolean = false,
+    /** Календарный график: с ним день не «пустой», а сессия, каникулы или практика. */
+    state: ru.whensclass.data.DayState? = null,
 ) {
     val context = LocalContext.current
     Text(
@@ -238,6 +244,7 @@ private fun EmptyLine(
         // Свободный будний — та же фраза, что на экране в этот день, строчными, как строки недели.
         when {
             unread -> "сервер не прочитал день"
+            state != null -> ru.whensclass.ui.stateWord(state)
             absent -> "выходной"
             else -> ru.whensclass.ui.freeDay(date.toString(), teacher, nextFree, now = collegeNow())
                 .replaceFirstChar { it.lowercase() }
@@ -254,6 +261,8 @@ private fun EmptyLine(
 private fun LessonLine(
     date: LocalDate,
     lesson: LessonDto,
+    /** Название предмета как показывать. */
+    subject: String,
     bells: Map<String, List<String>>,
     colors: Palette,
     isNow: Boolean = false,
@@ -288,7 +297,7 @@ private fun LessonLine(
             modifier = GlanceModifier.width(42.dp * fontScale()),
         )
         Text(
-            lesson.subject,
+            subject,
             maxLines = 1,
             style = TextStyle(
                 fontSize = 11.sp,

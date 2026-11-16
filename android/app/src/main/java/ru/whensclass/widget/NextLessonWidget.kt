@@ -1,7 +1,6 @@
 package ru.whensclass.widget
 
 import android.content.Context
-import android.content.Intent
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.collectAsState
@@ -37,7 +36,6 @@ import ru.whensclass.data.LessonDto
 import ru.whensclass.data.ScheduleDto
 import ru.whensclass.data.UnreadDay
 import ru.whensclass.data.isKnownWebinar
-import ru.whensclass.ui.MainActivity
 
 /**
  * Маленький виджет: одна пара — идущая сейчас или ближайшая следующая. Для тех, у кого на домашнем
@@ -77,15 +75,7 @@ class NextLessonWidget : GlanceAppWidget() {
                     .padding(horizontal = 10.dp, vertical = 7.dp)
                     .clickable(
                         // Приложение — сразу на том дне, о котором говорит виджет.
-                        actionStartActivity(
-                            Intent(LocalContext.current, MainActivity::class.java)
-                                .addFlags(
-                                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                                )
-                                .putExtra(MainActivity.EXTRA_DAY, next?.day?.toString()),
-                        ),
+                        actionStartActivity(openDay(LocalContext.current, next?.day)),
                     ),
             ) {
                 if (lesson == null) {
@@ -159,7 +149,7 @@ class NextLessonWidget : GlanceAppWidget() {
                 val scale = fontScale()
                 val tight = LocalSize.current.height < (TIGHT_HEIGHT_SP * scale + 14).dp
                 // Длинное название — в две строки, если хватает высоты на четыре: место пары остаётся своей строкой.
-                val subject = joinSubjects(distinctSubjects(next.lessons))
+                val subject = joinSubjects(distinctSubjects(next.lessons, state?.subjects ?: ru.whensclass.data.SubjectNames()))
                 val perLine = ((LocalSize.current.width.value - 20f) / (SUBJECT_SP * CHAR_EM * scale)).toInt()
                 val long = subject.length > perLine
                 val roomy = LocalSize.current.height >= (ROOMY_HEIGHT_SP * scale + 14).dp
@@ -287,14 +277,14 @@ private fun findNext(schedule: ScheduleDto, now: LocalDateTime): NextLesson? {
     val today = now.toLocalDate()
     val bells = schedule.bellsOn(today)
     // Только свои и не отменённые; у преподавателя свои все.
-    fun mine(lesson: LessonDto) = !lesson.isCancelled && !schedule.isNeighbours(lesson)
+    fun mine(lesson: LessonDto) = schedule.isMine(lesson)
     val todayLessons = schedule.days.firstOrNull { it.date == today.toString() }
         ?.lessons.orEmpty().filter(::mine)
 
     fun found(date: LocalDate, lesson: LessonDto, day: List<LessonDto>): NextLesson {
         // Отменённая половинка того же номера — её подгруппе эта пара не своя.
-        val off = schedule.days.firstOrNull { it.date == date.toString() }?.lessons.orEmpty()
-            .filter { it.number == lesson.number && it.isCancelled && !schedule.isNeighbours(it) }
+        val off = schedule.days.firstOrNull { it.date == date.toString() }
+            ?.let { schedule.cancelledHalf(it, lesson.number) }.orEmpty()
         val then = day.filter { it.number > lesson.number }.minByOrNull { it.number }
         return NextLesson(
             date, lesson, day.filter { it !== lesson && it.number == lesson.number }, off = off,
@@ -340,8 +330,8 @@ internal fun noNextLesson(
     editing: Boolean = false,
 ): String {
     // «…группу или себя»: виджет ставит и преподаватель.
-    if (groupName == null) return "Откройте приложение и выберите группу или себя"
-    if (schedule == null) return "Расписание не загружено"
+    if (groupName == null) return NO_GROUP_HINT
+    if (schedule == null) return NOT_LOADED_HINT
     if (unsupported) return "Нужно обновить приложение"
     if (broken) return if (editing) "Колледж правит таблицу" else "Сбой: расписание не обновляется"
     // Пар впереди нет, но день сервер не прочитал — это не «пар нет».

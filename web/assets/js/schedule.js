@@ -3,7 +3,7 @@
 // DayList.kt, DayFormat.kt).
 
 import { addDays, dayOfYear, isDate, plural, weekday } from './time.js';
-import { isCancelled, isOnline } from './format.js';
+import { isCancelled, isOnline, onlineLabel, pairLabel, roomLabel } from './format.js';
 
 /** Дней в окне: эта неделя и следующая, с понедельника. */
 export var DAYS = 14;
@@ -240,6 +240,74 @@ export function currentLessonNumber(bells, day, now) {
 }
 
 /**
+ * «Где преподаватель сейчас» — только по расписанию: идущая пара (номер, место,
+ * группы, до скольки), окно между парами или «пар больше нет». Перемен и уходов
+ * не знаем, об этом говорит подпись рядом. null — сказать нечего: день служба не
+ * прочитала. `now` — {date, sec} (collegeNow).
+ */
+export function teacherNow(schedule, now) {
+  var day = null;
+  (schedule.days || []).forEach(function (d) { if (d.d === now.date) day = d; });
+  if (!day) return 'Сегодня пар нет';
+  // Что в этот день, служба не знает: «свободен» было бы выдумкой.
+  if (day.un) return null;
+  if (day.absent) return 'Сегодня выходной';
+  var bells = dayBells(schedule, day);
+  var lessons = (day.l || []).filter(function (l) { return !isCancelled(l); });
+  if (!lessons.length) return 'Сегодня пар нет';
+
+  var current = currentLessonNumber(bells, now.date, now);
+  if (current != null) {
+    var at = lessons.filter(function (l) { return l.n === current; });
+    if (at.length) {
+      var parts = ['Сейчас ' + pairLabel(current)];
+      var place = placeOf(at);
+      if (place) parts.push(place);
+      var groups = groupsOf(at);
+      if (groups) parts.push(groups);
+      var range = bells[String(current)] || [];
+      if (range[1]) parts.push('до ' + range[1]);
+      return parts.join(', ');
+    }
+  }
+
+  var windows = [];
+  lessons.forEach(function (l) {
+    var range = bells[String(l.n)] || [];
+    var start = parseTime(range[0]);
+    if (start != null) windows.push({ start: start, end: parseTime(range[1]), from: range[0], to: range[1] });
+  });
+  var next = windows.filter(function (w) { return w.start > now.sec; })
+    .sort(function (a, b) { return a.start - b.start; })[0];
+  if (!next) return 'На сегодня пар больше нет';
+  var previous = windows.filter(function (w) { return w.end != null && w.end <= now.sec; })
+    .sort(function (a, b) { return b.end - a.end; })[0];
+  return previous ? 'Свободен с ' + previous.to + ' до ' + next.from : 'Свободен до ' + next.from;
+}
+
+/** Место пары: «онлайн», «каб. 214»; у блока в двух кабинетах — через запятую. */
+function placeOf(lessons) {
+  var online = lessons.filter(isOnline)[0];
+  if (online) return onlineLabel(online);
+  var rooms = [];
+  lessons.forEach(function (l) {
+    var room = roomLabel(l.r);
+    if (room && rooms.indexOf(room) < 0) rooms.push(room);
+  });
+  return rooms.join(', ') || null;
+}
+
+/** Группы пары: у преподавателя подпись стоит у каждой. */
+function groupsOf(lessons) {
+  var names = [];
+  lessons.forEach(function (l) {
+    var name = (l.gr || '').trim();
+    if (name && names.indexOf(name) < 0) names.push(name);
+  });
+  return names.join(', ') || null;
+}
+
+/**
  * Звонки дня: свои, если колледж записал их этому дню в таблице (сокращённые
  * пары), иначе обычные. Свои заменяют обычные целиком.
  */
@@ -281,6 +349,22 @@ var FREE = [
 ];
 /** Ещё одна — только студенту. */
 var FREE_STUDENT = ['Пар нет. Можно одичать'];
+
+var STATE_WORDS = { session: 'сессия', holidays: 'каникулы', practice: 'практика' };
+
+/**
+ * Календарный график колледжа (stateWord в DayText.kt): день
+ * сессии, каникул или практики. Незнакомое состояние — null, обычный день.
+ */
+export function stateWord(state) {
+  return STATE_WORDS[state] || null;
+}
+
+/** Пустой день по графику: вместо шутки «пар нет» — что на самом деле. */
+export function stateDayText(state) {
+  var word = stateWord(state);
+  return word ? word.charAt(0).toUpperCase() + word.slice(1) : null;
+}
 
 /**
  * Что написать в день без пар (freeDay в DayList.kt — правила одни).
@@ -429,6 +513,8 @@ export function cleanSchedule(body) {
     if (typeof day.row === 'number') clean.row = day.row;
     var own = cleanBells(day.bl);
     if (Object.keys(own).length) clean.bl = own;
+    // Календарный график: только известные состояния, прочее — обычный день.
+    if (day.st === 'session' || day.st === 'holidays' || day.st === 'practice') clean.st = day.st;
     if (day.un === 'kept' || day.un === 'missing') {
       clean.un = day.un;
       var ug = Array.isArray(day.ug) ? day.ug.filter(function (g) { return typeof g === 'string'; }) : [];
@@ -443,6 +529,9 @@ export function cleanSchedule(body) {
         var value = text(l[key]);
         if (value) lesson[key] = value;
       });
+      // Короткое имя предмета от службы: без него настройка «короткие» молчала бы.
+      var short = text(l.sn);
+      if (short) lesson.sn = short;
       if (Array.isArray(l.t)) {
         var teachers = l.t.filter(function (t) { return typeof t === 'string'; });
         if (teachers.length) lesson.t = teachers;

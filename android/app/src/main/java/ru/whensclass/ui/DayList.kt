@@ -1,5 +1,6 @@
 package ru.whensclass.ui
 
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.BorderStroke
@@ -7,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -73,6 +75,8 @@ fun ScheduleDays(
     header: (@Composable () -> Unit)? = null,
     /** Подписи выбранных групп у пар: названиями или номерами. */
     groupsByName: Boolean = true,
+    /** Как показывать названия предметов: короткие от службы или свои. */
+    subjects: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
     /** Полоска дней недели над списком ([WeekStrip]) — у своего расписания. */
     weekStrip: Boolean = false,
     /** «Стекло»: список заходит под шапку и вкладки, они его размывают. Над списком ничего своего. */
@@ -141,12 +145,6 @@ fun ScheduleDays(
             wanted = startDay ?: openingDay(schedule.bellsOn(today), now).toString()
         }
     }
-    // Человек сам повёл список — ждать обещанного дня не надо, иначе обновление утащит его обратно.
-    LaunchedEffect(listState) {
-        listState.interactionSource.interactions.collect {
-            if (it is androidx.compose.foundation.interaction.DragInteraction.Start) wanted = null
-        }
-    }
     LaunchedEffect(wanted, days) {
         val want = wanted ?: return@LaunchedEffect
         if (days.isEmpty()) return@LaunchedEffect
@@ -187,9 +185,12 @@ fun ScheduleDays(
     // пока он стоит внизу: последние дни не докрутить до верха.
     var picked by remember { mutableStateOf<String?>(null) }
     var touched by remember { mutableStateOf(false) }
+    // Человек сам повёл список: ждать обещанного дня не надо (обновление утащило бы обратно), и
+    // нажатый в полоске день больше не держит выделение.
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect {
             if (it is androidx.compose.foundation.interaction.DragInteraction.Start) {
+                wanted = null
                 touched = true
                 if (listState.canScrollForward) picked = null
             }
@@ -293,7 +294,7 @@ fun ScheduleDays(
             Box(modifier = Modifier.appear(appearing.value, rows.of(index) - firstAtStart)) {
             DayCard(
                 day, schedule.bellsOf(day), now, teacher = schedule.isTeacher,
-                groups = schedule.groupNames, groupsByName = groupsByName,
+                groups = schedule.groupNames, groupsByName = groupsByName, subjects = subjects,
                 nextFree = days.getOrNull(index + 1)?.let { freeOwnDay(it, schedule.groupNames) } == true,
                 idle = idle,
             )
@@ -366,6 +367,8 @@ private fun DayCard(
     /** Выбранные группы по порядку, первая — своя; пусто — группа одна. */
     groups: List<String> = emptyList(),
     groupsByName: Boolean = true,
+    /** Как показывать названия предметов. */
+    subjects: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
     /** Следующий день — будний и тоже без своих пар ([freeOwnDay]). */
     nextFree: Boolean = false,
     /** Экран давно не трогали ([IDLE_MILLIS]). */
@@ -394,21 +397,26 @@ private fun DayCard(
                 BIRTHDAY.takeIf { isToday && !teacher && date.monthValue == 4 && date.dayOfMonth == 2 },
                 date?.takeIf { isToday }?.let { holidayNote(it.monthValue, it.dayOfMonth) },
             )
+            // Метки — в шапке дня (вариант А): и график, и непрочитанность видны сразу.
+            val ownUnreadShort = day.unread != null && day.unreadGroups.isEmpty()
             DayHeader(
-                date?.let(::formatDayTitle) ?: day.date, isToday, past, daySummary(day.lessons, groups, bells),
+                date?.let { formatDayTitle(it, today) } ?: day.date, isToday, past, daySummary(day.lessons, groups, bells),
                 bottom = if (notes.isEmpty()) 8.dp else 4.dp,
+                chips = listOfNotNull(day.state?.let(::stateDayText), "Не прочитан".takeIf { day.unread != null }),
             )
 
             // Свой день не прочитан — «пар нет» тут было бы неправдой.
             val unknown = day.unread == UnreadDay.MISSING
-            notes.forEachIndexed { index, note ->
+            // Свой непрочитанный день без подробностей сказан меткой в шапке — строку не повторяем.
+            val shownNotes = if (day.unread != null && ownUnreadShort) notes.drop(1) else notes
+            shownNotes.forEachIndexed { index, note ->
                 Text(
                     note,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = if (index == 0) 0.dp else 4.dp,
                         bottom = when {
-                            index != notes.lastIndex -> 4.dp
+                            index != shownNotes.lastIndex -> 4.dp
                             day.lessons.isNotEmpty() -> 8.dp
                             unknown -> 16.dp
                             else -> 4.dp
@@ -419,7 +427,9 @@ private fun DayCard(
                 // Сказано выше.
             } else if (day.lessons.isEmpty()) {
                 Text(
-                    if (day.absent) absentDay(day.date) else freeDay(day.date, teacher, nextFree, now, idle),
+                    // График колледжа важнее шутки: «пар нет» в неделю сессии — неправда.
+                    day.state?.let(::stateDayText)
+                        ?: if (day.absent) absentDay(day.date) else freeDay(day.date, teacher, nextFree, now, idle),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
@@ -437,6 +447,7 @@ private fun DayCard(
                         past = past,
                         groups = groups,
                         groupsByName = groupsByName,
+                        subject = subjects.text(lesson),
                         saidAbove = allForeign && !lesson.isCancelled,
                     )
                 }
@@ -456,24 +467,50 @@ private fun DayCard(
     }
 }
 
+/** Метка дня: график колледжа или непрочитанный день — одной строкой у даты. */
+@Composable
+private fun DayChip(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .padding(start = 8.dp)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(999.dp))
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    )
+}
+
 /** Сколько экран стоит нетронутым, пока строка свободного дня не сменится. */
 internal const val IDLE_MILLIS = (5 * 60 + 8) * 1000L
 
 @Composable
-private fun DayHeader(title: String, isToday: Boolean, past: Boolean = false, summary: String? = null, bottom: Dp = 8.dp) {
+private fun DayHeader(
+    title: String,
+    isToday: Boolean,
+    past: Boolean = false,
+    summary: String? = null,
+    bottom: Dp = 8.dp,
+    /** Короткие метки дня: график колледжа, непрочитанный день. */
+    chips: List<String> = emptyList(),
+) {
     Column(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottom)) {
-        Text(
-            title.replaceFirstChar { it.uppercase() },
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = when {
-                isToday -> MaterialTheme.colorScheme.primary
-                past -> MaterialTheme.colorScheme.onSurfaceVariant
-                else -> MaterialTheme.colorScheme.onSurface
-            },
-            // Чтецу — заголовок: по дням переходят жестом, как по заголовкам на сайте.
-            modifier = Modifier.semantics { heading() },
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title.replaceFirstChar { it.uppercase() },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = when {
+                    isToday -> MaterialTheme.colorScheme.primary
+                    past -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+                // Чтецу — заголовок: по дням переходят жестом, как по заголовкам на сайте.
+                modifier = Modifier.weight(1f).semantics { heading() },
+            )
+            chips.forEach { DayChip(it) }
+        }
         if (summary != null) {
             Text(
                 summary,

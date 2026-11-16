@@ -2,8 +2,9 @@
 // (DayCard в DayList.kt, LessonRow.kt).
 
 import { h, actionLink, snackbar, copyText } from './dom.js';
+import * as store from '../store.js';
 import { dayTitle, capitalize } from '../time.js';
-import { currentLessonNumber, dayBells, daySummary, daysWithGaps, freeDay, freeOwnDay, lessonTime, onlyAt, shortLabels, unreadNotes } from '../schedule.js';
+import { currentLessonNumber, dayBells, daySummary, daysWithGaps, freeDay, freeOwnDay, lessonTime, onlyAt, shortLabels, stateDayText, unreadNotes } from '../schedule.js';
 import {
   isCancelled, isKnownWebinar, isOnline, isWebLink, kindName, linkEnd, linkHost, onlineLabel,
   roomLabel, shortenName,
@@ -59,10 +60,17 @@ function dayCard(day, bells, now, teacher, groups, byName, nextFree) {
   var past = day.d < now.date;
   var current = isToday ? currentLessonNumber(bells, day.d, now) : null;
   var lessons = day.l || [];
+  // Метки дня — в шапке, справа от даты (вариант А): график колледжа и
+  // непрочитанность видно сразу, а не строкой между датой и парами.
+  var chips = [];
+  if (stateDayText(day.st)) chips.push(stateDayText(day.st));
+  if (day.un) chips.push('Не прочитан');
   var card = h('section', {
     class: 'day' + (isToday ? ' today' : '') + (past ? ' past' : ''),
     'data-day': day.d,
-  }, h('h2', { class: 'day-title' }, dayTitle(day.d, now.date),
+  }, h('h2', { class: 'day-title' },
+    h('span', { class: 'day-name' }, dayTitle(day.d, now.date)),
+    chips.map(function (chip) { return h('span', { class: 'day-state' }, chip); }),
     summaryLine(daySummary(lessons, groups, bells))));
 
   var notes = unreadNotes(day);
@@ -74,9 +82,12 @@ function dayCard(day, bells, now, teacher, groups, byName, nextFree) {
   // Свой день не прочитан, и пар нет — это не «пар нет».
   var unknown = day.un === 'missing';
   if (!lessons.length) {
-    if (!unknown) card.appendChild(h('p', { class: 'day-empty' }, freeDay(day, teacher, nextFree, now)));
+    // График колледжа важнее шутки: «пар нет» в неделю сессии — неправда.
+    if (!unknown) card.appendChild(h('p', { class: 'day-empty' },
+      stateDayText(day.st) || freeDay(day, teacher, nextFree, now)));
     return card;
   }
+
   // Своих пар нет, а у выбранных групп есть: это уже сказала сводка под датой
   // («Пары только у …»), у самих пар подпись не повторяем. Отменённые сводка
   // не считает — у них подпись остаётся.
@@ -109,6 +120,13 @@ function summaryLine(text) {
   return text ? h('span', { class: 'day-summary' }, text) : null;
 }
 
+/** Название предмета как показывать: своё, короткое от службы или полное. */
+function subjectText(lesson) {
+  var custom = store.get('subjectShorts') || {};
+  if (custom[lesson.s]) return custom[lesson.s];
+  return store.get('shortSubjects') === true && lesson.sn ? lesson.sn : lesson.s;
+}
+
 function isForeign(lesson, groups) {
   return groups.length > 0 && (lesson.slots || []).indexOf(0) < 0;
 }
@@ -130,7 +148,7 @@ function lessonRow(lesson, bells, isNow, key, groups, byName, saidAbove) {
   var body = h('div', { class: 'lesson-body' },
     // Чья пара — первой строкой: сначала видно, что она не своя.
     foreign && !saidAbove ? h('div', { class: 'sub only-at' }, onlyAt(lesson.slots, groups)) : null,
-    h('div', { class: 'subject' + (isCancelled(lesson) ? ' cancelled' : '') }, lesson.s),
+    h('div', { class: 'subject' + (isCancelled(lesson) ? ' cancelled' : '') }, subjectText(lesson)),
     h('div', { class: 'lesson-meta' }, place),
     lesson.u ? onlineLink(lesson.u, key) : null,
     // Подпись группы — вместо преподавателя: у преподавателя важно, кому

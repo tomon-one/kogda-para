@@ -56,6 +56,8 @@ fun ScheduleWidgetContent(
     unsupported: Boolean = false,
     sourceUrl: String? = null,
     modifier: GlanceModifier = GlanceModifier,
+    /** Как показывать названия предметов: короткие или свои. */
+    subjects: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
 ) {
     val context = LocalContext.current
     val size = LocalSize.current
@@ -103,10 +105,10 @@ fun ScheduleWidgetContent(
         when {
             // Обновлять нечего: нажатие ведёт в приложение.
             groupName == null -> MissingHint(
-                "Откройте приложение и выберите группу или себя", colors,
+                NO_GROUP_HINT, colors,
                 open = actionStartActivity(openDay(context, day)),
             )
-            schedule == null -> MissingHint("Расписание ещё не загружено", colors)
+            schedule == null -> MissingHint(NOT_LOADED_HINT, colors)
             today == null -> {
                 val missing = missingDay(
                     schedule, day, serverBroken, checked = checkedToday(fetchedAt, now.toLocalDate()),
@@ -127,7 +129,8 @@ fun ScheduleWidgetContent(
             // Свободный день: «нажмите, чтобы обновить» читалось бы как «не загрузилось», поэтому
             // нажатие ведёт в приложение. Фраза та же, что на экране.
             today.lessons.isEmpty() -> MissingHint(
-                ru.whensclass.ui.freeDay(
+                // График колледжа важнее шутки: в неделю сессии «пар нет» — неправда.
+                today.state?.let { ru.whensclass.ui.stateDayText(it) } ?: ru.whensclass.ui.freeDay(
                     day.toString(), schedule.isTeacher,
                     nextFree = schedule.days.firstOrNull { it.date == day.plusDays(1).toString() }
                         ?.let { ru.whensclass.ui.freeOwnDay(it, schedule.groupNames) } == true,
@@ -162,6 +165,7 @@ fun ScheduleWidgetContent(
                     colors,
                     modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
                     reserved = if (summary != null) summaryHeight else 0.dp,
+                    subjects = subjects,
                 )
             }
         }
@@ -246,67 +250,20 @@ private fun Header(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    // ФИО целиком не влезает рядом со временем проверки.
-                    if (groupName.count { it == ' ' } >= 2) shortenName(groupName) else groupName,
-                    maxLines = 1,
-                    style = TextStyle(fontSize = 11.sp, color = colors.textDim),
-                    // Имя уступает место: статус и ⟳ меряются первыми, иначе на узком виджете режутся.
-                    modifier = GlanceModifier.defaultWeight().clickable(openApp),
-                )
-                // Пометка дня — здесь, а не у даты: рядом со стрелками ей не хватало места.
-                if (unread) {
-                    Text(
-                        " · не прочитан",
-                        maxLines = 1,
-                        style = TextStyle(fontSize = 11.sp, color = colors.textDim),
-                        modifier = GlanceModifier.clickable(openApp),
-                    )
-                }
-                // Время последней проверки — служебная мелочь: приглушённым цветом, краснеет только
-                // когда данные протухли.
-                Text(
-                    when {
-                        busy -> " · обновление…"
-                        failed -> " · не обновилось"
-                        // Пропажа и сбой — не «обновлено»: ответ пришёл, но расписание в нём
-                        // прежнее. Группы нет в таблице — нажатие ведёт к «выбрать заново».
-                        gone -> " · нет в таблице"
-                        unsupported -> " · обновите приложение"
-                        // Сбой показываем и когда пары на экране есть (снимок прежний); коротко —
-                        // подробности на плашке в приложении.
-                        serverBroken -> if (editing) " · правка таблицы" else " · сбой"
-                        done -> " · обновлено"
-                        else -> " · " + formatFetchedShort(fetchedAt, nowMillis)
-                    },
-                    maxLines = 1,
-                    style = TextStyle(
-                        fontSize = 11.sp,
-                        color = when {
-                            failed || (serverBroken && !editing) || gone || unsupported -> colors.error
-                            busy || done -> colors.accent
-                            else -> colors.textDim
-                        },
-                    ),
-                    modifier = GlanceModifier.clickable(
-                        if (gone || unsupported) openApp else actionRunCallback<RefreshAction>(),
-                    ),
-                )
-                // Отдельным текстом, а не хвостом времени: внутри одного текста значок встаёт по
-                // базовой линии и висит выше цифр. Показывается всегда: иначе высота строки
-                // меняется.
-                Text(
-                    " ⟳",
-                    maxLines = 1,
-                    style = TextStyle(
-                        fontSize = 11.sp,
-                        color = when {
-                            failed -> colors.error
-                            busy || done -> colors.accent
-                            else -> colors.textDim
-                        },
-                    ),
-                    modifier = GlanceModifier.clickable(actionRunCallback<RefreshAction>()),
+                StatusLine(
+                    groupName = groupName,
+                    fetchedAt = fetchedAt,
+                    nowMillis = nowMillis,
+                    busy = busy,
+                    done = done,
+                    failed = failed,
+                    serverBroken = serverBroken,
+                    editing = editing,
+                    gone = gone,
+                    unsupported = unsupported,
+                    unread = unread,
+                    colors = colors,
+                    openApp = openApp,
                 )
             }
         }
@@ -353,16 +310,18 @@ private fun TapButton(
 /** Насколько тесно виджету — от этого зависит, что показывать. */
 internal data class Fit(val narrow: Boolean, val dense: Boolean, val scale: Float = 1f)
 
-/** Приложение открывается на том же дне, что показывает виджет. */
-internal fun openDay(context: android.content.Context, day: LocalDate): Intent =
-    Intent(context, MainActivity::class.java)
-        .putExtra(MainActivity.EXTRA_DAY, day.toString())
+/** Приложение открывается на том же дне, что показывает виджет; null — на том, что откроется само. */
+internal fun openDay(context: android.content.Context, day: LocalDate?): Intent {
+    val intent = Intent(context, MainActivity::class.java)
         // CLEAR_TOP: без него каждое нажатие клало бы в стек ещё копию экрана; SINGLE_TOP: без него
         // CLEAR_TOP пересоздаёт живой экран.
         .addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP,
         )
+    if (day != null) intent.putExtra(MainActivity.EXTRA_DAY, day.toString())
+    return intent
+}
 
 
 /**

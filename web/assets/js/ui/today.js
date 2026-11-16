@@ -1,15 +1,16 @@
 // Главный экран: шапка, вкладки, своё расписание и чужие (TodayScreen.kt,
 // TeacherScreen.kt).
 
-import { h, icon, actionButton, actionLink, dialog, closeDialog, spinner } from './dom.js';
+import { h, icon, actionButton, actionLink, dialog, closeDialog, spinner, shiftBack } from './dom.js';
 import { dayCards } from './days.js';
 import { othersList } from './lists.js';
 import { retakesActive, retakesView } from './retakes.js';
 import { roomsView } from './rooms.js';
 import { weekStrip } from './week.js';
-import { formatDurationLong, formatFetchedAt, formatSince, plural, tallySince } from '../time.js';
+import { formatDurationLong, formatFetchedAt, formatSince, plural, sinceShort, tallySince } from '../time.js';
 import { sheetLink } from '../format.js';
 import { STATUS_UNREACHABLE, STATUS_EDITING, openingDate } from '../repo.js';
+import { teacherNow } from '../schedule.js';
 import { SECTIONS, isSection, tabOrder } from '../state.js';
 
 var CHANNEL_URL = 'https://t.me/kogda_para_news';
@@ -119,6 +120,28 @@ export function refreshLabel(app) {
   return null;
 }
 
+/**
+ * Тихая строка под названием группы. Говорит о службе, а не о телефоне: время
+ * проверки телефона — `fetchedAt`, и смешивать их нельзя. Нечего сказать о
+ * службе (сервер не отвечает телефону, сборка не та) — остаётся время телефона.
+ */
+function serviceLine(app) {
+  var server = app.server();
+  if (server.status === 'ok' && server.checked) {
+    var ms = Date.parse(server.checked);
+    if (!isNaN(ms)) return 'Служба читает таблицу, ' + formatFetchedAt(ms);
+  }
+  if (server.status === STATUS_EDITING) {
+    var edited = sinceShort(server.since);
+    if (edited) return 'Колледж правит таблицу ' + edited;
+  }
+  if (server.status === 'stale') {
+    var broken = sinceShort(server.since);
+    if (broken) return 'Служба не читает таблицу ' + broken;
+  }
+  return formatFetchedAt(app.fetchedAt());
+}
+
 function topbar(app, own) {
   var title = h('h1', { class: 'topbar-title name' }, own ? own.name : '');
   onLongPress(title, function () { showTally(app); });
@@ -128,7 +151,7 @@ function topbar(app, own) {
   return h('header', { class: 'topbar' },
     h('div', { class: 'title-block' },
       title,
-      h('div', { class: 'fetched' }, formatFetchedAt(app.fetchedAt()))),
+      h('div', { class: 'fetched' }, serviceLine(app))),
     refresh,
     h('button', {
       type: 'button', class: 'icon-button', 'aria-label': 'Настройки', title: 'Настройки',
@@ -155,7 +178,7 @@ export function refreshButton(app) {
     var since = Date.now() - s.flashAt;
     if (since < 320) {
       refreshIcon.classList.add('pop');
-      refreshIcon.style.setProperty('--shift', -since + 'ms');
+      shiftBack(refreshIcon, since);
     }
   } else {
     refreshIcon = icon('refresh', spinning ? 'spin' : '');
@@ -367,6 +390,15 @@ function chosenView(app, kind, id) {
   } else {
     var missing = explainMissing(app, other.schedule, false, null);
     if (other.failed && other.schedule) box.appendChild(h('p', { class: 'nothing' }, 'Не обновилось — на экране прежнее.'));
+    // «Сейчас» — над днями: искать сегодняшний день не надо.
+    if (!missing && kind === 'teachers') {
+      var line = teacherNow(other.schedule, app.now());
+      if (line) {
+        box.appendChild(h('div', { class: 'card teacher-now' },
+          h('div', { class: 'teacher-now-line' }, line),
+          h('div', { class: 'teacher-now-note' }, 'По расписанию — перемен и уходов не знаем.')));
+      }
+    }
     // Плашки — перед днём, на котором список откроется: вечером это завтра.
     box.appendChild(missing || dayCards(other.schedule, app.now(), platesEl, openingDate(other.schedule)));
   }

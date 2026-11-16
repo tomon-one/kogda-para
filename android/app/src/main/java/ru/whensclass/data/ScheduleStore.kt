@@ -12,6 +12,15 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import ru.whensclass.BuildConfig
 
+/** Свои короткие названия из хранилища: «полное \t короткое» построчно. */
+internal fun readShorts(raw: String?): Map<String, String> =
+    raw.orEmpty().lineSequence()
+        .mapNotNull { line ->
+            val at = line.indexOf('\t')
+            if (at <= 0 || at == line.lastIndex) null else line.substring(0, at) to line.substring(at + 1)
+        }
+        .toMap()
+
 // Испорченный файл настроек — начать с пустого: иначе каждый старт падает на CorruptionException.
 internal val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
     "whensclass",
@@ -55,6 +64,9 @@ class ScheduleStore(internal val context: Context) {
 
     /** С какого момента сервер лежит (ISO, UTC); null, когда всё в порядке. */
     val serverSince: Flow<String?> = context.dataStore.data.map { it[KEY_SERVER_SINCE] }
+
+    /** Когда служба последний раз читала таблицу (ISO, UTC); null — ещё ни разу. */
+    val serverChecked: Flow<String?> = context.dataStore.data.map { it[KEY_SERVER_CHECKED] }
 
     /** Сервер отказал прежней сборке (426), а приложение обновили: отказ к нынешней не относится. */
     suspend fun forgetUnsupportedAfterUpdate() {
@@ -103,6 +115,23 @@ class ScheduleStore(internal val context: Context) {
         context.dataStore.edit { it[KEY_NOTIFY_ON] = if (enabled) "1" else "0" }
     }
 
+    /** Вечерняя сводка: минута дня по часам колледжа; 0 — выключена. */
+    val digestMinutes: Flow<Int> = context.dataStore.data.map { it[KEY_DIGEST]?.toIntOrNull() ?: 0 }
+
+    suspend fun digestMinutes(): Int = digestMinutes.first()
+
+    suspend fun setDigestMinutes(minutes: Int) {
+        context.dataStore.edit {
+            it[KEY_DIGEST] = minutes.toString()
+            // Выключение помнит выбранный вечер: включив снова, человек ждёт своё время.
+            if (minutes > 0) it[KEY_DIGEST_LAST] = minutes.toString()
+        }
+    }
+
+    /** Когда приходила сводка, пока её не выключили; по умолчанию 20:00. */
+    suspend fun digestLast(): Int = context.dataStore.data.first()[KEY_DIGEST_LAST]
+        ?.toIntOrNull()?.takeIf { it > 0 } ?: ru.whensclass.notify.Digest.DEFAULT
+
     private fun rememberedMinutes(prefs: Preferences): Int =
         prefs[KEY_NOTIFY_BEFORE]?.toIntOrNull()?.takeIf { it > 0 } ?: DEFAULT_NOTIFY_BEFORE
 
@@ -133,12 +162,12 @@ class ScheduleStore(internal val context: Context) {
 
     /** Закреплённые преподаватели — вверху списка. */
     val pinnedTeachers: Flow<List<String>> = context.dataStore.data.map {
-        it[KEY_PINNED_TEACHERS]?.split("\n")?.filter(String::isNotBlank).orEmpty()
+        it[KEY_PINNED_TEACHERS].asLines()
     }
 
     /** Закреплённые группы — для тех, кто смотрит чужие расписания. */
     val pinnedGroups: Flow<List<String>> = context.dataStore.data.map {
-        it[KEY_PINNED_GROUPS]?.split("\n")?.filter(String::isNotBlank).orEmpty()
+        it[KEY_PINNED_GROUPS].asLines()
     }
 
     /**
@@ -165,14 +194,22 @@ class ScheduleStore(internal val context: Context) {
             it[KEY_TEACHER_NAME] = name
             // Повторный выбор себя же не стирает расписание и не снимает пропажу.
             if (unchanged) return@edit
-            it.remove(KEY_GONE_SINCE)
-            it.remove(KEY_GONE)
-            it.remove(KEY_SCHEDULE)
-            it.remove(KEY_GENERATED_AT)
-            it.remove(KEY_FETCHED_AT)
-            it.remove(KEY_PENDING_CHANGES)
-            it.remove(KEY_CHANGES_HELD)
+            clearChoice(it)
         }
+    }
+
+    /**
+     * Прежний выбор больше не в силе: пропажа, снимок, время загрузки и непрочитанные изменения —
+     * прочь. Иначе «обновлено в …» и «добавилась пара» относились бы к прежней группе или себе.
+     */
+    private fun clearChoice(prefs: androidx.datastore.preferences.core.MutablePreferences) {
+        prefs.remove(KEY_GONE_SINCE)
+        prefs.remove(KEY_GONE)
+        prefs.remove(KEY_SCHEDULE)
+        prefs.remove(KEY_GENERATED_AT)
+        prefs.remove(KEY_FETCHED_AT)
+        prefs.remove(KEY_PENDING_CHANGES)
+        prefs.remove(KEY_CHANGES_HELD)
     }
 
     /** Прочитано ли приветствие при первом запуске. */
@@ -227,6 +264,10 @@ class ScheduleStore(internal val context: Context) {
             gone = prefs[KEY_GONE] == "1",
             fetchedAt = prefs[KEY_FETCHED_AT]?.toLongOrNull() ?: 0L,
             theme = prefs[KEY_THEME] ?: "system",
+            subjects = SubjectNames(
+                short = prefs[KEY_SHORT_SUBJECTS] == "1",
+                custom = readShorts(prefs[KEY_SUBJECT_SHORTS]),
+            ),
         )
     }
 
@@ -240,16 +281,7 @@ class ScheduleStore(internal val context: Context) {
             it[KEY_GROUP_NAME] = name
             // Та же группа — пропажа не снята, снимок прежний.
             if (unchanged) return@edit
-            it.remove(KEY_GONE_SINCE)
-            it.remove(KEY_GONE)
-            // Прошлое расписание и время его загрузки — прочь сразу, иначе «обновлено в …»
-            // относилось бы к прежнему выбору.
-            it.remove(KEY_SCHEDULE)
-            it.remove(KEY_GENERATED_AT)
-            it.remove(KEY_FETCHED_AT)
-            // Непрочитанные изменения — про прежнюю группу.
-            it.remove(KEY_PENDING_CHANGES)
-            it.remove(KEY_CHANGES_HELD)
+            clearChoice(it)
             // Остальные выбранные группы остаются, кроме новой своей: дважды одну не показываем.
             val extras = readExtras(it)
             if (extras.any { extra -> extra.id == id }) writeExtras(it, extras.filter { extra -> extra.id != id })
@@ -268,6 +300,24 @@ class ScheduleStore(internal val context: Context) {
         context.dataStore.edit {
             it[KEY_TEACHER_ID] = id
             it[KEY_TEACHER_NAME] = name
+        }
+    }
+
+    /** Короткие названия предметов вместо полных; по умолчанию полные. */
+    val shortSubjects: Flow<Boolean> = context.dataStore.data.map { it[KEY_SHORT_SUBJECTS] == "1" }
+
+    suspend fun setShortSubjects(on: Boolean) {
+        context.dataStore.edit { it[KEY_SHORT_SUBJECTS] = if (on) "1" else "0" }
+    }
+
+    /** Свои короткие названия: полное имя → как человек хочет видеть, строки через перевод строки. */
+    val subjectShorts: Flow<Map<String, String>> = context.dataStore.data.map { readShorts(it[KEY_SUBJECT_SHORTS]) }
+
+    suspend fun setSubjectShort(full: String, short: String?) {
+        context.dataStore.edit { prefs ->
+            val map = readShorts(prefs[KEY_SUBJECT_SHORTS]).toMutableMap()
+            if (short.isNullOrBlank()) map.remove(full) else map[full] = short.trim()
+            prefs[KEY_SUBJECT_SHORTS] = map.entries.joinToString("\n") { "${it.key}\t${it.value}" }
         }
     }
 
@@ -427,5 +477,7 @@ class ScheduleStore(internal val context: Context) {
         val editing: Boolean = false,
         val fetchedAt: Long,
         val theme: String,
+        /** Как показывать названия предметов — виджету и напоминаниям тоже. */
+        val subjects: SubjectNames = SubjectNames(),
     )
 }

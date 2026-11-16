@@ -48,6 +48,16 @@ data class ScheduleDto(
     fun isNeighbours(lesson: LessonDto): Boolean =
         !isTeacher && lesson.groups != null && lesson.groups != groupName
 
+    /** Своя пара: не отменена и не у соседней подгруппы — о такой напоминаем и её зовём ближайшей. */
+    fun isMine(lesson: LessonDto): Boolean = !lesson.isCancelled && !isNeighbours(lesson)
+
+    /**
+     * Отменённые половинки пары того же номера: её подгруппе пора идти на чужую, и напоминание
+     * говорит об этом строкой «Отменена» ([LessonDto.isCancelled]).
+     */
+    fun cancelledHalf(day: DayDto, number: Int): List<LessonDto> =
+        day.lessons.filter { it.number == number && it.isCancelled && !isNeighbours(it) }
+
     /**
      * Свои пары: без пришедших из соседней подгруппы и без своей подписи. Для перевода снимка
      * сборок до 0.1.4 ([ScheduleStore.migrateGroups]).
@@ -85,6 +95,8 @@ data class DayDto(
     @SerialName("uk") val unreadKept: List<String> = emptyList(),
     /** Только для экрана: другие выбранные группы, чей этот день не прочитан ([combineGroups]). */
     @kotlinx.serialization.Transient val unreadOthers: List<UnreadOther> = emptyList(),
+    /** Календарный график колледжа: «session», «holidays» или «practice» ([DayState]). */
+    @SerialName("st") val stateMark: String? = null,
 ) {
     val unread: UnreadDay?
         get() = when (unreadMark) {
@@ -92,6 +104,21 @@ data class DayDto(
             "missing" -> UnreadDay.MISSING
             else -> null
         }
+
+    val state: DayState?
+        get() = when (stateMark) {
+            "session" -> DayState.SESSION
+            "holidays" -> DayState.HOLIDAYS
+            "practice" -> DayState.PRACTICE
+            else -> null
+        }
+}
+
+/** Что говорит календарный график колледжа про день ([DayDto.state]). */
+enum class DayState {
+    SESSION,
+    HOLIDAYS,
+    PRACTICE,
 }
 
 enum class UnreadDay {
@@ -109,6 +136,8 @@ data class UnreadOther(val name: String, val kind: UnreadDay)
 data class LessonDto(
     @SerialName("n") val number: Int,
     @SerialName("s") val subject: String,
+    /** Короткое имя предмета из словаря службы; есть, только когда отличается. */
+    @SerialName("sn") val shortSubject: String? = null,
     @SerialName("k") val kind: String? = null,
     @SerialName("t") val teachers: List<String> = emptyList(),
     @SerialName("r") val room: String? = null,
@@ -262,6 +291,8 @@ data class MetaDto(
     @SerialName("src_url") val sourceUrl: String? = null,
     /** С какого момента сервер не обновляется — только при `status` не `ok`. */
     @SerialName("since") val since: String? = null,
+    /** Когда служба последний раз читала таблицу (UTC); null — ещё ни разу. */
+    @SerialName("checked") val checked: String? = null,
     /**
      * Состояние обновления без непрочитанных дней одной-двух групп. Прежним версиям сервер отдаёт
      * такие дни общим `stale`.

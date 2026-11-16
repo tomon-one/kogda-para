@@ -43,6 +43,8 @@ object LessonAlarms {
     suspend fun rescheduleNow(context: Context) {
         val app = context.applicationContext
         val store = AppContainer.store(app)
+        // Вечерняя сводка — своя настройка: переставляется и тогда, когда напоминаний нет.
+        Digest.rescheduleNow(app)
         val minutes = store.notifyBeforeMinutes()
         cancelAll(app)
         if (minutes <= 0) return
@@ -67,7 +69,7 @@ object LessonAlarms {
                 }
             }
         }
-        plan(schedule, minutes)
+        plan(schedule, minutes, names = state.subjects)
             // Две пары в одно время — одно напоминание.
             .distinctBy { it.at }
             .take(MAX_ALARMS)
@@ -110,8 +112,12 @@ object LessonAlarms {
         lessons.firstNotNullOfOrNull { lesson -> lesson.url?.trim()?.takeIf { isKnownWebinar(it) } }
 
     /** Что и когда напомнить; отдельно, чтобы проверять. */
-    fun plan(schedule: ScheduleDto, minutes: Int, now: LocalDateTime = ru.whensclass.widget.collegeNow()):
-        List<Alarm> {
+    fun plan(
+        schedule: ScheduleDto,
+        minutes: Int,
+        now: LocalDateTime = ru.whensclass.widget.collegeNow(),
+        names: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
+    ): List<Alarm> {
         val out = mutableListOf<Alarm>()
         for (day in schedule.days) {
             val date = runCatching { LocalDate.parse(day.date) }.getOrNull() ?: continue
@@ -119,7 +125,7 @@ object LessonAlarms {
             var busyUntil: LocalDateTime? = null
             // Пары соседней подгруппы не свои: о них не напоминаем, и их конец не глушит
             // напоминание о своей. У преподавателя свои все.
-            val own = day.lessons.filter { !it.isCancelled && !schedule.isNeighbours(it) }
+            val own = day.lessons.filter(schedule::isMine)
             // Блок пополам — две пары одного номера в разных кабинетах: какая его, неизвестно, и
             // напоминание называет обе.
             for ((_, same) in own.groupBy { it.number }.toSortedMap()) {
@@ -145,9 +151,8 @@ object LessonAlarms {
                         ownGroup = schedule.groupName.takeUnless { schedule.isTeacher },
                         also = same.drop(1),
                         // Отменённая половинка — строкой «Отменена»: иначе её подгруппа пошла бы на чужую пару.
-                        off = day.lessons.filter {
-                            it.number == lesson.number && it.isCancelled && !schedule.isNeighbours(it)
-                        },
+                        off = schedule.cancelledHalf(day, lesson.number),
+                        names = names,
                     ),
                 )
             }
@@ -168,6 +173,8 @@ object LessonAlarms {
         val also: List<LessonDto> = emptyList(),
         /** Отменённые пары того же номера — половинка блока, которую сняли. */
         val off: List<LessonDto> = emptyList(),
+        /** Как показывать названия предметов: короткие или свои. */
+        val names: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
     ) {
         /** Когда пара начнётся: будильник стоит настолько же раньше. */
         val start: LocalDateTime get() = at.plusMinutes(minutes.toLong())
@@ -175,7 +182,7 @@ object LessonAlarms {
         val lessons: List<LessonDto> get() = listOf(lesson) + also
 
         /** Для заголовка: «Немецкий / Английский»; одинаковые — один раз. */
-        val subject: String get() = joinSubjects(distinctSubjects(lessons))
+        val subject: String get() = joinSubjects(distinctSubjects(lessons, names))
     }
 
     private fun schedule(context: Context, index: Int, alarm: Alarm) {
@@ -252,11 +259,11 @@ object LessonAlarms {
             val kinds = lessons.map { kindName(it.kind) }.distinct()
             val number = "${alarm.lesson.number} пара" +
                 (kinds.singleOrNull()?.let { ", ${it.lowercase()}" } ?: "")
-            val withSubject = distinctSubjects(lessons + alarm.off).size > 1
+            val withSubject = distinctSubjects(lessons + alarm.off, alarm.names).size > 1
             return (listOf(number) + lessons.map { lesson ->
                 sentences(
                     listOfNotNull(
-                        listOfNotNull(place(lesson), lesson.subject.takeIf { withSubject })
+                        listOfNotNull(place(lesson), alarm.names.text(lesson).takeIf { withSubject })
                             .joinToString(" — ").takeIf { it.isNotEmpty() },
                         lesson.teachers.firstOrNull(),
                         groupsOf(lesson, alarm.ownGroup),
@@ -265,7 +272,7 @@ object LessonAlarms {
             } + alarm.off.map { lesson ->
                 sentences(
                     listOfNotNull(
-                        "Отменена" + (if (withSubject) " — ${lesson.subject}" else ""),
+                        "Отменена" + (if (withSubject) " — ${alarm.names.text(lesson)}" else ""),
                         lesson.teachers.firstOrNull(),
                         groupsOf(lesson, alarm.ownGroup),
                     ),

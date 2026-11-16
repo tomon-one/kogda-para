@@ -65,6 +65,7 @@ import ru.whensclass.data.ScheduleStore
 import ru.whensclass.data.sheetLink
 import ru.whensclass.widget.collegeToday
 import ru.whensclass.widget.formatFetchedAt
+import ru.whensclass.widget.serviceLine
 import ru.whensclass.widget.plural
 
 
@@ -113,11 +114,15 @@ fun TodayScreen(
     sourceUrl: String? = null,
     /** С какого момента сервер лежит (ISO, UTC) — для давности на плашке. */
     serverSince: String? = null,
+    /** Когда служба читала таблицу (ISO, UTC) — строка под названием группы. */
+    serverChecked: String? = null,
     /** Группы (преподавателя) в таблице больше нет — сервер отвечает 404. */
     gone: Boolean = false,
     onRepick: () -> Unit = {},
     /** Подписи выбранных групп у пар: названиями или номерами (настройки). */
     groupsByName: Boolean = true,
+    /** Как показывать названия предметов: короткие от службы или свои (настройки). */
+    subjects: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
     /** Показать один раз плашку о канале новостей. */
     channelNotice: Boolean = false,
     onChannelSeen: () -> Unit = {},
@@ -212,7 +217,18 @@ fun TodayScreen(
                             },
                         )
                         Text(
-                            formatFetchedAt(fetchedAt),
+                            // О службе, а не о телефоне; телефона время — только когда служба молчит.
+                            serviceLine(
+                                status = when {
+                                    unreachable -> ru.whensclass.data.STATUS_UNREACHABLE
+                                    editing -> ru.whensclass.data.STATUS_EDITING
+                                    unsupported -> ru.whensclass.data.STATUS_UNSUPPORTED
+                                    serverBroken -> "stale"
+                                    else -> "ok"
+                                },
+                                checkedIso = serverChecked,
+                                sinceIso = serverSince,
+                            ) ?: formatFetchedAt(fetchedAt),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -313,6 +329,7 @@ fun TodayScreen(
                                 searchLabel = "Поиск по названию группы",
                                 listName = "Список групп",
                                 othersTitle = "Другие группы",
+                                subjects = subjects,
                                 endNote = { n ->
                                     "Всё. " +
                                         plural(n, "группа", "группы", "групп") +
@@ -366,6 +383,7 @@ fun TodayScreen(
                                 openKey = openTeacherKey,
                                 enterKey = teachersEnterKey,
                                 onLeaveOpened = { tab = Tab.RETAKES },
+                                subjects = subjects,
                             )
                           }
                         }
@@ -415,6 +433,7 @@ fun TodayScreen(
                     startKey = startKey,
                     header = listPlates,
                     groupsByName = groupsByName,
+                    subjects = subjects,
                     weekStrip = true,
                     underHead = true,
                     clock = now,

@@ -65,6 +65,10 @@ fun SettingsScreen(
     /** Подписи групп у пар: названиями или номерами. */
     groupsByName: Boolean = true,
     onGroupsByName: (Boolean) -> Unit = {},
+    /** Короткие названия предметов и своя таблица сокращений. */
+    shortSubjects: Boolean = false,
+    onShortSubjects: (Boolean) -> Unit = {},
+    onSubjects: () -> Unit = {},
     teacherMode: Boolean,
     theme: ThemeChoice,
     update: ReleaseDto?,
@@ -75,6 +79,10 @@ fun SettingsScreen(
     notifyUpdates: Boolean,
     notifyServer: Boolean = true,
     notifyGroupsGone: Boolean = true,
+    /** Вечерняя сводка: минута дня, 0 — выключена. */
+    digestMinutes: Int = 0,
+    onDigest: (Boolean) -> Unit = {},
+    onDigestTime: (Int) -> Unit = {},
     exactAlarms: Boolean,
     notifications: Boolean,
     /** Что телефон делает с приложением помимо его настроек. */
@@ -117,6 +125,17 @@ fun SettingsScreen(
             onPick = {
                 onNotifyBefore(it)
                 askMinutes = false
+            },
+        )
+    }
+    var askDigest by rememberSaveable { mutableStateOf(false) }
+    if (askDigest) {
+        DigestTimeDialog(
+            current = digestMinutes.takeIf { it > 0 } ?: ru.whensclass.notify.Digest.DEFAULT,
+            onDismiss = { askDigest = false },
+            onPick = {
+                onDigestTime(it)
+                askDigest = false
             },
         )
     }
@@ -174,6 +193,17 @@ fun SettingsScreen(
             onRemoveGroup = onRemoveGroup,
         )
 
+        Section("Предметы") {
+            SwitchRow(
+                "Короткие названия",
+                shortSubjects,
+                onShortSubjects,
+                hint = "«Алгоритмы» вместо «Основы алгоритмизации и программирования». " +
+                    "Не нравится — напишите своё в таблице сокращений.",
+            )
+            ActionButton("Таблица сокращений", onSubjects)
+        }
+
         PinWidgets()
 
         NotificationsSection(
@@ -191,6 +221,9 @@ fun SettingsScreen(
             onNotifyServer = onNotifyServer,
             notifyGroupsGone = notifyGroupsGone,
             onNotifyGroupsGone = onNotifyGroupsGone,
+            digestMinutes = digestMinutes,
+            onDigest = onDigest,
+            onAskDigest = { askDigest = true },
             notifyUpdates = notifyUpdates,
             onNotifyUpdates = onNotifyUpdates,
         )
