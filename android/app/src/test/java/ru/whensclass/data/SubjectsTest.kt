@@ -18,7 +18,8 @@ class SubjectsTest {
     @Test
     fun `короткое — от службы, а без него полное`() {
         val names = SubjectNames(short = true)
-        assertEquals("алгоритмы", names.text(lesson))
+        // Словарь отдаёт строчными; в карточке — с заглавной, как обычный текст.
+        assertEquals("Алгоритмы", names.text(lesson))
         // Служба короткого не дала — показываем полное, а не пустое.
         assertEquals("Физика", names.text(plain))
     }
@@ -40,5 +41,30 @@ class SubjectsTest {
         // Испорченные строки не ломают остальные: без таба или с пустым хвостом.
         assertEquals(mapOf("Физика" to "Физ"), readShorts("мусор\n\t\nФизика\tФиз\nЕщё\t"))
         assertEquals(emptyMap<String, String>(), readShorts(null))
+    }
+
+    @Test
+    fun `предмет с пометкой ЗАЧЕТ — та же строка таблицы`() {
+        val lessons = listOf(
+            LessonDto(number = 1, subject = "Экономика отрасли", shortSubject = "экономика"),
+            LessonDto(number = 2, subject = "Экономика отрасли ЗАЧЕТ", shortSubject = "экономика (зачёт)"),
+            LessonDto(number = 3, subject = "Физика"),
+        )
+        val lines = subjectLines(lessons)
+        assertEquals(listOf("Физика", "Экономика отрасли"), lines.map { it.subject })
+        val economy = lines.first { it.subject == "Экономика отрасли" }
+        // Своё имя из строки пишется обоим вариантам — они и записаны в ней поимённо.
+        assertEquals(listOf("Экономика отрасли", "Экономика отрасли ЗАЧЕТ"), economy.variants)
+        // Подсказка — от обычной пары; если без пометки предмета нет, пометка остаётся видимой.
+        assertEquals("экономика", economy.short)
+        val onlyMarked = subjectLines(listOf(LessonDto(1, "История ЗАЧЕТ", shortSubject = "История (зачёт)")))
+        assertEquals("История", onlyMarked.single().subject)
+        assertEquals("История (зачёт)", onlyMarked.single().short)
+    }
+
+    @Test
+    fun `короткое имя с пометкой показывается как есть`() {
+        val marked = LessonDto(number = 1, subject = "Экономика отрасли ЗАЧЕТ", shortSubject = "экономика (зачёт)")
+        assertEquals("Экономика (зачёт)", SubjectNames(short = true).text(marked))
     }
 }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,9 +51,9 @@ import ru.whensclass.data.ReleaseDto
 import ru.whensclass.widget.ThemeChoice
 
 /**
- * Настройки и короткий рассказ о данных. Разделы — от частого к разовому: группа, виджеты,
- * уведомления и всё, что им мешает в телефоне; дальше таблица, оформление, версия, данные, «О
- * приложении».
+ * Настройки и короткий рассказ о данных. Сверху — таблица колледжа, откуда всё берётся; дальше
+ * группы, оформление, виджеты, уведомления и всё, что им мешает в телефоне; внизу — версия и
+ * «О приложении».
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,8 +106,15 @@ fun SettingsScreen(
     /** «Стекло» (beta) у тёмной темы. */
     glow: Boolean = false,
     onGlow: (Boolean) -> Unit = {},
+    /** «Vice» — временная тема заката. Пока она работает, «Стекло» не применяется. */
+    vice: Boolean = false,
+    onVice: (Boolean) -> Unit = {},
     rowStays: Boolean = false,
     onRowStays: (Boolean) -> Unit = {},
+    /** Компактный вид карточек дней. */
+    /** Компактный вид: null — не выбирали, решает ширина экрана. */
+    compact: Boolean? = null,
+    onCompact: (Boolean) -> Unit = {},
     onChangeGroup: () -> Unit,
     onAddGroup: () -> Unit = {},
     onAddSubgroup: (ru.whensclass.data.GroupDto) -> Unit = {},
@@ -180,6 +188,31 @@ fun SettingsScreen(
             .verticalScroll(scroll)
             .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
+        Section("Исходная таблица") {
+            Text(
+                // Куда ведёт ссылка — см. sheetLink.
+                "Ваше устройство обращается к серверу каждый час и при каждом открытии, " +
+                    "забирая разобранные данные таблицы. Также можно открыть таблицу на своей " +
+                    "группе и текущем дне кнопкой ниже.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            // Постоянное место для ссылки: её хотят и в обычный день — сверить, посмотреть соседей.
+            val context = LocalContext.current
+            ActionButton(
+                label = "Открыть таблицу колледжа",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val url = sheetUrl()
+                    if (url == null) {
+                        Toast.makeText(context, "Адрес таблицы ещё не получен от сервера", Toast.LENGTH_SHORT).show()
+                    } else {
+                        openLink(context, url)
+                    }
+                },
+            )
+        }
+
         GroupSection(
             teacherMode = teacherMode,
             groupName = groupName,
@@ -193,13 +226,41 @@ fun SettingsScreen(
             onRemoveGroup = onRemoveGroup,
         )
 
-        Section("Предметы") {
+        Section("Оформление") {
+            // «Как в системе» в треть строки не влезает.
+            Segmented(
+                options = listOf(
+                    "Системная" to ThemeChoice.SYSTEM,
+                    "Тёмная" to ThemeChoice.DARK,
+                    "Светлая" to ThemeChoice.LIGHT,
+                ),
+                selected = theme,
+                onPick = onTheme,
+            )
+            // «Vice» живёт до срока: после него плашки нет, а «Стекло» снова по своему флагу. Пока
+            // «Vice» включён, плашка «Стекла» скрыта — оно в это время не применяется.
+            if (viceOffered(ru.whensclass.widget.collegeToday())) ViceToggle(vice, onVice)
+            if (!vice) GlassToggle(glow, onGlow)
             SwitchRow(
-                "Короткие названия",
+                "Компактный вид",
+                checked = compactView(compact, LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale),
+                onCheckedChange = onCompact,
+                hint = "Тесные карточки: время и место с преподавателем в одну строку. Включается сам, " +
+                    "если экран у́же 360 dp.",
+            )
+            SwitchRow(
+                "Второй ряд вкладок остаётся на месте",
+                checked = rowStays,
+                onCheckedChange = onRowStays,
+                hint = "Стоят, пока листаете расписание. В альбомном и компактном всё равно скрываются.",
+            )
+            // Сокращать имена — такой же вид, как тема и компактность.
+            SwitchRow(
+                "Короткие названия предметов",
                 shortSubjects,
                 onShortSubjects,
-                hint = "«Алгоритмы» вместо «Основы алгоритмизации и программирования». " +
-                    "Не нравится — напишите своё в таблице сокращений.",
+                hint = "Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы " +
+                    "алгоритмизации и программирования».",
             )
             ActionButton("Таблица сокращений", onSubjects)
         }
@@ -231,56 +292,6 @@ fun SettingsScreen(
         // Всё, что упирается в настройки телефона, — одним разделом сразу под уведомлениями:
         // ограничения режут и их, и виджеты.
         BackgroundWork(phone, exactAlarms, notifyEnabled)
-
-        Section("Расписание") {
-            Text(
-                // «Чаще и перед каждой парой» — про сервер; телефон ходит за расписанием раз в час
-                // и при открытии. Куда ведёт ссылка — см. sheetLink.
-                "Телефон забирает его раз в час и при каждом открытии, сервер " +
-                    "читает таблицу колледжа чаще и перед каждой парой. Кнопка ниже " +
-                    (if (teacherMode) "откроет таблицу на сегодняшнем дне, а если его в таблице " +
-                        "нет — на ближайшем следующем; в день с парами — у колонки группы первой из них."
-                    else "откроет таблицу на вашей колонке и сегодняшнем дне, а если его в таблице " +
-                        "нет — на ближайшем следующем."),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            // Постоянное место для ссылки: её хотят и в обычный день — сверить, посмотреть соседей.
-            val context = LocalContext.current
-            ActionButton(
-                label = "Открыть таблицу колледжа",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    val url = sheetUrl()
-                    if (url == null) {
-                        Toast.makeText(context, "Адрес таблицы ещё не получен от сервера", Toast.LENGTH_SHORT).show()
-                    } else {
-                        openLink(context, url)
-                    }
-                },
-            )
-        }
-
-        Section("Оформление") {
-            // «Как в системе» в треть строки не влезает.
-            Segmented(
-                options = listOf(
-                    "Системная" to ThemeChoice.SYSTEM,
-                    "Тёмная" to ThemeChoice.DARK,
-                    "Светлая" to ThemeChoice.LIGHT,
-                ),
-                selected = theme,
-                onPick = onTheme,
-            )
-            GlassToggle(glow, onGlow)
-            SwitchRow(
-                "Второй ряд вкладок не уезжает",
-                checked = rowStays,
-                onCheckedChange = onRowStays,
-                hint = "«Пересдачи», «Аудитории» и «Экзамены» остаются на месте, когда листаете расписание. " +
-                    "В альбомной уезжают всё равно: иначе парам мало места.",
-            )
-        }
 
         VersionSection(
             update = update,
@@ -364,7 +375,84 @@ private fun GlassToggle(on: Boolean, onChange: (Boolean) -> Unit) {
                 )
             }
             Text(
-                "Красный свет за расписанием, полупрозрачные карточки, матовые шапка и полоска дней.",
+                "Почти как Liquid Glass на iPhone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        MinimalSwitch(checked = on, onCheckedChange = null)
+    }
+}
+
+/**
+ * Плашка «Vice»: слева — квадрат с закатным градиентом и галочкой, когда тема включена; справа —
+ * название с меткой срока, пояснение и тумблер. Нажимается целиком.
+ */
+@Composable
+private fun ViceToggle(on: Boolean, onChange: (Boolean) -> Unit) {
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
+    val tight = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < GLASS_PREVIEW_MIN_DP
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .toggleable(value = on, onValueChange = onChange, role = androidx.compose.ui.semantics.Role.Switch)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!tight) {
+            Box(
+                modifier = Modifier
+                    .size(width = 56.dp, height = 64.dp)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                    .drawBehind {
+                        drawRect(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                VICE_SUNSET,
+                                start = androidx.compose.ui.geometry.Offset.Zero,
+                                end = androidx.compose.ui.geometry.Offset(size.width, size.height),
+                            ),
+                        )
+                    },
+                contentAlignment = Alignment.TopEnd,
+            ) {
+                if (on) {
+                    Box(
+                        modifier = Modifier
+                            .padding(4.dp)
+                            .size(18.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(Color.Black.copy(alpha = 0.35f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Vice", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "до 1 января",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                )
+            }
+            Text(
+                "Тёплый свет города, где не бывает зимы.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

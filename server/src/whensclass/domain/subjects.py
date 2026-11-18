@@ -26,12 +26,6 @@ NOTE = re.compile(
     re.IGNORECASE,
 )
 
-# Слова, которые в коротком имени ничего не несут.
-STOP = {
-    "и", "в", "во", "на", "по", "для", "с", "со", "у", "к", "ко", "о", "об", "от", "до",
-    "не", "а", "как", "или", "при", "их", "его", "её", "ее", "the", "of",
-}
-
 # «Технология выполнения работ по профессии "Графический дизайнер"» — суть в
 # кавычках: в виджете нужно «графический дизайнер», а не «технология…».
 PROFESSION = re.compile(r"(?:по профессии|в должности)\s+[«\"“]([^»\"”]+)[»\"”]", re.IGNORECASE)
@@ -59,6 +53,10 @@ SHORT: dict[str, str] = {
     "учебная практика": "практика",
     "проектирование и дизайн информационных систем": "проектирование ИС",
     "теория государства и права": "ТГП",
+    "управление проектами": "проекты",
+    "численные методы": "числ. методы",
+    "экономика отрасли": "экономика",
+    "русский язык": "рус. яз.",
     "основы менеджмента и планирование профессиональной деятельности": "основы менеджмента",
     "модульный и компонентный ремонт": "модульный ремонт",
     "коммуникативный тренинг": "тренинг",
@@ -222,6 +220,8 @@ SHORT: dict[str, str] = {
     "кураторский час, полная явка группы обязательна": "кураторский час",
     "основы журналиститки": "журналистика",
     "основы логистической деятельностиа": "логистика",
+    "налоговое планирование, контроль и администрирование": "налоговое планирование",
+    "технические средства контроля, видеонаблюдения и связи в системе обеспечения общественной безопасности": "технические средства",
 }
 
 
@@ -266,41 +266,27 @@ def _find(base: str) -> str | None:
 
 
 def abbreviate(base: str) -> str | None:
-    """Короткое имя на сквозь, без словаря: первые два значимых слова.
+    """Короткое имя без словаря — только профессия в кавычках.
 
-    Нужно для длинного хвоста предметов других отделений: полное название в
-    виджет не влезает, а своё человек всегда может написать в настройках.
+    У «Технология выполнения работ по профессии "Вожатый"» суть стоит в
+    кавычках, и она коротка. Обрезки первых слов не даём: у русских названий
+    суть в конце, и «Основы юридической» или «Теория методика» — не имя
+    предмета. Незнакомый предмет остаётся с полным.
     """
-    text = NOTE.sub("", base).strip(" .,;:")
-    profession = PROFESSION.search(text)
-    if profession is not None:
-        # Суть — в кавычках; если и она длинная, сокращаем её тем же правилом.
-        text = profession.group(1).strip()
-        if len(text) <= 26:
-            return text
-    words = [
-        word
-        for word in re.split(r"[^0-9A-Za-zА-Яа-яЁё+]+", text)
-        if word and word.lower() not in STOP
-    ]
-    if not words or len(" ".join(words)) <= 20:
+    profession = PROFESSION.search(NOTE.sub("", base).strip(" .,;:"))
+    if profession is None:
         return None
-    picked: list[str] = []
-    for word in words:
-        piece = word if len(word) <= 14 else word[:12].rstrip("-") + "."
-        if picked and len(" ".join([*picked, piece])) > 26:
-            break
-        picked.append(piece)
-        if len(picked) == 2:
-            break
-    short = " ".join(picked)
-    if len(short) < 3 or len(short) >= len(base.strip()):
-        return None
-    return short
+    text = profession.group(1).strip()
+    return text if len(text) <= 26 else None
 
 
 def short_name(name: str) -> str | None:
-    """Короткое имя предмета; None — только если сокращать нечего."""
+    """Короткое имя предмета; None — только если сокращать нечего.
+
+    Пометка «ЗАЧЕТ» — не мусор: зачётная пара отличается от обычной, и в коротком
+    имени она остаётся («экономика (зачёт)»), а не пропадает.
+    """
+    marked = MARK.search(name) is not None
     base, suffix = split_suffix(name)
     cleaned = NOTE.sub("", base).strip(" .,;:")
     found = _find(cleaned) or abbreviate(cleaned)
@@ -313,4 +299,5 @@ def short_name(name: str) -> str | None:
             found = base
     if found is None or found == name.strip():
         return None
-    return f"{found} {suffix}".strip() if suffix else found
+    result = f"{found} {suffix}".strip() if suffix else found
+    return f"{result} (зачёт)" if marked else result

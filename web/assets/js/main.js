@@ -15,7 +15,7 @@ import { render, focusKey, measureHead } from './render.js';
 import { parseRoute, go, back, home, onRoute, stepsNow } from './route.js';
 import { emptyList, loadLists, loadRetakes, loadRooms, refresh } from './data.js';
 import { mixedBuild } from './version.js';
-import { applyTheme, closeReminders, closeStaleChanges, checkWorkerUpdate, countOpen, countReturn, registerWorker, testNotice, workerUpdated } from './site.js';
+import { applyCompact, applyTheme, closeReminders, closeStaleChanges, checkWorkerUpdate, compactView, countOpen, countReturn, registerWorker, testNotice, workerUpdated } from './site.js';
 
 var installEvent = null;
 
@@ -57,9 +57,12 @@ Object.assign(app, {
   },
   /** Свои короткие названия: полное → как человек хочет видеть. */
   subjectShorts: function () { return store.get('subjectShorts') || {}; },
-  setSubjectShort: function (full, short) {
-    var map = Object.assign({}, store.get('subjectShorts') || {});
-    if (short && short.trim()) map[full] = short.trim(); else delete map[full];
+  setSubjectShorts: function (changes) {
+    var map = Object.assign(Object.create(null), store.get('subjectShorts') || {});
+    Object.keys(changes).forEach(function (full) {
+      var short = changes[full].trim();
+      if (short) map[full] = short; else delete map[full];
+    });
     store.set('subjectShorts', map);
   },
   setTheme: function (theme) {
@@ -67,11 +70,25 @@ Object.assign(app, {
     // Без перестройки экрана: цвета меняются сразу.
     applyTheme();
   },
+  /** Тесные карточки: время одной строкой. Сам — на узком экране. */
+  compact: compactView,
+  setCompact: function (on) {
+    store.set('compact', on);
+    applyCompact();
+  },
   /** «Стекло» (beta): свет за страницей и матовые полосы (glass.css). */
   glass: function () { return store.get('glass') === true; },
   setGlass: function (on) {
     store.set('glass', on);
     applyTheme();
+  },
+  /** «Vice»: закат вместо обычных цветов (vice.css), до 1 января 2027. */
+  vice: function () { return store.get('vice') === true; },
+  setVice: function (on) {
+    store.set('vice', on);
+    applyTheme();
+    // Плашка «Стекла» при включённой «Vice» не показывается — перестроить настройки.
+    render();
   },
   installPrompt: function () { return installEvent; },
   install: function () {
@@ -246,6 +263,8 @@ function tick() {
     // Новые сутки — снова к сегодняшнему дню и за свежим окном.
     lastDate = date;
     state.wanted = date;
+    // «Vice» истекает по часам колледжа: снять её (и вернуть «Стекло») на месте.
+    applyTheme();
     refresh(false, false);
     closeStaleChanges(date);
   }
@@ -288,6 +307,9 @@ window.addEventListener('online', function () {
 
 // Поворот, увеличение текста в браузере — надписи кнопок подгоняются заново.
 var fitPending = false;
+// Компактность решает и ширину окна: в компактном виде уезжают ряды разделов,
+// поэтому смена вида — это перестройка экрана, а не только класс на html.
+var wasCompact = compactView();
 window.addEventListener('resize', function () {
   if (fitPending) return;
   fitPending = true;
@@ -295,12 +317,21 @@ window.addEventListener('resize', function () {
     fitPending = false;
     fitLabels(document.body);
     measureHead();
+    // Повернули телефон или потянули окно — компактность зависит от ширины.
+    var compact = compactView();
+    applyCompact();
+    if (compact !== wasCompact) {
+      wasCompact = compact;
+      render();
+    }
   });
 });
 
 window.addEventListener('beforeinstallprompt', function (e) {
   e.preventDefault();
   installEvent = e;
+  // Кнопка внизу своего расписания — сразу: событие приходит уже после первой отрисовки.
+  render();
 });
 
 // ——— запуск ———
@@ -325,10 +356,13 @@ if (/[?&]gone=1(&|$)/.test(location.search)) {
 // Снимок до веб-0.2.0 склеен с парами соседней подгруппы — до первого показа.
 repo.migrateGroups();
 applyTheme();
+applyCompact();
 countOpen();
 // К сегодняшнему дню и на первом заходе, а не только при смене экрана, иначе
 // наверху стоял бы понедельник.
-state.wanted = repo.openingDate();
+// «?day=2026-11-19» — адрес из нажатой сводки: открываем тот день, о котором она.
+var askedDay = new URLSearchParams(location.search).get('day');
+state.wanted = /^\d{4}-\d{2}-\d{2}$/.test(askedDay || '') ? askedDay : repo.openingDate();
 if (repo.cachedGroups().length) state.groups = repo.cachedGroups();
 if (repo.cachedTeachers().length) state.teachers = repo.cachedTeachers();
 onRoute();
@@ -344,7 +378,9 @@ syncPush();
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', function (event) {
     if (event.data && event.data.t === 'own' && repo.chosen()) {
-      state.wanted = repo.openingDate();
+      // Из сводки приходит день, о котором она; из остальных уведомлений — день открытия.
+      var asked = /^\d{4}-\d{2}-\d{2}$/.test((event.data && event.data.day) || '') ? event.data.day : null;
+      state.wanted = asked || repo.openingDate();
       home();
       if (event.data.gone) {
         repo.expectGone();

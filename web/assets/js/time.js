@@ -61,6 +61,20 @@ export function collegeNow(ms) {
   };
 }
 
+// «Vice» действует до 1 января 2027 по часам колледжа. Дата сравнивается
+// строкой, поэтому граница — по местной полуночи, а не по поясу браузера.
+var VICE_UNTIL = '2027-01-01';
+
+/** Тема ещё не истекла: плашка в настройках показывается. */
+export function viceAvailable(now) {
+  return !!now && now.date < VICE_UNTIL;
+}
+
+/** Тема включена и ещё действует: в хранилище флаг остаётся и после срока. */
+export function viceActive(flag, now) {
+  return flag === true && viceAvailable(now);
+}
+
 /** «2026-09-28» → миллисекунды полуночи UTC этой даты; NaN — не дата. */
 function utcOf(date) {
   var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '');
@@ -146,16 +160,25 @@ function localDayMonth(ms) {
 }
 
 /**
+ * Когда проверено: сегодня — «19:38» (или «в 19:38» без `bare`), вчера —
+ * «вчера в 19:38», раньше — «5 сентября в 19:38». Как в приложении.
+ */
+export function formatCheckedAt(ms, bare, nowMs) {
+  if (nowMs === undefined) nowMs = Date.now();
+  var time = localTime(ms);
+  var day = localDate(ms);
+  if (day === localDate(nowMs)) return bare ? time : 'в ' + time;
+  if (day === addDays(localDate(nowMs), -1)) return 'вчера в ' + time;
+  return localDayMonth(ms) + ' в ' + time;
+}
+
+/**
  * «проверено в 19:12», «проверено вчера в 21:40», «проверено 5 сентября в 08:00».
  * «Проверено», а не «обновлено»: время ставится при каждой удачной проверке.
  */
 export function formatFetchedAt(ms, nowMs) {
   if (!ms || ms <= 0) return 'ещё не проверялось';
-  if (nowMs === undefined) nowMs = Date.now();
-  var day = localDate(ms);
-  if (day === localDate(nowMs)) return 'проверено в ' + localTime(ms);
-  if (day === addDays(localDate(nowMs), -1)) return 'проверено вчера в ' + localTime(ms);
-  return 'проверено ' + localDayMonth(ms) + ' в ' + localTime(ms);
+  return 'проверено ' + formatCheckedAt(ms, false, nowMs);
 }
 
 /** «dd.MM HH:mm» — для сведений в отчёте. */

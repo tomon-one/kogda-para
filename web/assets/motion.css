@@ -91,7 +91,6 @@
     animation: rise 0.34s var(--ease) both;
     animation-delay: calc(var(--i, 0) * 45ms + var(--shift, 0ms));
   }
-
   .days.appear > :nth-child(2) { --i: 1; }
   .days.appear > :nth-child(3) { --i: 2; }
   .days.appear > :nth-child(4) { --i: 3; }

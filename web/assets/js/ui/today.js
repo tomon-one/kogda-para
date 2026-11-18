@@ -1,13 +1,13 @@
 // Главный экран: шапка, вкладки, своё расписание и чужие (TodayScreen.kt,
 // TeacherScreen.kt).
 
-import { h, icon, actionButton, actionLink, dialog, closeDialog, spinner, shiftBack } from './dom.js';
+import { h, icon, actionButton, actionLink, dialog, closeDialog, spinner, shiftBack, standalone, isIos, installKind } from './dom.js';
 import { dayCards } from './days.js';
 import { othersList } from './lists.js';
 import { retakesActive, retakesView } from './retakes.js';
 import { roomsView } from './rooms.js';
 import { weekStrip } from './week.js';
-import { formatDurationLong, formatFetchedAt, formatSince, plural, sinceShort, tallySince } from '../time.js';
+import { formatCheckedAt, formatDurationLong, formatFetchedAt, formatSince, plural, sinceShort, tallySince } from '../time.js';
 import { sheetLink } from '../format.js';
 import { STATUS_UNREACHABLE, STATUS_EDITING, openingDate } from '../repo.js';
 import { teacherNow } from '../schedule.js';
@@ -42,25 +42,31 @@ export function mainScreen(app) {
   // Дней нет (воскресенье до выкладки) — без полоски: нажимать некуда.
   var ownDays = (app.shown() || app.saved() || {}).days || [];
   var strip = !route.kind && ownDays.length ? weekStrip(app.scrollTarget(), app.now().date) : null;
-  var head = h('div', { class: 'head' }, topbar(app, own), channelPlate(app), tabs(app, tab, teacherMode),
-    live ? secondTabs(app, tab, true) : null);
+  // Компактный вид: ряды разделов уезжают при листании, наверху остаются
+  // шапка и полоска дней — у списка она и переключатель, и навигация. В обычном
+  // виде ряды прилипают, как раньше.
+  var compact = app.compact();
+  var firstRow = tabs(app, tab, teacherMode);
+  var head = h('div', { class: 'head' }, topbar(app, own), channelPlate(app),
+    compact ? null : firstRow,
+    live && !compact ? secondTabs(app, tab, true) : null);
   var content = h('main', { class: 'content' });
   // Страница открывается у сегодняшнего дня: над полоской ряд был бы выше экрана,
   // поэтому он прилипает и уходит при листании вниз, как в приложении. На своих
   // разделах ряд стоит: уходить некуда, он и есть переключатель.
-  var row = live ? null : secondTabs(app, tab, false);
+  var row = live && !compact ? null : secondTabs(app, tab, live);
   // Открытый преподаватель или группа: ряд разделов — над именем, в шапке, как
   // в приложении и как при идущих пересдачах.
-  if (row && route.kind && route.id) {
+  if (row && !compact && route.kind && route.id) {
     head.appendChild(row);
     row = null;
   }
   var rowStays = isSection(tab);
-  if (row && (strip || rowStays)) row.classList.add('float');
-  if (row && rowStays) row.classList.add('stays');
-  // Полоска — под вторым рядом вкладок, прилипает под шапкой.
+  if (row && !compact && (strip || rowStays)) row.classList.add('float');
+  if (row && !compact && rowStays) row.classList.add('stays');
+  // Полоска — под рядами вкладок, прилипает под шапкой.
   var screen = h('div', { class: 'screen main' + (teacherMode && !route.kind ? ' with-bottom' : '') },
-    head, row, strip, content);
+    head, compact ? [firstRow, row] : row, strip, content);
 
   // Сбой и пропажа — на любой вкладке: иначе чужое
   // расписание во время сбоя выглядело бы свежим. На расписании — у сегодняшнего
@@ -89,8 +95,8 @@ export function mainScreen(app) {
   } else if (route.kind === 'rooms') {
     content.appendChild(roomsView(app));
   } else if (route.kind === 'exams') {
-    // Листа экзаменов в таблице ещё нет: говорим, когда будет, а не показываем пустоту.
-    content.appendChild(explanation('Экзаменов нет', 'Расписание экзаменов колледж выкладывает к сессии, в декабре.'));
+    // Листа экзаменов в таблице нет — говорим это, а не показываем пустоту.
+    content.appendChild(explanation('Экзаменов нет', 'Действующего графика экзаменов в таблице колледжа нет.'));
   } else {
     ownView(app, content);
     if (teacherMode) {
@@ -125,11 +131,11 @@ export function refreshLabel(app) {
  * проверки телефона — `fetchedAt`, и смешивать их нельзя. Нечего сказать о
  * службе (сервер не отвечает телефону, сборка не та) — остаётся время телефона.
  */
-function serviceLine(app) {
+export function serviceLine(app) {
   var server = app.server();
   if (server.status === 'ok' && server.checked) {
     var ms = Date.parse(server.checked);
-    if (!isNaN(ms)) return 'Служба читает таблицу, ' + formatFetchedAt(ms);
+    if (!isNaN(ms)) return 'Последняя проверка на сервере: ' + formatCheckedAt(ms, true);
   }
   if (server.status === STATUS_EDITING) {
     var edited = sinceShort(server.since);
@@ -137,7 +143,7 @@ function serviceLine(app) {
   }
   if (server.status === 'stale') {
     var broken = sinceShort(server.since);
-    if (broken) return 'Служба не читает таблицу ' + broken;
+    if (broken) return 'Сервер не читает таблицу ' + broken;
   }
   return formatFetchedAt(app.fetchedAt());
 }
@@ -359,10 +365,26 @@ function ownView(app, content) {
   if (missing) {
     if (platesEl) content.appendChild(platesEl);
     content.appendChild(missing);
-    return;
+  } else {
+    // Вместе с парами остальных выбранных групп — только на экране.
+    content.appendChild(dayCards(app.shown() || schedule, app.now(), platesEl, app.scrollTarget(), app.groupsByName()));
   }
-  // Вместе с парами остальных выбранных групп — только на экране.
-  content.appendChild(dayCards(app.shown() || schedule, app.now(), platesEl, app.scrollTarget(), app.groupsByName()));
+  var bar = installBar(app);
+  if (bar) content.appendChild(bar);
+}
+
+/**
+ * Установка — внизу своего расписания: на виду, а не только в настройках.
+ * Где браузер даёт установку — кнопка; на айфоне её нет, там подсказка.
+ */
+function installBar(app) {
+  var kind = installKind(standalone(), !!app.installPrompt(), isIos());
+  if (!kind) return null;
+  return h('div', { class: 'install-bar' },
+    kind === 'prompt' ? actionButton('Установить', app.install, null, 'install') : null,
+    kind === 'ios' ? h('p', { class: 'install-note' },
+      'В Safari — «Поделиться» (на панели или в «•••» у адреса) → «На экран „Домой“».') : null,
+    h('button', { type: 'button', class: 'text-button', onclick: function () { app.go('settings'); } }, 'Настройки'));
 }
 
 function chosenView(app, kind, id) {

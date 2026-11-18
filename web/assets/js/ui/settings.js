@@ -1,15 +1,16 @@
 // Настройки (SettingsScreen.kt) — без того, чего у сайта нет: виджетов, работы
-// в фоне и обновления приложения. Порядок тот же: группа, своё для этого
-// телефона (значок, уведомления, приложение), таблица, оформление, данные и
-// «О сайте». Раздел уведомлений — notifications.js.
+// в фоне и обновления приложения. Разделы: «Исходная таблица», «Группы и
+// подгруппы», «Оформление», «Уведомления», «О сайте». Раздел уведомлений —
+// notifications.js.
 
 import { h, icon, actionButton, actionLink, externalLink, snackbar, standalone, isIos, isAndroid, dialog, copyText, section } from './dom.js';
 import { sheetLink } from '../format.js';
-import { MAX_GROUPS, shortLabels, subgroupsOf } from '../schedule.js';
+import { MAX_GROUPS, shortLabels, subgroupsOf, subjectRows } from '../schedule.js';
 import { groupMark } from './days.js';
 import { notifications } from './notifications.js';
 import { VERSION, build } from '../version.js';
 import { CHANNEL } from '../store.js';
+import { capitalize, viceActive, viceAvailable } from '../time.js';
 
 function row(main, sub, buttons) {
   return h('div', { class: 'setting-row' },
@@ -30,8 +31,27 @@ function glassToggle(app) {
     h('span', { class: 'glass-text' },
       h('span', { class: 'glass-name' }, 'Стекло', h('span', { class: 'badge' }, 'beta')),
       h('span', { class: 'glass-note' },
-        'Красный свет за расписанием, полупрозрачные карточки, матовые шапка и полоска дней.')),
+        'Почти как Liquid Glass на iPhone.')),
     input);
+}
+
+/**
+ * Плашка «Vice»: квадрат заката с галочкой, название с меткой срока и
+ * пояснение; нажимается целиком. После срока плашки нет.
+ */
+function viceToggle(app) {
+  var now = app.now();
+  if (!viceAvailable(now)) return null;
+  var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': 'Vice' });
+  input.checked = viceActive(app.vice(), now);
+  input.addEventListener('change', function () { app.setVice(input.checked); });
+  return h('label', { class: 'vice-toggle' },
+    input,
+    h('span', { class: 'vice-preview', 'aria-hidden': 'true' }, h('span', { class: 'vice-check' })),
+    h('span', { class: 'vice-text' },
+      h('span', { class: 'vice-name' }, 'Vice', h('span', { class: 'badge' }, 'до 1 января')),
+      h('span', { class: 'vice-note' },
+        'Тёплый свет города, где не бывает зимы.')));
 }
 
 function segmented(options, selected, onPick) {
@@ -104,33 +124,52 @@ function switchLine(label, on, onchange, hint) {
 /** Таблица сокращений: своё название предмета — этому браузеру. */
 function subjectsEditor(app) {
   var schedule = app.shown();
-  var seen = {};
-  var items = [];
-  (schedule && schedule.days ? schedule.days : []).forEach(function (day) {
-    (day.l || []).forEach(function (lesson) {
-      if (lesson.x || seen[lesson.s]) return;
-      seen[lesson.s] = true;
-      items.push({ s: lesson.s, sn: lesson.sn });
-    });
-  });
-  items.sort(function (a, b) { return a.s.toLowerCase() < b.s.toLowerCase() ? -1 : 1; });
+  var items = subjectRows(schedule && schedule.days);
   if (!items.length) return h('p', { class: 'muted small' }, 'Расписание ещё не загружено — предметов пока нет.');
   var custom = app.subjectShorts();
-  return h('div', { class: 'subject-table' },
+  var drafts = app.state.subjectDrafts || (app.state.subjectDrafts = Object.create(null));
+  var key = (schedule.kind || 'group') + ':' + schedule.g;
+  var edits = drafts[key] || (drafts[key] = Object.create(null));
+  var save = h('button', { type: 'button', class: 'action', disabled: true }, 'Сохранить');
+  function updateSave() {
+    save.disabled = !items.some(function (item) { return item.s in edits; });
+  }
+  var table = h('div', { class: 'subject-table' },
     h('p', { class: 'muted small' },
       'Пустое поле — название из словаря или полное. Своё видит только этот браузер и только на сайте: ' +
         'уведомления рисует служба, в них словарь.'),
     items.map(function (item) {
+      var saved = '';
+      item.names.forEach(function (name) { if (!saved && custom[name]) saved = custom[name]; });
       var input = h('input', {
-        type: 'text', class: 'subject-input', value: custom[item.s] || '',
-        placeholder: item.sn || item.s, 'aria-label': 'Как показывать «' + item.s + '»',
+        type: 'text', class: 'subject-input', value: item.s in edits ? edits[item.s] : saved,
+        placeholder: item.sn ? capitalize(item.sn) : item.s, 'aria-label': 'Как показывать «' + item.s + '»',
       });
-      // Пишем по уходу из поля: перестройка на каждую букву теряла бы курсор.
-      input.addEventListener('change', function () { app.setSubjectShort(item.s, input.value); });
+      // Пишем не на каждую букву: пока человек печатает, ничего не сохраняется,
+      // и видно, когда записалось.
+      input.addEventListener('input', function () {
+        if (input.value === saved) delete edits[item.s];
+        else edits[item.s] = input.value;
+        updateSave();
+      });
       return h('label', { class: 'subject-row' },
         h('span', { class: 'subject-full' }, item.s),
         input);
-    }));
+    }),
+    save);
+  save.addEventListener('click', function () {
+    var changes = Object.create(null);
+    items.forEach(function (item) {
+      if (!(item.s in edits)) return;
+      item.names.forEach(function (name) { changes[name] = edits[item.s]; });
+      delete edits[item.s];
+    });
+    app.setSubjectShorts(changes);
+    snackbar('Сохранено');
+    app.render();
+  });
+  updateSave();
+  return table;
 }
 
 export function settingsScreen(app) {
@@ -144,37 +183,59 @@ export function settingsScreen(app) {
     : byName ? shortLabels([own ? own.name : ''].concat(extras.map(function (g) { return g.name; })))
       : extras.concat([null]).map(function (g, i) { return String(i + 1); });
 
+  // Подгруппы своей группы — какие есть в списке: им и место под значок.
+  var subs = !teacherMode && own ? subgroupsOf(own.name, app.state.groups || []) : [];
   // Значок, повторяющий название целиком, только сжимал бы его — такой не
   // ставится ни своей группе, ни другим.
   var ownMark = marks && own && marks[0] !== own.name ? marks[0] : null;
+  // Слот одной ширины под значок: с ним и без него название начинается там же,
+  // и добавленная подгруппа не сдвигает названия. Есть он, только если значок
+  // вообще бывает: у самого названия или у подгрупп.
+  var withSlot = !!marks || subs.length > 0;
+  function nameCell(mark, ownMarked, text) {
+    return h('span', { class: 'group-name' },
+      withSlot ? h('span', { class: 'mark-slot' }, mark ? groupMark(mark, ownMarked) : null) : null,
+      h('span', { class: 'group-name-text' }, text));
+  }
   var group = [row(
-    h('span', { class: 'group-name' }, ownMark ? groupMark(ownMark, true) : null,
-      h('span', { class: 'group-name-text' }, own ? own.name : 'не выбрано')),
+    nameCell(ownMark, true, own ? own.name : 'не выбрано'),
     null,
     actionButton(teacherMode ? 'Выбрать заново' : 'Сменить', function () { app.go(teacherMode ? 'pick/self' : 'pick'); }, 'fixed'))];
   if (!teacherMode) {
-    // Остальные группы — любые, до шести вместе со своей.
+    // Подгруппы своей группы — каждая своей строкой на своём месте: «Добавить»
+    // в ней сменяется на «Убрать», и ничего не переезжает и не появляется
+    // заново в списке доступных.
+    var added = {};
+    extras.forEach(function (g, i) { added[g.id] = i; });
+    // Сколько ещё влезает: строк «Добавить» сверх этого нет.
+    var room = MAX_GROUPS - 1 - extras.length;
+    subs.forEach(function (g) {
+      var i = added[g.id];
+      var mark = marks && i != null && marks[i + 1] !== g.name ? marks[i + 1] : null;
+      if (i != null) {
+        group.push(row(nameCell(mark, false, g.name), null,
+          actionButton('Убрать', function () { app.removeExtra(g.id); }, 'fixed', 'remove:' + g.id, 'Убрать ' + g.name)));
+        return;
+      }
+      if (!room) return;
+      room--;
+      group.push(row(nameCell(null, false, g.name), null,
+        actionButton('Добавить', function () { app.addExtras([g]); }, 'fixed', 'add:' + g.id, 'Добавить ' + g.name)));
+    });
+    // Остальные группы — любые, до шести вместе со своей; они идут после
+    // подгрупп, и добавление подгруппы их не сдвигает.
     extras.forEach(function (g, i) {
+      if (subs.some(function (s) { return s.id === g.id; })) return;
       group.push(row(
-        h('span', { class: 'group-name' }, marks && marks[i + 1] !== g.name ? groupMark(marks[i + 1], false) : null,
-          h('span', { class: 'group-name-text' }, g.name + (g.gone ? ' — нет в таблице' : ''))),
+        nameCell(marks && marks[i + 1] !== g.name ? marks[i + 1] : null, false,
+          g.name + (g.gone ? ' — нет в таблице' : '')),
         null,
         // Несколько одинаковых «Убрать» — чтецу с названием.
         actionButton('Убрать', function () { app.removeExtra(g.id); }, 'fixed', 'remove:' + g.id, 'Убрать ' + g.name)));
     });
-    var room = MAX_GROUPS - 1 - extras.length;
-    var subgroups = own ? subgroupsOf(own.name, app.state.groups || []).filter(function (g) {
-      return !extras.some(function (x) { return x.id === g.id; });
-    }).slice(0, room) : [];
-    // Подгруппы своей группы — строками с «Добавить», как у добавленных
-    // «Убрать»: две кнопки рядом вышли бы разной высоты.
-    subgroups.forEach(function (g) {
-      group.push(row(g.name, 'подгруппа вашей группы',
-        actionButton('Добавить', function () { app.addExtras([g]); }, 'fixed', 'add:' + g.id, 'Добавить ' + g.name)));
-    });
     if (room > 0) {
       group.push(h('div', { class: 'setting-actions' },
-        actionButton(extras.length || subgroups.length ? 'Добавить другую группу' : 'Добавить группу',
+        actionButton(extras.length || subs.length ? 'Добавить другую группу' : 'Добавить группу',
           function () { app.go('pick/extra'); }, null, 'add-group')));
     }
     if (!extras.length) {
@@ -196,89 +257,75 @@ export function settingsScreen(app) {
   var ios = isIos();
   var android = !ios && isAndroid();
 
+  // Своё у сайта и о сайте — в последней карточке: значок и сборка для Android.
+  // Только во вкладке браузера: открытому значком он ни к чему. Есть кнопка
+  // браузера — она вместо шагов; шаги — для этого телефона, а на компьютере без
+  // кнопки раздела нет.
+  var installBlock = standalone() || (!install && !ios && !android) ? null : [
+    h('div', { class: 'setting-sub' }, 'Значок на экране'),
+    h('p', null, 'Сайт можно открыть значком с домашнего экрана, как приложение.'),
+    install ? actionButton('Добавить значок', app.install) : null,
+    // На iOS 26 кнопки «Поделиться» на панели по умолчанию нет — она в
+    // меню «•••» у адреса.
+    !install && ios ? h('p', null, 'В Safari: кнопка «Поделиться» — на панели или в меню «•••» у ' +
+      'адреса → «На экран „Домой“»; «Открыть как веб-приложение» не выключайте.') : null,
+    !install && android ? h('p', null, 'Меню браузера → «Добавить на главный экран».') : null,
+  ];
+  // На айфоне его не поставить.
+  var androidBlock = ios ? null : [
+    h('div', { class: 'setting-sub' }, 'Приложение для Android'),
+    h('p', null, 'Виджеты на домашнем экране, напоминания о парах и уведомления об отменах и заменах.'),
+    actionLink('Скачать', '/download/latest.apk'),
+    h('p', { class: 'small' }, externalLink('Как поставить',
+      'https://github.com/tomon-one/kogda-para/blob/master/docs/install.md')),
+  ];
+
   return h('div', { class: 'screen settings' },
     h('header', { class: 'topbar' },
       h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Назад', onclick: app.back }, icon('back')),
       h('h1', { class: 'topbar-title' }, 'Настройки')),
     h('main', { class: 'content cards' },
-      section(teacherMode ? 'Преподаватель' : 'Группа', group),
-
-      // Только во вкладке браузера: открытому значком он ни к чему. Есть
-      // кнопка браузера — она вместо шагов; шаги — для этого телефона, а на
-      // компьютере без кнопки раздела нет.
-      standalone() || (!install && !ios && !android) ? null : section('Значок на экране', [
-        h('p', null, 'Сайт можно открыть значком с домашнего экрана, как приложение.'),
-        install ? actionButton('Добавить значок', app.install) : null,
-        // На iOS 26 кнопки «Поделиться» на панели по умолчанию нет — она в
-        // меню «•••» у адреса.
-        !install && ios ? h('p', null, 'В Safari: кнопка «Поделиться» — на панели или в меню «•••» у ' +
-          'адреса → «На экран „Домой“»; «Открыть как веб-приложение» не выключайте.') : null,
-        !install && android ? h('p', null, 'Меню браузера → «Добавить на главный экран».') : null,
-      ]),
-
-      own ? notifications(app, teacherMode) : null,
-
-      // На айфоне его не поставить.
-      ios ? null : section('Приложение для Android', [
-        h('p', null, 'Виджеты на домашнем экране, напоминания о парах и уведомления об отменах и заменах.'),
-        actionLink('Скачать', '/download/latest.apk'),
-        h('p', { class: 'small' }, externalLink('Как поставить',
-          'https://github.com/tomon-one/kogda-para/blob/master/docs/install.md')),
-      ]),
-
-      section('Расписание', [
+      // Откуда расписание — первое, что ищут в настройках; остальное читают
+      // один раз и в других разделах.
+      section('Исходная таблица', [
         // Дня нет в ответе (воскресенье, каникулы) — ссылка ведёт на ближайший
         // следующий; у преподавателя — колонка группы первой пары, без пар —
         // только строка дня (sheetLink).
-        h('p', null, 'Сайт забирает его при открытии и раз в час, пока страница открыта; сервер читает ' +
-          'таблицу колледжа чаще и перед каждой парой. Кнопка ниже ' +
-          (teacherMode ? 'откроет таблицу на сегодняшнем дне, а если его в таблице нет — на ближайшем ' +
-            'следующем; в день с парами — у колонки группы первой из них.'
-            : 'откроет таблицу на вашей колонке и сегодняшнем дне, а если его в таблице нет — на ' +
-              'ближайшем следующем.')),
+        h('p', null, 'Ваше устройство обращается к серверу каждый час и при каждом открытии, ' +
+          'забирая разобранные данные таблицы. Также можно открыть таблицу на своей группе и ' +
+          'текущем дне кнопкой ниже.'),
         link ? actionLink('Открыть таблицу колледжа', link)
           : actionButton('Открыть таблицу колледжа', function () { snackbar('Адрес таблицы ещё не получен от сервера'); }),
       ]),
 
-      section('Предметы', [
-        switchLine('Короткие названия', app.shortSubjects(), app.setShortSubjects,
-          '«Алгоритмы» вместо «Основы алгоритмизации и программирования». Не нравится — напишите своё ниже.'),
-        subjectsEditor(app),
-      ]),
+      section(teacherMode ? 'Преподаватель' : 'Группы и подгруппы', group),
 
       section('Оформление', [
         segmented([['Системная', 'system'], ['Тёмная', 'dark'], ['Светлая', 'light']], app.theme(), app.setTheme),
-        glassToggle(app),
+        // «Vice» и «Стекло» вместе не работают: при включённой «Vice» плашки
+        // стекла нет, а его флаг в хранилище не трогается.
+        viceToggle(app),
+        viceActive(app.vice(), app.now()) ? null : glassToggle(app),
+        switchLine('Компактный вид', app.compact(), app.setCompact,
+          'Тесные карточки: время и место с преподавателем в одну строку. ' +
+          'Включается сам, если экран у́же 360 px.'),
+        switchLine('Короткие названия предметов', app.shortSubjects(), app.setShortSubjects,
+          'Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы алгоритмизации ' +
+          'и программирования».'),
+        app.shortSubjects() || Object.keys(app.subjectShorts()).length ? [
+          h('div', { class: 'setting-sub' }, 'Таблица сокращений'),
+          subjectsEditor(app),
+        ] : null,
       ]),
 
-      // Два текста, которые читают один раз, — одной карточкой.
-      section('Данные и ответственность', [
-        h('p', null, (teacherMode
-          ? 'На сервер уходит выбранное имя, как оно записано в таблице колледжа. Больше ничего: '
-          : 'На сервер уходят только названия вашей группы и других, если вы их выбрали. ' +
-            'Больше ничего: ни имени, ') +
-          'ни номера телефона, ни местоположения. Учётной записи нет, аналитики и рекламы нет, ' +
-          'выбор хранится в этом браузере, а с уведомлениями — ещё и на сервере. Когда смотрите ' +
-          'чужое расписание, серверу уходит, чьё именно: иначе его неоткуда взять. Всё для вашего удобства.'),
-        // Уведомления — единственное, что сервер хранит о браузере;
-        // перечень — как в записи на сервере.
-        h('p', null, 'Пока включены уведомления, сервер хранит адрес и ключи, по которым этот браузер ' +
-          'их принимает, ' + (teacherMode ? 'выбранное имя' : 'вашу группу') + ', что присылать, какой ' +
-          'сайт, когда вы его открывали последний раз и когда сюда впервые дошло уведомление, а если ' +
-          (teacherMode ? 'имени' : 'группы') +
-          ' не станет в таблице — когда об этом сообщили. Доставляет их служба браузера — Apple, Google, ' +
-          'Mozilla или Microsoft: текст ей не виден. Выключите — запись сотрётся.'),
-        h('p', null, 'Что написано в таблице колледжа, то и покажет сайт: за ошибки, замены и ' +
-          'опоздавшие обновления автор не отвечает.'),
-        h('p', null, 'Если однажды что-то сломается, автор постарается починить, но сроков не обещает. ' +
-          'Пропущенная пара остаётся на вашей совести, даже если сайт в этот момент показывал ' +
-          'неправильно. Сверяйтесь с таблицей, когда это важно.'),
-      ]),
+      own ? notifications(app, teacherMode) : null,
 
       // «Я преподаватель» здесь нет: тот же переход — первой строкой списка,
       // куда ведёт «Сменить».
       section('О сайте', [
         h('p', null, 'Неофициальный сайт для студентов и преподавателей НГОК.'),
+        installBlock,
+        androidBlock,
         h('p', null, externalLink('Новости в Telegram', 'https://t.me/kogda_para_news')),
         h('p', null, externalLink('Новости во ВКонтакте', 'https://vk.com/kogda_para_nsk')),
         h('p', null, externalLink('Нашли ошибку? Напишите автору в Telegram', 'https://t.me/toomonn')),

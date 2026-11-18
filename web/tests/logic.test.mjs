@@ -3,11 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  addDays, collegeNow, dayOfYear, dayRange, dayTitle, formatDurationLong, formatSince, hourOf, plural, sinceShort, weekStart,
-  weekday,
+  addDays, collegeNow, dayOfYear, dayRange, dayTitle, formatDurationLong, formatSince, hourOf, plural, sinceShort,
+  viceActive, viceAvailable, weekStart, weekday,
 } from '../assets/js/time.js';
 import {
-  isKnownWebinar, isOnline, isWebLink, kindName, linkEnd, linkHost, onlineLabel, roomLabel, sheetLink,
+  dayCaption, dayImageLink, isKnownWebinar, isOnline, isWebLink, kindName, linkEnd, linkHost, onlineLabel, roomLabel, sheetLink,
   shiftColumn, shortenName, tileLabel,
 } from '../assets/js/format.js';
 import {
@@ -15,7 +15,7 @@ import {
   bellsOn, cleanSchedule, combineGroups, currentLessonNumber, dayBells, dayIndex, daySummary, openingDay, daysWithGaps, freeDay, freeOwnDay,
   stateDayText, stateWord, teacherNow,
   lessonTime, ownOnly,
-  onlyAt, shortLabels, subgroupsOf, unreadNotes, windowMark,
+  onlyAt, shortLabels, subgroupsOf, subjectRows, unreadNotes, windowMark,
 } from '../assets/js/schedule.js';
 import { letterOf, lettered, matchesQuery } from '../assets/js/search.js';
 
@@ -28,6 +28,25 @@ test('время колледжа — Новосибирск, UTC+7', () => {
   // Chrome с hour12: false пишет полночь как «24» — это 0, а не сутки вперёд.
   assert.equal(hourOf('24'), 0);
   assert.equal(hourOf('23'), 23);
+});
+
+test('«Vice» действует до 1 января 2027 по часам колледжа', () => {
+  const last = { date: '2026-12-31', sec: 23 * 3600 + 59 * 60 + 59 };
+  const first = { date: '2027-01-01', sec: 0 };
+  assert.equal(viceActive(true, last), true);
+  assert.equal(viceActive(true, first), false);
+  assert.equal(viceActive(true, { date: '2027-01-02', sec: 0 }), false);
+  assert.equal(viceActive(false, last), false);
+  // Плашка есть весь срок — и когда тема выключена: её можно включить.
+  assert.equal(viceAvailable(last), true);
+  assert.equal(viceAvailable(first), false);
+});
+
+test('граница «Vice» — по полуночи колледжа, а не UTC', () => {
+  // 31 декабря 23:59:59 в Новосибирске — ещё действует.
+  assert.equal(viceActive(true, collegeNow(Date.UTC(2026, 11, 31, 16, 59, 59))), true);
+  // 1 января 00:00 там же — уже нет: в UTC это ещё 31 декабря.
+  assert.equal(viceActive(true, collegeNow(Date.UTC(2026, 11, 31, 17, 0, 0))), false);
 });
 
 test('даты строками', () => {
@@ -172,6 +191,74 @@ test('ссылка в таблицу — к блоку группы и дню', 
   // День под повторным заголовком — в колонку дня, и без пар.
   const moved = Object.assign({}, schedule, { days: [{ d: '2026-09-28', row: 76, col: 'GA', l: [] }] });
   assert.equal(sheetLink(moved, '2026-09-28', null), schedule.src_url + '&range=GA76:GD87');
+});
+
+test('картинка дня — адрес от id группы и даты', () => {
+  const link = dayImageLink('isp-924-2', '2026-11-18');
+  assert.equal(link, '/v1/day-image/isp-924-2/2026-11-18.png');
+  // id бывает длинным, с дефисами и точками — адрес не меняется.
+  assert.equal(dayImageLink('01-26-r-ii-gd-d-of-9-nsk', '2026-09-07'), '/v1/day-image/01-26-r-ii-gd-d-of-9-nsk/2026-09-07.png');
+  // Лишних слэшей нет — пустых частей пути тоже.
+  assert.ok(link.indexOf('//') < 0);
+  assert.equal(dayImageLink(null, '2026-11-18'), null);
+  assert.equal(dayImageLink('isp-924-2', null), null);
+});
+
+test('подпись к картинке дня: когда пары и ссылки на занятия', () => {
+  const bells = { 1: ['09:00', '10:30'], 2: ['10:45', '12:15'], 3: ['12:45', '17:30'] };
+  const lessons = [
+    { n: 1, s: 'Математика' },
+    { n: 3, s: 'Управление проектами', sn: 'проекты', u: 'https://e.mail.ru/message/1' },
+    { n: 2, s: 'Информатика', sn: 'информатика', u: 'https://example.org/room/2' },
+  ];
+  assert.equal(dayCaption(lessons, bells),
+    'Пары с 09:00 до 17:30\n' +
+    '2 Пара: Информатика, https://example.org/room/2\n' +
+    '3 Пара: Проекты, https://e.mail.ru/message/1');
+  // Ссылки нет ни у одной пары — остаётся только строка о времени.
+  assert.equal(dayCaption([{ n: 1, s: 'Математика' }], bells), 'Пары с 09:00 до 10:30');
+  // Отменённая пара не идёт в подпись, разные ссылки подгрупп сохраняются.
+  assert.equal(dayCaption([
+    { n: 1, s: 'Математика', u: 'https://example.org/a' },
+    { n: 1, s: 'Математика', u: 'https://example.org/b' },
+    { n: 1, s: 'Математика', u: 'https://example.org/b' },
+    { n: 2, s: 'Физика', x: 1, u: 'https://example.org/c' },
+  ], bells), 'Пары с 09:00 до 10:30\n1 Пара: Математика, https://example.org/a' +
+    '\n1 Пара: Математика, https://example.org/b');
+  // Звонков нет — не выдумываем время; пар нет — пусто.
+  assert.equal(dayCaption([{ n: 1, s: 'Математика', u: 'https://example.org/a' }], {}),
+    '1 Пара: Математика, https://example.org/a');
+  assert.equal(dayCaption([], bells), '');
+  assert.equal(dayCaption(null, null), '');
+});
+
+test('таблица сокращений: зачётный вариант — та же строка', () => {
+  const days = [{ d: '2026-11-16', l: [
+    { n: 1, s: 'Экономика отрасли', sn: 'экономика' },
+    { n: 2, s: 'Экономика отрасли ЗАЧЕТ', sn: 'экономика (зачёт)' },
+    { n: 3, s: 'Экономика отрасли', sn: 'экономика' },
+    // Отменённой пары в таблице нет: сокращать нечего.
+    { n: 4, s: 'Физика', x: 1 },
+  ] }];
+  const rows = subjectRows(days);
+  assert.equal(rows.length, 1);
+  // Своё имя получают оба написания из таблицы.
+  assert.deepEqual(rows[0].names, ['Экономика отрасли', 'Экономика отрасли ЗАЧЕТ']);
+  assert.equal(rows[0].s, 'Экономика отрасли');
+  // Пометку «зачёт» в коротком имени не срезаем.
+  assert.equal(rows[0].sn, 'экономика');
+
+  // Без написания без пометки пометка остаётся видимой в коротком имени.
+  const onlyMarked = subjectRows([{ d: '2026-11-16', l: [{ n: 1, s: 'История ЗАЧЕТ', sn: 'История (зачёт)' }] }]);
+  assert.equal(onlyMarked[0].s, 'История');
+  assert.equal(onlyMarked[0].sn, 'История (зачёт)');
+
+  // Строки по алфавиту, отменённого предмета нет.
+  const many = subjectRows([{ l: [
+    { n: 1, s: 'Физика' }, { n: 2, s: 'Алгебра' }, { n: 3, s: 'Химия', x: 1 },
+  ] }]);
+  assert.deepEqual(many.map((row) => row.s), ['Алгебра', 'Физика']);
+  assert.deepEqual(subjectRows(null), []);
 });
 
 test('воскресенье внутри снимка — снимок свежий, за его краем — нет', () => {
@@ -446,4 +533,86 @@ test('поздравление только в праздник', async () => {
   assert.equal(holidayNote('2027-01-07'), '⭐ С Рождеством!');
   assert.equal(holidayNote('2026-11-04'), '🤝 С Днём народного единства!');
   assert.equal(holidayNote('2027-01-09'), null);
+});
+
+test('«Следующая неделя» — только на стыке вс → пн', async () => {
+  const { startsNextWeek } = await import('../assets/js/ui/days.js');
+  // Воскресенье → понедельник.
+  assert.equal(startsNextWeek('2026-11-15', '2026-11-16'), true);
+  // Суббота → воскресенье — та же неделя.
+  assert.equal(startsNextWeek('2026-11-14', '2026-11-15'), false);
+  // Пропуск в данных — это не стык: строка не появляется.
+  assert.equal(startsNextWeek('2026-11-13', '2026-11-16'), false);
+  // Соседние дни посреди недели.
+  assert.equal(startsNextWeek('2026-11-16', '2026-11-17'), false);
+  assert.equal(startsNextWeek('2026-11-16', '2026-11-16'), false);
+});
+
+test('компактный вид: ширина сама, выбор человека сильнее', async () => {
+  const { compactOn } = await import('../assets/js/ui/dom.js');
+  // Не выбирали — решает ширина экрана.
+  assert.equal(compactOn(null, true), true);
+  assert.equal(compactOn(null, false), false);
+  // Выбрали — так и показывать на любой ширине.
+  assert.equal(compactOn(true, false), true);
+  assert.equal(compactOn(false, true), false);
+});
+
+test('строка о службе: проверка, правка колледжа, сбой', async () => {
+  // Модуль экрана тянет полоску недели и состояние страницы, а они на загрузке
+  // трогают window и разметку.
+  globalThis.window = { addEventListener: function () {}, pageYOffset: 0 };
+  globalThis.document = { querySelector: function () { return null; }, getElementById: function () { return null; } };
+  const { serviceLine } = await import('../assets/js/ui/today.js');
+  const app = (server, fetchedAt) => ({ server: () => server, fetchedAt: () => fetchedAt || 0 });
+  // Обычное: время последней удачной проверки на сервере, без слов о телефоне.
+  const at = new Date();
+  at.setHours(19, 38, 0, 0);
+  assert.equal(serviceLine(app({ status: 'ok', checked: at.toISOString() })), 'Последняя проверка на сервере: 19:38');
+  // Проверяли вчера — со словом «вчера», как в приложении.
+  const yesterday = new Date(at.getTime());
+  yesterday.setDate(yesterday.getDate() - 1);
+  assert.equal(serviceLine(app({ status: 'ok', checked: yesterday.toISOString() })),
+    'Последняя проверка на сервере: вчера в 19:38');
+  // Колледж правит — ожидание; служба не читает — сбой.
+  const since = new Date(Date.now() - 5 * 60000).toISOString();
+  assert.equal(serviceLine(app({ status: 'editing', since: since })), 'Колледж правит таблицу ' + sinceShort(since));
+  assert.equal(serviceLine(app({ status: 'stale', since: since })), 'Сервер не читает таблицу ' + sinceShort(since));
+  // О службе знать нечего — остаётся время проверки телефона.
+  assert.match(serviceLine(app({ status: 'unreachable' }, at.getTime())), /^проверено /);
+  assert.equal(serviceLine(app({ status: 'ok' }, 0)), 'ещё не проверялось');
+});
+
+test('короткие названия: по умолчанию полные, словарь — с заглавной', async () => {
+  const store = await import('../assets/js/store.js');
+  const { subjectText } = await import('../assets/js/ui/days.js');
+  const lesson = { s: 'Основы алгоритмизации и программирования', sn: 'алгоритмы' };
+  // Переключатель не трогали и выключали — полное название, слово словаря не меняется.
+  store.remove('shortSubjects');
+  assert.equal(subjectText(lesson), lesson.s);
+  store.set('shortSubjects', false);
+  assert.equal(subjectText(lesson), lesson.s);
+  assert.equal(lesson.sn, 'алгоритмы');
+  // Включили — короткое, первая буква заглавная.
+  store.set('shortSubjects', true);
+  assert.equal(subjectText(lesson), 'Алгоритмы');
+  assert.equal(lesson.sn, 'алгоритмы');
+  // Своё название важнее словаря и switch не спрашивает.
+  store.set('subjectShorts', { 'Основы алгоритмизации и программирования': 'Алгоритмы и структуры' });
+  assert.equal(subjectText(lesson), 'Алгоритмы и структуры');
+  store.remove('subjectShorts');
+  store.remove('shortSubjects');
+});
+
+test('установка: кнопка, подсказка на айфоне или ничего', async () => {
+  const { installKind } = await import('../assets/js/ui/dom.js');
+  // Уже открыт значком — предлагать нечего ни на айфоне, ни с кнопкой браузера.
+  assert.equal(installKind(true, true, true), null);
+  assert.equal(installKind(true, false, false), null);
+  // Браузер даёт установку — кнопка.
+  assert.equal(installKind(false, true, false), 'prompt');
+  // На айфоне установки из браузера нет — подсказка про «Поделиться».
+  assert.equal(installKind(false, false, true), 'ios');
+  // Ни установки, ни айфона — строки нет.
+  assert.equal(installKind(false, false, false), null);
 });

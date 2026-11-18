@@ -26,7 +26,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.withStateAtLeast
@@ -97,7 +99,13 @@ internal fun App(
     // Null — ещё не прочитано: первый кадр иначе мелькал бы обычной тёмной.
     val glowStored by container.store.glow.collectAsState(initial = null)
     val glow = glowStored == true
+    // «Vice» действует только до срока: флаг в хранилище остаётся, даже когда тема уже не работает.
+    val viceStored by container.store.vice.collectAsState(initial = null)
+    val vice = viceActive(viceStored == true, ru.whensclass.widget.collegeToday())
+    // «Стекло» не работает, пока включён «Vice»; свой выбор оно при этом не теряет.
+    val glass = glow && !vice
     val rowStays by container.store.rowStays.collectAsState(initial = false)
+    val compact by container.store.compact.collectAsState(initial = null)
     val welcomeSeen by container.store.welcomeSeen.collectAsState(initial = true)
     val loaded by container.store.loaded.collectAsState(initial = false)
     val notifyBefore by container.store.notifyBefore
@@ -251,21 +259,27 @@ internal fun App(
         ThemeChoice.SYSTEM -> isSystemInDarkTheme()
     }
 
-    ApplyDarkTheme(dark)
-
     val scheme = when {
-        glow && dark -> GlassDarkScheme
-        glow -> GlassLightScheme
+        vice && dark -> ViceDarkScheme
+        vice -> ViceLightScheme
+        glass && dark -> GlassDarkScheme
+        glass -> GlassLightScheme
         dark -> DarkScheme
         else -> LightScheme
     }
+    ApplyDarkTheme(dark, scheme)
     MaterialTheme(colorScheme = scheme) {
         Surface(
-            modifier = if (glow) Modifier.fillMaxSize().drawBehind { glowBackdrop(dark) } else Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background,
+            // Закат «Vice» рисуется под карточками: у схемы непрозрачный фон, и Surface закрыл бы его.
+            modifier = when {
+                glass -> Modifier.fillMaxSize().drawBehind { glowBackdrop(dark) }
+                vice -> Modifier.fillMaxSize().drawBehind { viceBackdrop(dark) }
+                else -> Modifier.fillMaxSize()
+            },
+            color = if (vice) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.background,
         ) {
             // Пустой фон, пока настройки читаются с диска: иначе мелькнёт чужой экран.
-            if (!loaded || glowStored == null) return@Surface
+            if (!loaded || glowStored == null || viceStored == null) return@Surface
             val screenStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
             // Экраны сменяются со сдвигом (вглубь — справа налево, назад — наоборот): резкая
@@ -358,8 +372,12 @@ internal fun App(
                         theme = theme,
                         glow = glow,
                         onGlow = { on -> scope.launch { container.store.setGlow(on) } },
+                        vice = vice,
+                        onVice = { on -> scope.launch { container.store.setVice(on) } },
                         rowStays = rowStays,
                         onRowStays = { on -> scope.launch { container.store.setRowStays(on) } },
+                        compact = compact,
+                        onCompact = { on -> scope.launch { container.store.setCompact(on) } },
                         update = upd.update,
                         installing = upd.installing,
                         notifyBefore = notifyBefore,
@@ -437,7 +455,14 @@ internal fun App(
                         groupsByName = groupsByName,
                         onGroupsByName = { byName -> scope.launch { container.store.setGroupsByName(byName) } },
                         shortSubjects = shortSubjects,
-                        onShortSubjects = { on -> scope.launch { container.store.setShortSubjects(on) } },
+                        onShortSubjects = { on ->
+                            scope.launch {
+                                container.store.setShortSubjects(on)
+                                // Виджеты и висящее напоминание берут имена из хранилища — сразу и перерисовываем.
+                                container.repository.redrawWidgets()
+                                LessonAlarms.reschedule(context)
+                            }
+                        },
                         onSubjects = { screen = Screen.SUBJECTS },
                         // Подгруппы своей группы, ещё не выбранные, — строками с «Добавить», сколько влезет.
                         subgroups = groupName?.let { name -> subgroupsOf(name, lists.groups.orEmpty()) }.orEmpty()
@@ -458,16 +483,23 @@ internal fun App(
                     )
 
                     Screen.SUBJECTS -> SubjectsScreen(
-                        schedule = schedule,
+                        // Все выбранные группы, а не только своя: у предметов других групп тоже
+                        // бывает своё название.
+                        schedule = shownSchedule ?: schedule,
                         names = subjects,
-                        onSave = { full, short ->
-                            scope.launch { container.store.setSubjectShort(full, short) }
+                        onSave = { changes ->
+                            withContext(NonCancellable) {
+                                container.store.setSubjectShorts(changes)
+                                container.repository.redrawWidgets()
+                                LessonAlarms.reschedule(context)
+                            }
                         },
                         onBack = { screen = Screen.SETTINGS },
                     )
 
                     Screen.TODAY -> TodayScreen(
                         rowStays = rowStays,
+                        compact = compact,
                         retakes = rt.body,
                         retakesFailed = rt.failed,
                         retakesAnswered = rt.answered,
@@ -504,6 +536,7 @@ internal fun App(
                         refreshError = refreshError,
                         onErrorShown = { refreshError = null },
                         loadTally = { container.store.tally() },
+                        saveDayImage = { groupId, date -> container.repository.dayImage(groupId, date) },
                         serverBroken = serverStatus != "ok",
                         unreachable = serverStatus == ru.whensclass.data.STATUS_UNREACHABLE,
                         editing = serverStatus == ru.whensclass.data.STATUS_EDITING,

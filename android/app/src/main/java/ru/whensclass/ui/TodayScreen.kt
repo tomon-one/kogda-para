@@ -46,9 +46,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -73,8 +75,10 @@ import ru.whensclass.widget.plural
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TodayScreen(
-    /** Нижний ряд вкладок стоит при листании (настройка «Второй ряд вкладок не уезжает»). */
+    /** Нижний ряд вкладок стоит при листании (настройка «Второй ряд вкладок остаётся на месте»). */
     rowStays: Boolean = false,
+    /** Компактный вид карточек (настройка «Компактный вид»). */
+    compact: Boolean? = null,
     startDay: String? = null,
     /** Растёт на каждое открытие с днём по живому экрану (onNewIntent). */
     startKey: Int = 0,
@@ -91,6 +95,10 @@ fun TodayScreen(
     loading: Boolean = false,
     teacherMode: Boolean = false,
     reloadKey: Int = 0,
+    /** Картинка дня: служба рисует PNG, приложение отдаёт её в «Поделиться». */
+    saveDayImage: suspend (groupId: String, date: String) -> java.io.File = { _, _ ->
+        throw IllegalStateException("картинка дня не подключена")
+    },
     groups: List<GroupDto>? = null,
     loadGroupSchedule: suspend (String) -> ru.whensclass.data.ScheduleAnswer = { ru.whensclass.data.ScheduleAnswer(null) },
     pinnedGroups: List<String> = emptyList(),
@@ -305,6 +313,8 @@ fun TodayScreen(
                 teacherMode = teacherMode,
                 live = retakes?.activeOn(today) == true,
                 rowStays = rowStays,
+                // «Компактный вид»: ряды вкладок уезжают при прокрутке, полоска дней остаётся.
+                compact = compact,
                 // Под плашками: у «Стекла» список заходит под них и под шапку.
                 modifier = Modifier.zIndex(-1f),
                 onPick = { picked ->
@@ -335,6 +345,7 @@ fun TodayScreen(
                                         plural(n, "группа", "группы", "групп") +
                                         "."
                                 },
+                                compact = compact,
                             )
                         }
                         return@ScheduleTabs
@@ -384,6 +395,7 @@ fun TodayScreen(
                                 enterKey = teachersEnterKey,
                                 onLeaveOpened = { tab = Tab.RETAKES },
                                 subjects = subjects,
+                                compact = compact,
                             )
                           }
                         }
@@ -410,10 +422,10 @@ fun TodayScreen(
                         return@ScheduleTabs
                     }
 
-                    // Листа экзаменов в таблице ещё нет: говорим, когда будет, а не показываем
-                    // пустоту — она читается как недоделка.
+                    // Листа экзаменов в таблице ещё нет: говорим, чего нет, а не показываем
+                    // пустоту — она читается как недоделка. Так же про пересдачи.
                     Tab.EXAMS -> {
-                        Explanation("Экзаменов нет", "Расписание экзаменов колледж выкладывает к сессии, в декабре.")
+                        Explanation("Экзаменов нет", "Действующего графика экзаменов в таблице колледжа нет.")
                         return@ScheduleTabs
                     }
                 }
@@ -426,6 +438,24 @@ fun TodayScreen(
                 if (explainMissing(schedule, today, sourceUrl, loading = refreshing || loading, header = listPlates)) return@ScheduleTabs
                 schedule ?: return@ScheduleTabs
 
+                // Картинка дня: собрать на службе, положить в кэш и отдать в системное «Поделиться».
+                val imageScope = rememberCoroutineScope()
+                val imageContext = androidx.compose.ui.platform.LocalContext.current
+                val onImage = if (schedule.isTeacher) null else { date: String ->
+                    imageScope.launch {
+                        runCatching { saveDayImage(schedule.groupId, date) }
+                            .onSuccess { file ->
+                                shareDayImage(
+                                    imageContext,
+                                    file,
+                                    schedule.days.firstOrNull { it.date == date }
+                                        ?.let { day -> dayShareText(day, schedule.bellsOf(day)) },
+                                )
+                            }
+                            .onFailure { error -> snackbar.showSnackbar(dayImageError(error)) }
+                    }
+                    Unit
+                }
                 ScheduleDays(
                     schedule = schedule,
                     today = today,
@@ -437,6 +467,8 @@ fun TodayScreen(
                     weekStrip = true,
                     underHead = true,
                     clock = now,
+                    onImage = onImage,
+                    compact = compact,
                 )
             }
         }

@@ -207,6 +207,7 @@ class ScheduleStore(internal val context: Context) {
         prefs.remove(KEY_GONE)
         prefs.remove(KEY_SCHEDULE)
         prefs.remove(KEY_GENERATED_AT)
+        prefs.remove(KEY_SCHEDULE_CALENDAR)
         prefs.remove(KEY_FETCHED_AT)
         prefs.remove(KEY_PENDING_CHANGES)
         prefs.remove(KEY_CHANGES_HELD)
@@ -233,11 +234,31 @@ class ScheduleStore(internal val context: Context) {
         context.dataStore.edit { it[KEY_GLOW] = if (on) "1" else "0" }
     }
 
+    /**
+     * «Vice» — временная тема заката. Флаг отдельный от [glow]: пока «Vice» включён, «Стекло» не
+     * применяется, но свой выбор не теряет и возвращается вместе с ним.
+     */
+    val vice: Flow<Boolean> = context.dataStore.data.map { it[KEY_VICE] == "1" }
+
+    suspend fun setVice(on: Boolean) {
+        context.dataStore.edit { it[KEY_VICE] = if (on) "1" else "0" }
+    }
+
     /** Ряд «Пересдачи · Аудитории · Экзамены» стоит при листании. По умолчанию уезжает. */
     val rowStays: Flow<Boolean> = context.dataStore.data.map { it[KEY_ROW_STAYS] == "1" }
 
     suspend fun setRowStays(on: Boolean) {
         context.dataStore.edit { it[KEY_ROW_STAYS] = if (on) "1" else "0" }
+    }
+
+    /** Компактный вид: те же карточки недели теснее. По умолчанию тесно только на узком экране. */
+    /** Компактный вид; null — человек не выбирал, и решает ширина экрана (как на сайте). */
+    val compact: Flow<Boolean?> = context.dataStore.data.map { prefs ->
+        prefs[KEY_COMPACT]?.let { it == "1" }
+    }
+
+    suspend fun setCompact(on: Boolean) {
+        context.dataStore.edit { it[KEY_COMPACT] = if (on) "1" else "0" }
     }
 
     suspend fun currentGroupId(): String? = groupId.first()
@@ -313,10 +334,12 @@ class ScheduleStore(internal val context: Context) {
     /** Свои короткие названия: полное имя → как человек хочет видеть, строки через перевод строки. */
     val subjectShorts: Flow<Map<String, String>> = context.dataStore.data.map { readShorts(it[KEY_SUBJECT_SHORTS]) }
 
-    suspend fun setSubjectShort(full: String, short: String?) {
+    suspend fun setSubjectShorts(changes: Map<String, String?>) {
         context.dataStore.edit { prefs ->
             val map = readShorts(prefs[KEY_SUBJECT_SHORTS]).toMutableMap()
-            if (short.isNullOrBlank()) map.remove(full) else map[full] = short.trim()
+            changes.forEach { (full, short) ->
+                if (short.isNullOrBlank()) map.remove(full) else map[full] = short.trim()
+            }
             prefs[KEY_SUBJECT_SHORTS] = map.entries.joinToString("\n") { "${it.key}\t${it.value}" }
         }
     }
@@ -395,14 +418,18 @@ class ScheduleStore(internal val context: Context) {
         body: String,
         generatedAt: String,
         windowFrom: String? = null,
+        calendar: String? = null,
     ) {
         context.dataStore.edit {
             it[KEY_SCHEDULE] = body
             it[KEY_GENERATED_AT] = generatedAt
+            if (calendar != null) it[KEY_SCHEDULE_CALENDAR] = calendar else it.remove(KEY_SCHEDULE_CALENDAR)
             it[KEY_FETCHED_AT] = System.currentTimeMillis().toString()
             if (windowFrom != null) it[KEY_WINDOW_FROM] = windowFrom else it.remove(KEY_WINDOW_FROM)
         }
     }
+
+    suspend fun scheduleCalendar(): String? = context.dataStore.data.first()[KEY_SCHEDULE_CALENDAR]
 
     /** С какого дня просили лежащее расписание (понедельник той недели). */
     suspend fun windowFrom(): String? = context.dataStore.data.first()[KEY_WINDOW_FROM]

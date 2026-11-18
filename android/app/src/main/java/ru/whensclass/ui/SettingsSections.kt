@@ -1,9 +1,17 @@
 package ru.whensclass.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.material3.MaterialTheme
@@ -14,12 +22,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import ru.whensclass.BuildConfig
 import ru.whensclass.data.ReleaseDto
 import ru.whensclass.notify.Vendor
 
-/** Раздел «Группа» или «Преподаватель»: своя, другие группы и подгруппы. */
+/** Одна строка списка групп: добавленная группа («Убрать») или подгруппа своей («Добавить»). */
+private data class GroupLine(
+    val id: String,
+    val name: String,
+    val action: String,
+    val onAction: () -> Unit,
+    val mark: String? = null,
+)
+
+/** Раздел «Группы и подгруппы» или «Преподаватель»: своя, другие группы и подгруппы. */
 @Composable
 internal fun GroupSection(
     teacherMode: Boolean,
@@ -33,7 +57,11 @@ internal fun GroupSection(
     onAddSubgroup: (ru.whensclass.data.GroupDto) -> Unit,
     onRemoveGroup: (String) -> Unit,
 ) {
-    Section(if (teacherMode) "Преподаватель" else "Группа") {
+    Section(
+        if (teacherMode) "Преподаватель" else "Группы и подгруппы",
+        // Строки добавляются и пропадают по одной: высота карточки едет за ними, а не прыгает.
+        modifier = Modifier.animateContentSize(),
+    ) {
         // Название и кнопка одной строкой; кнопки раздела одной ширины. С другими группами у каждой
         // её значок, как под временем пар.
         val marks = if (teacherMode || extraGroups.isEmpty()) null
@@ -41,15 +69,39 @@ internal fun GroupSection(
         else (1..extraGroups.size + 1).map { it.toString() }
         // Значок, повторяющий название целиком, только сжимает его; чтецу он не нужен.
         val ownMark = marks?.getOrNull(0)?.takeIf { it != groupName }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (ownMark != null) {
-                GroupMark(ownMark, own = true, modifier = Modifier.widthIn(max = MARK_IN_ROW).clearAndSetSemantics {})
+        // Слот под значок — по самому широкому значку списка и один на все строки: названия стоят
+        // на одной линии, а на узком экране место под них не тратится зря.
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val markSlot = remember(marks, density) {
+            val widest = marks?.maxOfOrNull { label ->
+                measurer.measure(
+                    AnnotatedString(label),
+                    TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                ).size.width
             }
+            if (widest == null) 0.dp else with(density) {
+                maxOf(widest.toDp() + 8.dp, 18.dp * fontScale.coerceAtLeast(1f))
+                    .coerceAtMost(MARK_IN_ROW) + 10.dp
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (marks != null) {
+                Box(Modifier.width(markSlot)) {
+                    if (ownMark != null) {
+                        GroupMark(ownMark, own = true, modifier = Modifier.widthIn(max = MARK_IN_ROW).clearAndSetSemantics {})
+                    }
+                }
+            }
+            // Одна строка: длинное имя не переносится и не двигает строки под собой.
             Text(
                 groupName ?: "не выбрано",
                 style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.weight(1f).padding(start = if (ownMark != null) 10.dp else 0.dp, end = 8.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
             )
+            // Группа из таблицы: не нашлась, переименовали — здесь и выбирают заново.
             ActionButton(
                 label = if (teacherMode) "Выбрать заново" else "Сменить",
                 onClick = onChangeGroup,
@@ -60,27 +112,45 @@ internal fun GroupSection(
         }
 
         if (!teacherMode) {
-            // Остальные группы — любые, до [MAX_GROUPS] вместе со своей. С ключом: иначе после
-            // «Убрать» следующая строка забирает подсветку нажатия ушедшей.
-            extraGroups.forEachIndexed { index, group ->
-                key(group.id) {
-                    GroupRow(
-                        name = group.name + if (group.gone) " — нет в таблице" else "",
-                        mark = marks?.getOrNull(index + 1)?.takeIf { it != group.name },
-                        action = "Убрать",
-                        onAction = { onRemoveGroup(group.id) },
+            // Остальные группы и подгруппы — одним списком с ключом по id: добавленная подгруппа
+            // остаётся в своей строке и меняет «Добавить» на «Убрать», а не пропадает и не
+            // появляется заново. Ключ нужен и после «Убрать»: иначе следующая строка забирает
+            // подсветку нажатия ушедшей.
+            val lines = buildList {
+                // До [MAX_GROUPS] вместе со своей.
+                extraGroups.forEachIndexed { index, group ->
+                    add(
+                        GroupLine(
+                            id = group.id,
+                            name = group.name + if (group.gone) " — нет в таблице" else "",
+                            mark = marks?.getOrNull(index + 1)?.takeIf { it != group.name },
+                            action = "Убрать",
+                            onAction = { onRemoveGroup(group.id) },
+                        ),
+                    )
+                }
+                subgroups.forEach { group ->
+                    add(
+                        GroupLine(
+                            id = group.id,
+                            name = group.name,
+                            action = "Добавить",
+                            onAction = { onAddSubgroup(group) },
+                        ),
                     )
                 }
             }
-            // Подгруппы своей группы — строками с «Добавить», как у добавленных «Убрать».
-            subgroups.forEach { group ->
-                key(group.id) {
-                    GroupRow(
-                        name = group.name,
-                        note = "подгруппа вашей группы",
-                        action = "Добавить",
-                        onAction = { onAddSubgroup(group) },
-                    )
+            lines.forEach { line ->
+                key(line.id) {
+                    Appearing {
+                        GroupRow(
+                            name = line.name,
+                            mark = line.mark,
+                            action = line.action,
+                            onAction = line.onAction,
+                            slot = markSlot,
+                        )
+                    }
                 }
             }
             if (extraGroups.size < ru.whensclass.data.MAX_GROUPS - 1) {
@@ -113,7 +183,22 @@ internal fun GroupSection(
                 )
             }
         }
+        // Друг о друге узнают только так: магазина нет.
+        ShareLink(modifier = Modifier.fillMaxWidth())
     }
+}
+
+/**
+ * Строка группы появляется не рывком: карточка выросла бы сразу на её высоту, а соседние названия
+ * сдвинулись бы одним кадром.
+ */
+@Composable
+private fun Appearing(content: @Composable () -> Unit) {
+    val shown = remember { androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true } }
+    AnimatedVisibility(
+        visibleState = shown,
+        enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+    ) { content() }
 }
 
 /** Раздел «Уведомления»: выключатель и канал у каждого вида. */
@@ -142,34 +227,48 @@ internal fun NotificationsSection(
 ) {
     Section("Уведомления") {
         NotificationsDenied(notifications)
-        // Напоминаем не о каждой паре — сказать заранее, чтобы это не приняли за поломку.
+        // Напоминаем не о каждой паре — сказать заранее, чтобы это не приняли за поломку. Пояснение
+        // видно и у выключенного: иначе непонятно, что включает тумблер.
         SwitchRow(
             "Напоминать о паре", notifyEnabled, onNotifyEnabled,
-            hint = "Напоминание о первой паре дня или между парами.".takeIf { notifyEnabled },
+            hint = "Напоминание о первой паре дня или между парами.",
         )
         if (notifyEnabled && notifications && phone.lessonChannelOff) {
             ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_LESSON)
         }
-        if (notifyEnabled) {
-            // Строка с кнопкой, выбор в своём окне: фишки в карточке занимали бы полэкрана.
+        // Строка с кнопкой, выбор в своём окне: фишки в карточке занимали бы полэкрана. Появляется
+        // вместе с тумблером раскрытием, а не рывком.
+        AnimatedVisibility(
+            visible = notifyEnabled,
+            enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+            exit = fadeOut(tween(180)) + shrinkVertically(tween(220)),
+        ) {
             MinutesRow(current = notifyBefore, onOpen = onAskMinutes)
         }
 
-        // У каждого вида уведомлений — свой выключатель и свой канал.
+        // У каждого вида уведомлений — свой выключатель и свой канал. Порядок — от частого к редкому.
+        // Вечерняя сводка: первая пара завтрашнего дня, по умолчанию выключена.
         SwitchRow(
-            "Сообщать об изменениях", notifyChanges, onNotifyChanges,
-            hint = "Отмены и замены на сегодня и завтра. С 22:00 до 7:00 не приходят: утром — одно за ночь.",
+            "Вечерняя сводка", digestMinutes > 0, onDigest,
+            hint = "Первая пара завтрашнего дня.",
         )
-        if (notifyChanges && notifications && phone.changesChannelOff) {
-            ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_CHANGES)
+        if (digestMinutes > 0 && notifications && phone.digestChannelOff) {
+            ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_DIGEST)
+        }
+        AnimatedVisibility(
+            visible = digestMinutes > 0,
+            enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+            exit = fadeOut(tween(180)) + shrinkVertically(tween(220)),
+        ) {
+            DigestRow(current = digestMinutes, onOpen = onAskDigest)
         }
 
         SwitchRow(
-            "Сообщать о сбоях сервера", notifyServer, onNotifyServer,
-            hint = "Если расписание не обновляется дольше двух часов.",
+            "Сообщать об изменениях", notifyChanges, onNotifyChanges,
+            hint = "Отмены и замены на сегодня и завтра.",
         )
-        if (notifyServer && notifications && phone.serverChannelOff) {
-            ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_SERVER)
+        if (notifyChanges && notifications && phone.changesChannelOff) {
+            ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_CHANGES)
         }
 
         // Только студенту с другими выбранными группами: остальным его не бывает.
@@ -183,24 +282,21 @@ internal fun NotificationsSection(
             }
         }
 
-        // Вечерняя сводка: первая пара завтрашнего дня, по умолчанию выключена.
-        SwitchRow(
-            "Вечерняя сводка", digestMinutes > 0, onDigest,
-            hint = "Первая пара завтрашнего дня. В субботу вечером не приходит; нет пар — молчит."
-                .takeIf { digestMinutes > 0 },
-        )
-        if (digestMinutes > 0 && notifications && phone.digestChannelOff) {
-            ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_DIGEST)
-        }
-        if (digestMinutes > 0) DigestRow(current = digestMinutes, onOpen = onAskDigest)
-
         // Магазина нет, обновление никто не принесёт.
         SwitchRow(
             "Сообщать о новых версиях", notifyUpdates, onNotifyUpdates,
-            hint = "Приложение проверяет это раз в час вместе с расписанием.",
+            hint = "Приложение проверяет наличие обновлений раз в час.",
         )
         if (notifyUpdates && notifications && phone.updateChannelOff) {
             ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_UPDATE)
+        }
+
+        SwitchRow(
+            "Сообщать о сбоях сервера", notifyServer, onNotifyServer,
+            hint = "Если расписание не обновляется дольше двух часов.",
+        )
+        if (notifyServer && notifications && phone.serverChannelOff) {
+            ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_SERVER)
         }
     }
 }
@@ -357,7 +453,6 @@ internal fun AboutSections(teacherMode: Boolean, loadDiagnostics: suspend () -> 
         ReportLink(loadDiagnostics, modifier = Modifier.fillMaxWidth(), asLink = true)
         Link("Исходный код", "https://github.com/tomon-one/kogda-para")
         Link("GitHub автора", "https://github.com/tomon-one")
-        ShareLink(modifier = Modifier.fillMaxWidth())
         Text(
             "Создано Tomon",
             style = MaterialTheme.typography.bodySmall,
