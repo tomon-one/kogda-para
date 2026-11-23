@@ -324,6 +324,41 @@ def test_sheet_whose_days_all_passed_is_closed(source, monkeypatch):
     assert source.payload["rows"] == [] and source.payload["title"] is None
 
 
+def test_commissions_below_expired_teacher_schedule(source, monkeypatch):
+    title = "График ликвидации задолженностей (комиссионные пересдачи) 23.11.2026 - 05.12.2026"
+    commissions = _sheet([
+        ["", title],
+        ["", "№ п/п", "Наименование комиссии\n(по факультетам)", "Дата заседания",
+         "Время заседания", "Кабинет", "", "Адрес"],
+        ["", "", "Состав комиссии"],
+        ["", "Факультет дизайна"],
+        ["", "1", "Иванов И.И.\nПетрова П.П.", "23.11.2026\n26.11.2026",
+         "16.00 - 17.30", "\n172", "", "улица Примерная, 1"],
+        ["", "2", "Орлова О.О.", "23.11.2026\n24.11.2026\n04.12.2026",
+         "10.00\n14.00", "223", "улица Примерная, 2"],
+    ])
+    _book(monkeypatch, [SheetInfo("График пересдач октябрь 2026", "3")], SHEET + commissions)
+    source.now = lambda: dt.datetime(2026, 11, 23, 9)
+    source.refresh()
+
+    one, two, three = source.payload["rows"]
+    assert source.payload["title"] == title
+    assert source.payload["redirects"] == []
+    assert one["teacher"] == "Факультет дизайна — Иванов И.И., Петрова П.П."
+    assert one["teacher_id"] is None
+    assert one["room"] == "— · улица Примерная, 1"
+    assert one["slots"] == [{"from": "2026-11-23", "to": "2026-11-23", "time": "16:00–17:30"}]
+    assert two["room"] == "172 · улица Примерная, 1"
+    assert two["slots"][0]["from"] == "2026-11-26"
+    assert three["room"] == "223 · улица Примерная, 2"
+    assert [s["from"] for s in three["slots"]] == ["2026-11-23", "2026-11-24", "2026-12-04"]
+    assert {s["time"] for s in three["slots"]} == {"Время уточните в таблице колледжа"}
+
+    source.now = lambda: dt.datetime(2026, 12, 5, 9)
+    source.refresh()
+    assert source.payload["rows"] == []
+
+
 @pytest.mark.parametrize("title", [
     "График пересдач декабрь-январь 2026-2027",
     "График пересдач декабрь - январь 2026/27",
