@@ -58,7 +58,7 @@ def _who(index: TeacherIndex | None, name: str) -> tuple[str | None, list[str]]:
 
 
 def _row(row: Retake, index: TeacherIndex | None) -> dict:
-    tid, subjects = _who(index, row.teacher)
+    tid, subjects = (None, []) if row.commission else _who(index, row.teacher)
     return {
         "teacher": row.teacher, "dates": row.dates, "time": row.time, "room": row.room,
         "slots": [{"from": s.start.isoformat(), "to": s.end.isoformat(), "time": s.time} for s in row.slots],

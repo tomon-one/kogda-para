@@ -1,6 +1,6 @@
 """Лист пересдач: кто из преподавателей когда и где принимает долги.
 
-Колледж ведёт его вручную, по преподавателям, без групп и предметов: даты,
+Обычный график ведётся по преподавателям, без групп и предметов: даты,
 время и кабинет — свободным текстом («12-23.10», «в течение дня», «по
 расписанию занятий»). Текст отдаётся как есть: любое толкование здесь
 разошлось бы с тем, что человек увидит, открыв таблицу.
@@ -8,6 +8,7 @@
 Под основной таблицей — вторая: у кого из преподавателей долги принимает
 другой («обращаться к … по расписанию»). Она нужна поиску: человек ищет того,
 у кого должен, а принимать будет другой.
+Отдельный блок комиссий ведётся по направлениям и датам заседаний.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ class Retake:
     room: str
     # Даты, разобранные из текста; пусто — текст не разобрался, показывать как есть.
     slots: list[Slot] = field(default_factory=list)
+    commission: bool = False
 
 
 @dataclass
@@ -206,7 +208,92 @@ def parse_slots(dates: str, time: str, today: dt.date) -> list[Slot]:
 
 
 def parse_retakes(text: str, today: dt.date | None = None) -> Retakes:
-    rows = [[_clean(c) for c in row] for row in csv.reader(io.StringIO(text.lstrip("﻿")))]
+    rows = list(csv.reader(io.StringIO(text.lstrip("﻿"))))
+    today = today or dt.date.today()
+    for i, row in enumerate(rows):
+        if any(_clean(c).casefold().startswith("наименование комиссии") for c in row):
+            title_row = next(
+                (j for j in range(i - 1, -1, -1) if any("комиссионные пересдачи" in _clean(c).casefold() for c in rows[j])),
+                i,
+            )
+            title = next((_clean(c) for c in rows[title_row] if _TITLE.search(c)), "Комиссионные пересдачи")
+            commissions = _parse_commissions(rows[i:], title, today)
+            preceding = [[_clean(c) for c in r] for r in rows[:title_row]]
+            try:
+                teachers = _parse_teachers(preceding, today)
+            except SourceFormatChanged:
+                return commissions
+            if not teachers.rows or (teachers.last is not None and teachers.last < today):
+                return commissions
+            if not commissions.rows or (commissions.last is not None and commissions.last < today):
+                return teachers
+            return Retakes(
+                "Пересдачи", teachers.rows + commissions.rows, teachers.redirects,
+                max(teachers.last, commissions.last) if teachers.last and commissions.last else None,
+            )
+    return _parse_teachers([[_clean(c) for c in row] for row in rows], today)
+
+
+def _session_values(value: str, dates: list[str], unknown: str = "") -> list[str]:
+    lines = [_clean(line) for line in value.split("\n")]
+    # Лишние пустые строки в конце ячейки не несут данных. Пустые между
+    # датами и кабинетами важны: без них кабинет попадёт не к тому дню.
+    if len(lines) >= len(dates) and not any(lines[len(dates):]):
+        return lines[:len(dates)]
+    if len(lines) == 1:
+        return lines * len(dates)
+    return [unknown] * len(dates)
+
+
+def _parse_commissions(rows: list[list[str]], title: str, today: dt.date) -> Retakes:
+    head = [_clean(c).casefold() for c in rows[0]]
+    try:
+        number = head.index("№ п/п")
+        members = next(i for i, c in enumerate(head) if c.startswith("наименование комиссии"))
+        date = head.index("дата заседания")
+        time = head.index("время заседания")
+        room = head.index("кабинет")
+        address = head.index("адрес")
+    except (ValueError, StopIteration) as exc:
+        raise SourceFormatChanged("лист пересдач: не прочитан заголовок графика комиссий") from exc
+
+    section = ""
+    retakes: list[Retake] = []
+    for row in rows[1:]:
+        if len(row) <= number:
+            continue
+        entry = _clean(row[number])
+        if entry and not entry.isdecimal():
+            section = entry
+            continue
+        if not entry or len(row) <= max(members, date) or not row[date].strip():
+            continue
+        # Последние адреса могут стоять слева в объединённой ячейке.
+        location = _clean(row[address]) if address < len(row) else ""
+        if not location and address > room + 1:
+            location = _clean(row[address - 1]) if address - 1 < len(row) else ""
+        staff = ", ".join(line.strip(" ,") for line in row[members].splitlines() if line.strip(" ,"))
+        name = f"{section} — {staff}" if section and staff else section or staff
+        dates = [_clean(line) for line in row[date].split("\n")]
+        times = _session_values(row[time] if time < len(row) else "", dates, "Время уточните в таблице колледжа")
+        rooms = _session_values(row[room] if room < len(row) else "", dates)
+        by_location: dict[str, list[tuple[str, str]]] = {}
+        for day, when, cabinet in zip(dates, times, rooms):
+            if day:
+                place = f"{cabinet or '—'} · {location}" if location else cabinet
+                by_location.setdefault(place, []).append((day, when))
+        for place, sessions in by_location.items():
+            date_text = "; ".join(day for day, _ in sessions)
+            time_text = "; ".join(when for _, when in sessions)
+            slots = [slot for day, when in sessions for slot in parse_slots(day, when, today)]
+            retakes.append(Retake(
+                name, date_text, time_text, place,
+                slots if len(slots) == len(sessions) else [], commission=True,
+            ))
+    return Retakes(title, retakes, [], _last_day(title, retakes, today))
+
+
+def _parse_teachers(rows: list[list[str]], today: dt.date) -> Retakes:
 
     head = None
     for i, row in enumerate(rows):
@@ -231,7 +318,7 @@ def parse_retakes(text: str, today: dt.date | None = None) -> Retakes:
         "Пересдачи",
     )
 
-    anchor = _anchor(title, today or dt.date.today())
+    anchor = _anchor(title, today)
     retakes: list[Retake] = []
     i = start + 1
     while i < len(rows):
