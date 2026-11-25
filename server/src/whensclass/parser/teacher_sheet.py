@@ -7,8 +7,8 @@
 
 Раскладка (19.10.2026): строка «Преподаватель | Пара | Время | <дата> …»,
 у каждого дня четыре колонки — «Дисциплина», две пустые, «Ауд.»; пара — две
-строки: предмет с номером и аудиторией, под ним группа. Имя преподавателя —
-в первой колонке у первой пары.
+строки: предмет с номером и аудиторией, под ним группа. Имя преподавателя
+указано у его первой пары, таблица может начинаться со второй колонки листа.
 """
 
 from __future__ import annotations
@@ -36,9 +36,15 @@ class TeacherPair:
 
 def parse_teacher_sheet(text: str) -> list[TeacherPair]:
     rows = list(csv.reader(io.StringIO(text.lstrip("﻿"))))
-    head = next((i for i, r in enumerate(rows) if r and r[0].strip() == "Преподаватель"), None)
-    if head is None:
+    header = next(
+        ((i, col) for i, row in enumerate(rows) for col, name in enumerate(row[:-1])
+         if name.strip() == "Преподаватель" and row[col + 1].strip() == "Пара"),
+        None,
+    )
+    if header is None:
         raise SourceFormatChanged("лист преподавателей: нет строки «Преподаватель | Пара | …»")
+    head, teacher_col = header
+    pair_col = teacher_col + 1
     days = []
     for col, cell in enumerate(rows[head]):
         if m := _DATE.match(cell.strip()):
@@ -53,9 +59,8 @@ def parse_teacher_sheet(text: str) -> list[TeacherPair]:
     teacher = ""
     for i in range(head + 1, len(rows)):
         row = rows[i]
-        if cell(row, 0):
-            teacher = cell(row, 0)
-        number = cell(row, 1)
+        teacher = cell(row, teacher_col) or teacher
+        number = cell(row, pair_col)
         if not teacher or not number.isdigit():
             continue
         below = rows[i + 1] if i + 1 < len(rows) else []

@@ -44,6 +44,15 @@ def test_pairs_are_read_with_day_number_and_group():
     assert sheet_week("расписание групп 01.-19.09", dt.date(2026, 10, 16)) is None
 
 
+def test_shifted_teacher_sheet_with_lesson_column():
+    rows = list(csv.reader(io.StringIO(SHEET)))
+    shifted = [
+        ["", *row[:2], "Урок" if i == 2 else "", *row[2:]]
+        for i, row in enumerate(rows)
+    ]
+    assert parse_teacher_sheet(_sheet(shifted)) == parse_teacher_sheet(SHEET)
+
+
 def _snapshot(a1_mon):
     groups = [GroupRef(name="А-1", id="a-1", column=4), GroupRef(name="Б-1", id="b-1", column=8)]
     return Snapshot("лист", groups=groups, dates=[MON, TUE], schedule={
