@@ -100,7 +100,7 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         self._dropped: dict[str, str] = {}
         # Следующие листы окна больше предела (имя, заголовок, отказ): их текст
         # не скачан, разбор выпускает их из окна, как отвергнутые.
-        self._unavailable: list[tuple[str, str, str]] = []
+        self._unavailable: list[tuple[str, str, gsheets.SheetTooLarge | httpx.HTTPError]] = []
         self._sheets: list[tuple[str, str | None]] | None = None
         # Имена листов, которые слежка уже видела в книге; None — ещё не
         # смотрела. На диске: иначе лист, заведённый, пока служба
@@ -176,7 +176,7 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
                     # Следующий лист больше предела — окно без него, как без
                     # отвергнутого: правки сегодняшнего листа идут дальше.
                     log.warning("следующий лист %r больше предела — пока без него", title)
-                    self._unavailable.append((title or f"gid {gid}", title, str(exc)))
+                    self._unavailable.append((title or f"gid {gid}", title, exc))
                     continue
                 except httpx.HTTPError as exc:
                     # 400 — мёртвый gid (проверено curl), 404 — на всякий
@@ -197,7 +197,7 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
                         raise
                     reason = f"HTTP {status}" if status is not None else type(exc).__name__
                     log.warning("следующий лист %r не скачался (%s) — пока без него", title, reason)
-                    self._unavailable.append((title or f"gid {gid}", title, reason))
+                    self._unavailable.append((title or f"gid {gid}", title, exc))
                     continue
                 texts.append((title, gid, text, hashlib.sha256(text.encode("utf-8")).hexdigest()))
 
@@ -397,9 +397,14 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         cleared_ok = self._cleared_held()
         # Следующий лист окна, отвергнутый по формату: (имя, отказ).
         self._next_rejected: tuple[str, SourceFormatChanged] | None = None
-        for name, title, reason in self._unavailable:
-            self._dropped[title] = f"следующий лист недоступен: {reason}"
-            self._next_rejected = (name, SheetRejected(title, f"лист {name!r}: {reason}"))
+        fetch_failure: httpx.HTTPError | None = None
+        for name, title, exc in self._unavailable:
+            if isinstance(exc, httpx.HTTPError):
+                fetch_failure = exc
+                self._dropped[title] = "следующий лист не скачался"
+            else:
+                self._dropped[title] = f"следующий лист отвергнут: {exc}"
+                self._next_rejected = (name, SheetRejected(title, f"лист {name!r}: {exc}"))
         self._accepting = self._accept_next()
         # С чем сверять: прежний принятый снимок, а по рычагу — ни с чем.
         # История групп для сдвига по соседям (shift_seed) берётся из него и
@@ -461,16 +466,21 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
                     if ref.id not in first and SUBGROUP_RE.fullmatch(ref.name):
                         fill_subgroup(snapshot, ref, set(current.dates))
             if snapshot is None:
+                if fetch_failure is not None:
+                    raise fetch_failure
                 if self._dropped and len(self._dropped) == len(texts):
                     # Все листы окна — недописанные будущие: каникулы, колледж
                     # заводит следующий лист. Это «ещё не выложено» при ok, а
                     # не сбой.
                     raise NotYetPublished(", ".join(self._dropped.values()))
                 return None
-            if self._next_rejected and snapshot.coverage and snapshot.coverage[1] < today:
+            if snapshot.coverage and snapshot.coverage[1] < today:
                 # Без отвергнутого листа окну нечем покрыть сегодня: он не
                 # «следующий», а нужный — значит, отказ.
-                raise self._next_rejected[1]
+                if self._next_rejected:
+                    raise self._next_rejected[1]
+                if fetch_failure is not None:
+                    raise fetch_failure
             dropped = _check_group_drop(previous, snapshot)
             if dropped:
                 self._suspicions.append(dropped)

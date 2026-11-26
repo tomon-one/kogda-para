@@ -91,7 +91,8 @@ def test_future_fetch_failure_does_not_block_current_changes(tmp_path, sent, fix
     assert "Смит А. А." in store.teachers.names.values()
     assert refresher.status == "ok"
     assert not refresher.refresh(today=dt.date(2026, 9, 14))
-    assert refresher.status == "stale"
+    assert refresher.status == "ok"
+    assert refresher.last_error == f"таблица не прочиталась: {type(error).__name__}"
 
 
 def test_next_sheet_with_a_format_error_is_left_out_with_an_alarm(
