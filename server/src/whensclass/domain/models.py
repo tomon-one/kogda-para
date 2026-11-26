@@ -148,6 +148,27 @@ class Snapshot:
     def coverage(self) -> tuple[date, date] | None:
         return (self.dates[0], self.dates[-1]) if self.dates else None
 
+    def for_sheet(self, title: str, gid: str) -> Snapshot | None:
+        """Опубликованные дни одного листа со ссылками, звонками и пометками."""
+        dates = [day for day in self.dates if day in self.places and self.places[day].gid == gid]
+        if not dates:
+            return None
+        days = set(dates)
+
+        def select(by_day: dict) -> dict:
+            return {day: value for day, value in by_day.items() if day in days}
+
+        schedule = {key: part for key, by in self.schedule.items() if (part := select(by))}
+        unread = {key: part for key, by in self.unread.items() if (part := select(by))}
+        columns = self.sheet_columns.get(gid, {})
+        return Snapshot(
+            sheet_title=title, dates=dates, places=select(self.places), bells=select(self.bells),
+            groups=[g for g in self.groups if g.id in columns or g.id in schedule or g.id in unread],
+            sheet_columns={gid: columns}, schedule=schedule, unread=unread,
+            day_columns={key: part for key, by in self.day_columns.items() if (part := select(by))},
+            unread_why=self.unread_why if unread else [],
+        )
+
     def merged_with(self, other: Snapshot) -> Snapshot:
         """Приклеивает соседний лист.
 
@@ -190,7 +211,7 @@ class Snapshot:
             days = pick(self.unread.get(gid, {}), other.unread.get(gid, {}), fill=False)
             if days:
                 combined.unread[gid] = days
-        combined.unread_why = self.unread_why + other.unread_why
+        combined.unread_why = list(dict.fromkeys(self.unread_why + other.unread_why))
         combined.dates = sorted(own | set(other.dates))
         combined.places = pick(self.places, other.places)
         combined.bells = pick(self.bells, other.bells)

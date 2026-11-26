@@ -82,6 +82,7 @@ class RetakesSource:
         self.path = directory / "retakes.json"
         # Тело ответа /v1/retakes; None — ещё ни разу не читали.
         self.payload: dict | None = None
+        self._pending_write = False
         # Когда начался сбой сети или Google подряд; None — последнее чтение удалось.
         self._network_since: dt.datetime | None = None
         try:
@@ -146,13 +147,19 @@ class RetakesSource:
         old = dict(self.payload or {})
         old.pop("updated", None)
         if old == body:
-            return
-        body = {**body, "updated": dt.datetime.now(dt.UTC).isoformat(timespec="seconds")}
-        self.payload = body
+            if not self._pending_write or self.payload is None:
+                return
+            body = self.payload
+        else:
+            body = {**body, "updated": dt.datetime.now(dt.UTC).isoformat(timespec="seconds")}
+            self.payload = body
         try:
             write_json(self.path, body)
         except OSError as exc:
             # В памяти список свежий, отдаётся; после перезапуска — прежний.
             log.error("пересдачи не записались на диск: %s", exc)
             alerts.notify("retakes-disk", f"Пересдачи не записались на диск: {type(exc).__name__}.")
+            self._pending_write = True
+        else:
+            self._pending_write = False
         log.info("пересдачи: %s, строк %d", body["sheet"] or "листа нет", len(body["rows"]))

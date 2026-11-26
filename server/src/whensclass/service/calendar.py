@@ -39,6 +39,7 @@ class CalendarSource:
         self.path = directory / "calendar.json"
         # {"sheet": ..., "updated": ..., "groups": {id: {дата: состояние}}}
         self.payload: dict | None = None
+        self._pending_write = False
         # Последняя попытка чтения не удалась: суточный заход повторяют.
         self.failed = False
         try:
@@ -106,7 +107,7 @@ class CalendarSource:
             },
         }
         self._put(body)
-        self.failed = False
+        self.failed = self._pending_write
 
     def refresh_if_failed(self) -> None:
         """Повтор суточного чтения — только когда оно не удалось.
@@ -126,11 +127,17 @@ class CalendarSource:
         if old == fresh:
             # График тот же: `updated` остаётся временем, когда пометки
             # сменились, — и файл не переписывается зря.
-            return
-        self.payload = body
+            if not self._pending_write or self.payload is None:
+                return
+            body = self.payload
+        else:
+            self.payload = body
         try:
             write_json(self.path, body)
         except OSError as exc:
             # В памяти график свежий, отдаётся; после перезапуска — прежний.
             log.error("график не записался на диск: %s", exc)
+            self._pending_write = True
+        else:
+            self._pending_write = False
         log.info("график: %s, групп с пометками %d", body["sheet"], len(body["groups"]))

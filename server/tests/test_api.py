@@ -362,6 +362,28 @@ def test_broken_snapshot_on_disk_falls_back_to_the_previous(tmp_path, fixture_cs
     assert again.load() is True and again.generated == generated
 
 
+def test_failed_write_after_fallback_keeps_the_previous_snapshot(tmp_path, fixture_csv, monkeypatch):
+    from whensclass.storage import snapshot_store
+
+    store = snapshot_store.SnapshotStore(tmp_path)
+    snapshot = parse_csv(fixture_csv, "лист", FIXTURE)
+    first = dt.datetime(2026, 9, 7, tzinfo=dt.UTC)
+    store.put(snapshot, first)
+    store.put(snapshot, first + dt.timedelta(minutes=20))
+    store.path.write_text("{", "utf-8")
+    restarted = snapshot_store.SnapshotStore(tmp_path)
+    assert restarted.load()
+
+    def fail(*args):
+        raise OSError("диск не записал снимок")
+
+    monkeypatch.setattr(snapshot_store, "write_json", fail)
+    with pytest.raises(OSError):
+        restarted.put(snapshot, first + dt.timedelta(minutes=40))
+    again = snapshot_store.SnapshotStore(tmp_path)
+    assert again.load() and again.generated == first
+
+
 def test_build_below_the_minimum_is_told_to_update(client, monkeypatch):
     """Сборка ниже min_build — 426 на расписание; /v1/app отвечает, по нему и
     обновляются; без заголовка (прежние сборки, сайт) — как всегда."""

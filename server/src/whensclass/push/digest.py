@@ -22,12 +22,12 @@ def evening(today: dt.date) -> bool:
     return (today + dt.timedelta(days=1)).weekday() != 6
 
 
-def text(payload: dict | None, tomorrow: dt.date) -> tuple[str, str] | None:
+def text(payload: dict | None, day_date: dt.date, *, is_today: bool = False) -> tuple[str, str] | None:
     """Заголовок и текст сводки; None — сказать нечего (дня нет, он не
     прочитан или пар в нём нет)."""
     if not isinstance(payload, dict):
         return None
-    day = next((d for d in payload.get("days", []) if d.get("d") == tomorrow.isoformat()), None)
+    day = next((d for d in payload.get("days", []) if d.get("d") == day_date.isoformat()), None)
     if day is None or day.get("un"):
         return None
     bells = day.get("bl") or payload.get("bells") or {}
@@ -47,7 +47,8 @@ def text(payload: dict | None, tomorrow: dt.date) -> tuple[str, str] | None:
         _place(first) or "",
     ]
     body = ", ".join(part for part in parts if part)
-    return f"Завтра к {first.get('n')}-й паре", body
+    when = "Сегодня" if is_today else "Завтра"
+    return f"{when} к {first.get('n')}-й паре", body
 
 
 def _place(lesson: dict) -> str | None:

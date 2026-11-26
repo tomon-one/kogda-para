@@ -125,7 +125,7 @@ test('по уведомлению «выберите заново» пропаж
   reset();
   server = healthy('G1', []);
   repo.selectGroup({ id: 'old', name: 'Старая' });
-  repo.expectGone();
+  repo.expectGone('group:old');
   assert.equal((await repo.refresh(true)).kind, 'gone');
   assert.equal(repo.gone(), true);
   // Подсказка — один раз: следующая группа снова ждёт час.
@@ -137,7 +137,7 @@ test('подсказка уведомления снимается ответо�
   reset();
   server = healthy('G1', [['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]]]);
   repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
-  repo.expectGone();
+  repo.expectGone('group:isp-1');
   // Опечатку исправили, пока уведомление висело: группа ответила.
   assert.equal((await repo.refresh(true)).kind, 'updated');
   // Новая короткая пропажа через пять часов — снова час ожидания.
@@ -149,9 +149,20 @@ test('подсказка уведомления снимается ответо�
   reset();
   server = healthy('G1', []);
   repo.selectGroup({ id: 'old', name: 'Старая' });
-  repo.expectGone();
+  repo.expectGone('group:old');
   repo.selectGroup({ id: 'new', name: 'Новая' });
   assert.equal((await repo.refresh(true)).kind, 'failed');
+});
+
+test('запоздалое уведомление и уведомление без выбора не подтверждают 404 новой группы', async () => {
+  reset();
+  server = healthy('G1', []);
+  repo.selectGroup({ id: 'new', name: 'Новая' });
+  repo.expectGone('group:old');
+  assert.equal((await repo.refresh(true)).kind, 'failed');
+  repo.expectGone();
+  assert.equal((await repo.refresh(true)).kind, 'failed');
+  assert.equal(repo.gone(), false);
 });
 
 test('сервер молчит — сбой через полчаса цепочки', async () => {

@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import zoneinfo
+from urllib.parse import urlencode
 
 from ..config import settings
 
@@ -78,11 +79,11 @@ def gone_message(sub: dict) -> dict:
         title, what = "Вас больше нет в таблице", "себя"
     else:
         title, what = "Группы больше нет в таблице", "группу"
-    # ?gone=1 — служба уже ждала час: страница не ждёт ещё час своего, а сразу
-    # просит выбрать заново (main.js).
+    # Час ожидания относится только к выбору, для которого послано уведомление.
+    who = f"{sub['kind']}:{sub['id']}"
     return message(sub, "gone", title,
                    f"Откройте сайт и выберите {what} заново: до этого уведомлений не будет.",
-                   query="?gone=1")
+                   {"who": who}, query="?" + urlencode({"gone": 1, "who": who}))
 
 
 def site_url(sub: dict) -> str:

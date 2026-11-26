@@ -366,6 +366,50 @@ def test_call_network_error_has_no_url(monkeypatch):
 # --- остановка потока ---------------------------------------------------------
 
 
+def test_incomplete_long_poll_parameters_are_fetched_again(monkeypatch):
+    bot = VkBot(FakeStore())
+    replies = iter([
+        {"response": {"ts": "1"}},
+        {"response": {"server": "https://example.test/poll", "key": "test", "ts": "2"}},
+    ])
+    monkeypatch.setattr(bot, "_call", lambda *args: next(replies))
+    polled = []
+    monkeypatch.setattr(bot, "_long_poll", lambda: polled.append(bot._ts))
+    with pytest.raises(VkError):
+        bot._step()
+    assert bot._ts is None
+    bot._step()
+    assert polled == ["2"]
+
+
+def test_json_http_failure_keeps_the_long_poll_cursor():
+    bot = VkBot(FakeStore())
+    bot._server, bot._key, bot._ts = "https://example.test/poll", "test", "1"
+    bot._client.close()
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(503, json={"error": "busy"}))) as client:
+        bot._client = client
+        with pytest.raises(VkError):
+            bot._long_poll()
+    assert bot._ts == "1"
+
+
+def test_one_bad_event_does_not_drop_the_rest_of_a_long_poll_batch(monkeypatch):
+    bot = VkBot(FakeStore())
+    bot._server, bot._key, bot._ts = "https://example.test/poll", "test", "1"
+    bot._client.close()
+    good = {"type": "message_new", "object": {"message": {"text": "расписание", "from_id": 42}}}
+    bad = {"type": "message_new", "object": ["неполное событие"]}
+    sent = []
+    monkeypatch.setattr(bot, "_send", lambda peer_id, text: sent.append(peer_id))
+    with httpx.Client(transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, json={"ts": "2", "updates": [bad, good]}),
+    )) as client:
+        bot._client = client
+        bot._long_poll()
+    assert bot._ts == "2"
+    assert sent == [42]
+
+
 def test_run_recovers_then_stops_on_event(monkeypatch):
     bot = VkBot(FakeStore())
     bot._backoff = 0.0

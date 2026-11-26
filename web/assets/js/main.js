@@ -349,8 +349,9 @@ if (mixed) {
   } catch (e) { /* без хранилища — не рисковать петлёй */ }
 }
 // Открыли по уведомлению «выберите заново» (sw.js).
-if (/[?&]gone=1(&|$)/.test(location.search)) {
-  repo.expectGone();
+var noticeQuery = new URLSearchParams(location.search);
+if (noticeQuery.get('gone') === '1') {
+  repo.expectGone(noticeQuery.get('who'));
   history.replaceState(history.state, '', location.pathname + location.hash);
 }
 // Снимок до веб-0.2.0 склеен с парами соседней подгруппы — до первого показа.
@@ -383,7 +384,7 @@ if ('serviceWorker' in navigator) {
       state.wanted = asked || repo.openingDate();
       home();
       if (event.data.gone) {
-        repo.expectGone();
+        repo.expectGone(event.data.who);
         refresh(true, false);
       }
     }
