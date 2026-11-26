@@ -36,6 +36,10 @@ BACKOFF_MAX = 30.0
 TOO_MANY_REQUESTS = 6
 
 
+def _valid_ts(value: object) -> bool:
+    return (isinstance(value, str) and bool(value)) or type(value) is int
+
+
 class VkError(Exception):
     """Ошибка обращения к VK без адреса и токена в тексте.
 
@@ -112,12 +116,13 @@ class VkBot:
             "group_id": self._group_id,
             "v": API_VERSION,
         })
-        response = data.get("response") or {}
-        self._server = response.get("server")
-        self._key = response.get("key")
-        self._ts = response.get("ts")
-        if self._server is None or self._key is None or self._ts is None:
+        response = data.get("response")
+        if not isinstance(response, dict):
             raise VkError("groups.getLongPollServer", None, "нет server/key/ts")
+        server, key, ts = response.get("server"), response.get("key"), response.get("ts")
+        if not all(isinstance(value, str) and value for value in (server, key)) or not _valid_ts(ts):
+            raise VkError("groups.getLongPollServer", None, "нет server/key/ts")
+        self._server, self._key, self._ts = server, key, str(ts)
 
     def _long_poll(self) -> None:
         try:
@@ -132,6 +137,7 @@ class VkBot:
                     "version": 3,
                 },
             )
+            response.raise_for_status()
             data = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             # Сеть или не-JSON: текст исключения может держать адрес — не в журнал.
@@ -141,27 +147,38 @@ class VkBot:
 
         failed = data.get("failed")
         if failed == 1:
-            self._ts = data.get("ts")
+            ts = data.get("ts")
+            if not _valid_ts(ts):
+                raise VkError("longPoll", None, "нет ts")
+            self._ts = str(ts)
             return
         if failed:
             # 2 — ключ просрочен, 3 — сервер потерян: сервер берём заново.
             self._ts = None
             return
-        self._ts = data.get("ts")
-        for update in data.get("updates", []):
-            self._handle(update)
+        ts = data.get("ts")
+        updates = data.get("updates", [])
+        if not _valid_ts(ts) or not isinstance(updates, list):
+            raise VkError("longPoll", None, "нет ts или списка обновлений")
+        self._ts = str(ts)
+        for update in updates:
+            try:
+                self._handle(update)
+            except Exception as exc:
+                log.warning("бот ВК: одно событие пропущено (%s)", type(exc).__name__)
 
     # --- сообщения ------------------------------------------------------------
 
     def _handle(self, update) -> None:
         if not isinstance(update, dict) or update.get("type") != "message_new":
             return
-        message = (update.get("object") or {}).get("message")
+        obj = update.get("object")
+        message = obj.get("message") if isinstance(obj, dict) else None
         if not isinstance(message, dict):
             return
-        text = (message.get("text") or "").strip()
-        from_id = message.get("from_id") or 0
-        if not text or from_id <= 0:
+        text = message.get("text")
+        from_id = message.get("from_id")
+        if not isinstance(text, str) or not text.strip() or type(from_id) is not int or from_id <= 0:
             return
 
         snapshot = self.store.snapshot
@@ -169,7 +186,7 @@ class VkBot:
             self._send(from_id, "Расписание ещё не загружено.")
             return
         generated = self.store.generated or dt.datetime.now(dt.UTC)
-        self._send(from_id, reply_text(snapshot, text, generated, _today()))
+        self._send(from_id, reply_text(snapshot, text.strip(), generated, _today()))
 
     def _send(self, peer_id: int, message: str) -> None:
         for attempt in (0, 1):

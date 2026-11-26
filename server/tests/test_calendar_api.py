@@ -133,6 +133,24 @@ def test_сбой_чтения_оставляет_прежнее(tmp_path, monke
     assert source.payload == before
 
 
+def test_тот_же_график_записывается_после_сбоя_диска(tmp_path, monkeypatch):
+    from whensclass.service import calendar as module
+
+    source = _source(tmp_path, monkeypatch)
+
+    def fail(*args):
+        raise OSError("диск не записал график")
+
+    with monkeypatch.context() as patches:
+        patches.setattr(module, "write_json", fail)
+        source.refresh()
+    first = source.payload
+    assert first and source.failed and not source.path.exists()
+    source.refresh_if_failed()
+    assert not source.failed
+    assert module.CalendarSource(tmp_path).payload == first
+
+
 def test_листа_нет_прежнее_не_стирается(tmp_path, monkeypatch):
     source = _source(tmp_path, monkeypatch)
     source.refresh()

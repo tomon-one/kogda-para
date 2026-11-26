@@ -120,9 +120,18 @@ class SnapshotStore:
 
     def _write(self, snapshot: Snapshot, generated: dt.datetime) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        if self.path.exists():
+        try:
+            previous = json.loads(self.path.read_text("utf-8"))
+            _from_dict(previous["snapshot"])
+            dt.datetime.fromisoformat(previous["generated"])
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            # При восстановлении из резерва основной файл ещё может быть испорчен.
+            log.warning("основной снимок не прочитан — оставляю резервный")
+        else:
             try:
-                self.previous.write_bytes(self.path.read_bytes())
+                write_json(self.previous, previous)
             except OSError as exc:
                 log.warning("не смог сохранить предыдущий снимок: %s", exc)
         payload = {"generated": generated.isoformat(), "snapshot": _to_dict(snapshot)}

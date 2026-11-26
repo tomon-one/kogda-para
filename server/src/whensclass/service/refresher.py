@@ -100,7 +100,7 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         self._dropped: dict[str, str] = {}
         # Следующие листы окна больше предела (имя, заголовок, отказ): их текст
         # не скачан, разбор выпускает их из окна, как отвергнутые.
-        self._too_large: list[tuple[str, str, gsheets.SheetTooLarge]] = []
+        self._unavailable: list[tuple[str, str, str]] = []
         self._sheets: list[tuple[str, str | None]] | None = None
         # Имена листов, которые слежка уже видела в книге; None — ещё не
         # смотрела. На диске: иначе лист, заведённый, пока служба
@@ -157,7 +157,7 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
     def _refresh(self, today: dt.date, force: bool, retried: bool = False) -> bool:
         self.checked_at = dt.datetime.now(dt.UTC)
         texts: list[tuple[str, str | None, str, str]] = []
-        self._too_large = []
+        self._unavailable = []
         try:
             if self._sheets is None or force:
                 # С понедельника, как окно приложения: иначе в воскресенье на
@@ -176,23 +176,29 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
                     # Следующий лист больше предела — окно без него, как без
                     # отвергнутого: правки сегодняшнего листа идут дальше.
                     log.warning("следующий лист %r больше предела — пока без него", title)
-                    self._too_large.append((title or f"gid {gid}", title, exc))
+                    self._unavailable.append((title or f"gid {gid}", title, str(exc)))
                     continue
-                except httpx.HTTPStatusError as exc:
+                except httpx.HTTPError as exc:
                     # 400 — мёртвый gid (проверено curl), 404 — на всякий
                     # случай. Остальные 4xx (429, 403) — Google на минуту,
                     # это обычный сетевой сбой: индекс цел, тревога подождёт.
-                    if exc.response.status_code in (400, 404) and not retried:
+                    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                    if status in (400, 404) and not retried:
                         # Лист удалили или пересоздали: gid из памяти мёртв.
                         # Забываем его и ищем заново в том же заходе.
                         log.warning(
                             "лист %r по gid %s не отдаётся (%s) — забываю и ищу заново",
-                            title, gid, exc.response.status_code,
+                            title, gid, status,
                         )
                         SheetIndex(self.state_dir).forget(title)
                         self._sheets = None
                         return self._refresh(today, force=True, retried=True)
-                    raise
+                    if not texts:
+                        raise
+                    reason = f"HTTP {status}" if status is not None else type(exc).__name__
+                    log.warning("следующий лист %r не скачался (%s) — пока без него", title, reason)
+                    self._unavailable.append((title or f"gid {gid}", title, reason))
+                    continue
                 texts.append((title, gid, text, hashlib.sha256(text.encode("utf-8")).hexdigest()))
 
             coverage = self.store.snapshot.coverage if self.store.snapshot else None
@@ -200,7 +206,10 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             # сегодня — без него окно кончилось вчера. Короткий путь по хешам
             # сказал бы ok: разбор ниже решает, отказ это или «ещё не выложено».
             needed = bool(self._dropped) and coverage is not None and coverage[1] < today
-            if not force and not needed and all(self._source_hashes.get(t) == h for t, _, _, h in texts):
+            newly_unavailable = any(title not in self._dropped for _, title, _ in self._unavailable)
+            if not force and not needed and not newly_unavailable and all(
+                self._source_hashes.get(t) == h for t, _, _, h in texts
+            ):
                 # Лист равен принятому: стирание, если оно было, отменено.
                 self._cleared_since = {}
                 # Не изменился ни один лист — перерисовывать нечего. Но если
@@ -388,9 +397,9 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         cleared_ok = self._cleared_held()
         # Следующий лист окна, отвергнутый по формату: (имя, отказ).
         self._next_rejected: tuple[str, SourceFormatChanged] | None = None
-        for name, title, exc in self._too_large:
-            self._dropped[title] = f"следующий лист отвергнут: {exc}"
-            self._next_rejected = (name, SheetRejected(title, f"лист {name!r}: {exc}"))
+        for name, title, reason in self._unavailable:
+            self._dropped[title] = f"следующий лист недоступен: {reason}"
+            self._next_rejected = (name, SheetRejected(title, f"лист {name!r}: {reason}"))
         self._accepting = self._accept_next()
         # С чем сверять: прежний принятый снимок, а по рычагу — ни с чем.
         # История групп для сдвига по соседям (shift_seed) берётся из него и

@@ -140,9 +140,9 @@ test('«изменилось» о прошедших днях закрывает
 
 test('«выберите заново» открывает сайт с подсказкой, что служба уже ждала час', async () => {
   const w = worker();
-  await w.push({ t: 'gone', title: 'Группы больше нет в таблице', body: 'Откройте сайт…' });
+  await w.push({ t: 'gone', title: 'Группы больше нет в таблице', body: 'Откройте сайт…', who: 'group:a' });
   await w.click(w.live()[0]);
-  assert.deepEqual(w.opened, [SCOPE + '?gone=1']);
+  assert.deepEqual(w.opened, [SCOPE + '?gone=1&who=group%3Aa']);
   const other = worker();
   await other.push({ t: 'hello', title: 'Уведомления включены', body: '' });
   await other.click(other.live()[0]);

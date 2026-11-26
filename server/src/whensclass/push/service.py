@@ -393,17 +393,20 @@ class Push(Delivery, Quiet, Reminders):
         запуска (после перезапуска — тоже) и у кого ещё нет отметки за
         завтрашний день. Готовое — только когда день прочитан и пары есть."""
         wanted = [s for s in subs if s.get("digest") and not s.get("gone")]
-        if not wanted or not digest.evening(today):
+        if not wanted:
             return
-        tomorrow = today + dt.timedelta(days=1)
+        one_day = dt.timedelta(days=1)
         payloads: dict[tuple[str, str], dict | None] = {}
         jobs = []
         for sub in wanted:
             minutes = sub["digest"]
             moment = dt.datetime.combine(today, dt.time(minutes // 60, minutes % 60))
-            if not since < moment <= now:
+            if moment > now:
+                moment -= one_day
+            if not since < moment <= now or not digest.evening(moment.date()):
                 continue
-            mark = tomorrow.isoformat() + "|" + _mark(sub["endpoint"])
+            day = moment.date() + one_day
+            mark = day.isoformat() + "|" + _mark(sub["endpoint"])
             if mark in self._digest_sent:
                 continue
             key = (sub["kind"], sub["id"])
@@ -413,20 +416,24 @@ class Push(Delivery, Quiet, Reminders):
                 except Exception:
                     log.exception("вечерняя сводка для %s не посчиталась", key[0])
                     payloads[key] = None
-            pair = digest.text(payloads[key], tomorrow)
+            pair = digest.text(payloads[key], day, is_today=day == today)
             if pair is None:
                 continue
             title, body = pair
-            self._digest_sent.add(mark)
-            jobs.append(Job(sub, message(sub, "digest", title, body,
-                                         {"day": tomorrow.isoformat()}), 12 * 3600))
+            jobs.append((mark, Job(sub, message(sub, "digest", title, body,
+                                               {"day": day.isoformat()}), 12 * 3600)))
         if jobs:
             log.info("вечерняя сводка: %d", len(jobs))
-            # Старые отметки — прочь: файл не должен расти годами.
-            keep = today.isoformat() + "|"
-            self._digest_sent = {m for m in self._digest_sent if m >= keep}
-            self._save_digest()
-            self._dispatch(jobs)
+            sent = set()
+            try:
+                for mark, job in jobs:
+                    self._dispatch([job])
+                    sent.add(mark)
+            finally:
+                if sent:
+                    keep = today.isoformat() + "|"
+                    self._digest_sent = {m for m in self._digest_sent if m >= keep} | sent
+                    self._save_digest()
 
 
 def _clock_text(minutes: int | None) -> str | None:

@@ -5,12 +5,12 @@
 import * as api from './api.js';
 import * as store from './store.js';
 import { collegeNow, weekStart } from './time.js';
-import { STATUS_UNREACHABLE, gone, health, isNotFound, noteExtraNotFound, noteNotFound, noteUnreachable, online, putServerState, serverState } from './server.js';
+import { STATUS_UNREACHABLE, expectGone as recordGoneHint, gone, health, isNotFound, noteExtraNotFound, noteNotFound, noteUnreachable, online, putServerState, serverState } from './server.js';
 import { DAYS, MAX_GROUPS, bellsOn, cleanSchedule, combineGroups, coversDay, openingDay, ownOnly, windowMark } from './schedule.js';
 
 // Списки и закреплённые — в catalog.js, состояние сервера и пропажи — в
 // server.js; наружу всё отсюда.
-export { STATUS_EDITING, STATUS_UNREACHABLE, expectGone, gone, goneSuspected, health, serverBroken, serverState } from './server.js';
+export { STATUS_EDITING, STATUS_UNREACHABLE, gone, goneSuspected, health, serverBroken, serverState } from './server.js';
 export { cachedGroups, cachedTeachers, freshGroups, freshTeachers, followRenamedPins, pinned, togglePin } from './catalog.js';
 
 /** Сколько сервер может молчать при живой сети, прежде чем это сбой. */
@@ -25,6 +25,11 @@ export function isTeacher() {
 /** Выбранная группа или сам преподаватель: {id, name} или null. */
 export function chosen() {
   return isTeacher() ? store.get('teacher') : store.get('group');
+}
+
+export function expectGone(who) {
+  var own = chosen();
+  if (own && who === (isTeacher() ? 'teacher:' : 'group:') + own.id) recordGoneHint();
 }
 
 /**

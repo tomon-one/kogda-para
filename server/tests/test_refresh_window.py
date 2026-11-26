@@ -4,6 +4,8 @@
 
 import datetime as dt
 
+import httpx
+import pytest
 from test_refresh_failures import TODAY, a_teacher, cell_replace
 
 from whensclass.config import settings
@@ -60,6 +62,36 @@ def test_half_built_next_sheet_is_left_out_not_fatal(tmp_path, sent, fixture_csv
     texts["лист"] = cell_replace(fixture_csv, name, "Смит А. А.")
     assert r.refresh(today=TODAY) is True
     assert "Смит А. А." in store.teachers.names.values()
+
+
+@pytest.mark.parametrize("error", [
+    httpx.ReadTimeout("не дождались ответа"),
+    httpx.HTTPStatusError(
+        "HTTP 503", request=httpx.Request("GET", "https://example.test"),
+        response=httpx.Response(503),
+    ),
+])
+def test_future_fetch_failure_does_not_block_current_changes(tmp_path, sent, fixture_csv, monkeypatch, error):
+    texts = {"лист": fixture_csv, "следующий": error}
+
+    def fetch(gid=None, title=None):
+        value = texts[title]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    monkeypatch.setattr(sheet_index, "resolve_window", lambda *a, **k: [("лист", "1"), ("следующий", "2")])
+    monkeypatch.setattr(gsheets, "fetch_sheet_csv", fetch)
+    monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
+    store = SnapshotStore(tmp_path)
+    refresher = Refresher(store, tmp_path)
+    assert refresher.refresh(today=TODAY)
+    texts["лист"] = cell_replace(fixture_csv, a_teacher(fixture_csv), "Смит А. А.")
+    assert refresher.refresh(today=TODAY)
+    assert "Смит А. А." in store.teachers.names.values()
+    assert refresher.status == "ok"
+    assert not refresher.refresh(today=dt.date(2026, 9, 14))
+    assert refresher.status == "stale"
 
 
 def test_next_sheet_with_a_format_error_is_left_out_with_an_alarm(

@@ -134,7 +134,7 @@ class Reminders:
                     continue
                 fresh = now_plan.get(number)
                 if fresh is not None:
-                    if all(fresh.get(f) == old_alarm.get(f) for f in ("title", "text", "join")):
+                    if all(fresh.get(f) == old_alarm.get(f) for f in ("title", "text", "join", "end")):
                         continue
                     data = _reminder(sub, fresh, ms(fresh["start"]), ms(fresh["end"]))
                     end = fresh["end"]

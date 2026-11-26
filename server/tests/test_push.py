@@ -177,6 +177,38 @@ def test_evening_digest_goes_once_at_its_minute(tmp_path, snapshots):
     assert not [j for j in again.sent if j.message["notification"]["data"]["t"] == "digest"]
 
 
+def test_late_digest_after_midnight_uses_the_day_that_just_started(tmp_path, snapshots):
+    before, bt, _, _, day, _ = snapshots
+    push = Recorder(tmp_path, _vapid())
+    push.subscribe(subscription.parse_subscription(
+        _body(id="isp-924-2", changes=False, remind=0, digest=1439)), day)
+    restarted = Recorder(tmp_path, _vapid())
+    restarted.remind(before, bt, now=dt.datetime(2026, 9, 8, 0, 1))
+    (job,) = restarted.sent
+    note = job.message["notification"]
+    assert note["title"].startswith("Сегодня к ")
+    assert note["data"]["day"] == str(day)
+
+
+def test_digest_not_queued_is_retried_after_restart(tmp_path, snapshots, monkeypatch):
+    before, bt, _, _, day, _ = snapshots
+    push = Recorder(tmp_path, _vapid())
+    push.subscribe(subscription.parse_subscription(
+        _body(id="isp-924-2", changes=False, remind=0, digest=1200)), day)
+    due = dt.datetime(2026, 9, 7, 20, 0)
+
+    def fail(jobs):
+        raise RuntimeError("очередь недоступна")
+
+    monkeypatch.setattr(push, "_dispatch", fail)
+    with pytest.raises(RuntimeError):
+        push.remind(before, bt, now=due)
+    restarted = Recorder(tmp_path, _vapid())
+    restarted.remind(before, bt, now=due + dt.timedelta(minutes=1))
+    (job,) = restarted.sent
+    assert job.message["notification"]["data"]["t"] == "digest"
+
+
 def test_after_refresh_tells_only_subscribers_of_that_group(tmp_path, snapshots):
     before, bt, after, at, day, first = snapshots
     push = Recorder(tmp_path, _vapid())
@@ -312,6 +344,20 @@ def test_reminder_of_cancelled_lesson_is_replaced_for_those_without_changes(tmp_
     assert [j.message["notification"]["tag"] for j in push.sent] == ["changes"]
 
 
+def test_reminder_is_rewritten_when_only_the_end_time_changes(tmp_path, snapshots):
+    before, bt, _, _, day, _ = snapshots
+    push, first = _reminded(tmp_path, before, bt, day)
+    moved = copy.deepcopy(before)
+    number = str(first["number"])
+    new_end = first["end"] + dt.timedelta(minutes=15)
+    moved.bells[day] = {number: (first["start"].strftime("%H:%M"), new_end.strftime("%H:%M"))}
+    push.after_refresh(before, bt, moved, bt, day)
+    (job,) = push.sent
+    assert dt.datetime.fromtimestamp(job.message["notification"]["data"]["end"] / 1000, dt.UTC) == (
+        new_end - dt.timedelta(hours=7)
+    ).replace(tzinfo=dt.UTC)
+
+
 def test_reminder_is_rewritten_when_room_changes_and_left_after_the_lesson(tmp_path, snapshots):
     before, bt, _, _, day, _ = snapshots
     from whensclass.domain.teachers import build_index
@@ -409,7 +455,9 @@ def test_gone_group_gets_one_notice_then_is_dropped(tmp_path, snapshots, monkeyp
     push._check(after, at, day, fresh=True)
     assert [j.message["notification"]["title"] for j in push.sent] == ["Группы больше нет в таблице"]
     # Служба уже ждала час — страница не ждёт своего (main.js, ?gone=1).
-    assert push.sent[0].message["notification"]["navigate"].endswith("/?gone=1")
+    note = push.sent[0].message["notification"]
+    assert note["navigate"].endswith("/?gone=1&who=group%3Aisp-924-9")
+    assert note["data"]["who"] == "group:isp-924-9"
     clock[0] += service.CHECK_EVERY
     push._check(after, at, day, fresh=True)
     assert len(push.sent) == 1, "одно уведомление, не каждые десять минут"
