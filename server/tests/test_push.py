@@ -11,7 +11,7 @@ import datetime as dt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from whensclass.push import changes, digest, service, subscription, webpush
+from whensclass.push import changes, delivery, digest, service, subscription, webpush
 from whensclass.push.webpush import b64encode
 
 # --- подписки ------------------------------------------------------------------
@@ -209,6 +209,35 @@ def test_digest_not_queued_is_retried_after_restart(tmp_path, snapshots, monkeyp
     assert job.message["notification"]["data"]["t"] == "digest"
 
 
+@pytest.mark.parametrize("hour, minute", [(20, 0), (23, 59)])
+def test_digest_retries_only_the_missed_recipient_without_restart(tmp_path, snapshots, monkeypatch, hour, minute):
+    before, bt, _, _, day, _ = snapshots
+    push = Recorder(tmp_path, _vapid())
+    for endpoint in ("https://web.push.apple.com/abc", "https://web.push.apple.com/other"):
+        push.subscribe(subscription.parse_subscription(
+            _body(endpoint=endpoint, id="isp-924-2", changes=False, remind=0, digest=hour * 60 + minute)), day)
+    push.sent.clear()
+    due = dt.datetime(2026, 9, 7, hour, minute)
+    dispatch = push._dispatch
+
+    def fail_second(jobs):
+        if push.sent:
+            raise RuntimeError("очередь недоступна")
+        dispatch(jobs)
+
+    push.remind(before, bt, now=due - dt.timedelta(minutes=1))
+    monkeypatch.setattr(push, "_dispatch", fail_second)
+    with pytest.raises(RuntimeError):
+        push.remind(before, bt, now=due)
+    monkeypatch.setattr(push, "_dispatch", dispatch)
+    push.remind(before, bt, now=due + dt.timedelta(minutes=2))
+    assert [job.sub["endpoint"] for job in push.sent] == [
+        "https://web.push.apple.com/abc", "https://web.push.apple.com/other",
+    ]
+    expected = "Сегодня к " if hour == 23 else "Завтра к "
+    assert push.sent[1].message["notification"]["title"].startswith(expected)
+
+
 def test_after_refresh_tells_only_subscribers_of_that_group(tmp_path, snapshots):
     before, bt, after, at, day, first = snapshots
     push = Recorder(tmp_path, _vapid())
@@ -344,18 +373,41 @@ def test_reminder_of_cancelled_lesson_is_replaced_for_those_without_changes(tmp_
     assert [j.message["notification"]["tag"] for j in push.sent] == ["changes"]
 
 
-def test_reminder_is_rewritten_when_only_the_end_time_changes(tmp_path, snapshots):
+@pytest.mark.parametrize("changes_on", [False, True])
+@pytest.mark.parametrize(("shift", "checked"), [(15, -10), (15, 5), (-15, -10)])
+def test_reminder_is_rewritten_when_only_the_end_time_changes(
+    tmp_path, snapshots, monkeypatch, changes_on, shift, checked,
+):
     before, bt, _, _, day, _ = snapshots
-    push, first = _reminded(tmp_path, before, bt, day)
+    push, first = _reminded(tmp_path, before, bt, day, changes_on=changes_on)
     moved = copy.deepcopy(before)
     number = str(first["number"])
-    new_end = first["end"] + dt.timedelta(minutes=15)
+    new_end = first["end"] + dt.timedelta(minutes=shift)
+    now = first["end"] + dt.timedelta(minutes=checked)
+    push.clock = lambda: now
     moved.bells[day] = {number: (first["start"].strftime("%H:%M"), new_end.strftime("%H:%M"))}
     push.after_refresh(before, bt, moved, bt, day)
     (job,) = push.sent
     assert dt.datetime.fromtimestamp(job.message["notification"]["data"]["end"] / 1000, dt.UTC) == (
         new_end - dt.timedelta(hours=7)
     ).replace(tzinfo=dt.UTC)
+    deadline = first["end"] if new_end <= now else new_end
+    assert dt.datetime.fromtimestamp(job.deadline, dt.UTC) == (deadline - dt.timedelta(hours=7)).replace(tzinfo=dt.UTC)
+    if new_end <= now:
+        note = job.message["notification"]
+        assert note["title"].startswith("Пара закончилась — ")
+        assert "start" not in note["data"] and "join" not in note["data"]
+    sent = []
+
+    def send(_client, _vapid, _endpoint, _key, _auth, message, _ttl, **_options):
+        sent.append(message)
+        return webpush.Result(201)
+
+    now_utc = (now - dt.timedelta(hours=7)).replace(tzinfo=dt.UTC)
+    monkeypatch.setattr(delivery.time, "time", now_utc.timestamp)
+    monkeypatch.setattr(webpush, "send", send)
+    push._deliver(job, attempt=0)
+    assert sent == [job.message]
 
 
 def test_reminder_is_rewritten_when_room_changes_and_left_after_the_lesson(tmp_path, snapshots):

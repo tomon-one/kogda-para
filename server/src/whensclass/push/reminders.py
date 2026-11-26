@@ -44,7 +44,6 @@ class Reminders:
         since = self._last_remind
         if since is None or since.date() != today or since >= now:
             since = now - dt.timedelta(minutes=CATCH_UP_MINUTES)
-        self._last_remind = now
         if self._reminded_day != today.isoformat():
             self._reminded = set()
             self._reminded_day = today.isoformat()
@@ -77,22 +76,23 @@ class Reminders:
             self._save_reminded()
             self._dispatch(jobs)
         self._digest(payload_for, self._snapshot_subs(), now, since, today)
+        # При отказе очереди следующая минута повторит окно; отметки сохраняют уже поставленное.
+        self._last_remind = now
 
     def _rewrite_reminders(self, before, after, today: dt.date) -> None:
         """Ушедшее сегодня напоминание о паре, которую потом отменили или
         перенесли, — переписать, как приложение переписывает своё.
 
-        Только тем, кто без «изменений»: у остальных напоминание закрывает
-        строка об изменении (sw.js). Молча снять уведомление браузер не даёт —
-        на его месте встаёт новое: прежнее закрывает сервис-воркер.
+        Строка об изменении (sw.js) закрывает прежнее напоминание, но правка
+        только времени окончания такой строки не даёт. Молча снять уведомление
+        браузер не даёт: на его месте встаёт новое.
         """
         now = self.clock().replace(tzinfo=None)
         with self._lock:
             reminded = set(self._reminded) if self._reminded_day == today.isoformat() else set()
         if not reminded:
             return
-        subs = [s for s in self._snapshot_subs()
-                if s.get("remind") and not s.get("changes") and not s.get("gone")]
+        subs = [s for s in self._snapshot_subs() if s.get("remind") and not s.get("gone")]
         zone = zoneinfo.ZoneInfo(settings.timezone)
 
         def ms(moment: dt.datetime) -> int:
@@ -130,22 +130,36 @@ class Reminders:
             was, now_plan, standing = plan
             for number in numbers:
                 old_alarm = was.get(number)
-                if old_alarm is None or old_alarm["end"] <= now:
+                if old_alarm is None:
                     continue
                 fresh = now_plan.get(number)
+                old_end = old_alarm["end"]
                 if fresh is not None:
-                    if all(fresh.get(f) == old_alarm.get(f) for f in ("title", "text", "join", "end")):
-                        continue
-                    data = _reminder(sub, fresh, ms(fresh["start"]), ms(fresh["end"]))
+                    same_content = all(fresh.get(f) == old_alarm.get(f) for f in ("title", "text", "join"))
                     end = fresh["end"]
-                elif number in standing:
+                    if same_content and end == old_end:
+                        continue
+                    if sub.get("changes") and not same_content:
+                        continue
+                    if end > now:
+                        deadline = end
+                        data = _reminder(sub, fresh, ms(fresh["start"]), ms(end))
+                    elif old_end > now:
+                        # До прежнего конца ещё может висеть уведомление с кнопкой «Войти».
+                        deadline = old_end
+                        data = message(sub, "lesson", f"Пара закончилась — {fresh['subject']}"[:MAX_LINE],
+                                       f"До {end:%H:%M}, {number} пара", {"end": ms(end), "n": number})
+                    else:
+                        continue
+                elif number in standing or sub.get("changes") or old_end <= now:
                     continue
                 else:
-                    end = old_alarm["end"]
+                    deadline = old_end
                     data = message(sub, "lesson", f"Пару отменили — {old_alarm['subject']}"[:MAX_LINE],
                                    f"{old_alarm['start']:%H:%M}, {number} пара",
-                                   {"end": ms(end), "n": number})
-                jobs.append(Job(sub, data, max(60, int((end - now).total_seconds())), deadline=ms(end) / 1000))
+                                   {"end": ms(old_end), "n": number})
+                jobs.append(Job(sub, data, max(60, int((deadline - now).total_seconds())),
+                                deadline=ms(deadline) / 1000))
         if jobs:
             log.info("напоминания переписаны: %d", len(jobs))
             self._dispatch(jobs)

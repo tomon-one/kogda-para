@@ -95,6 +95,43 @@ def test_future_fetch_failure_does_not_block_current_changes(tmp_path, sent, fix
     assert refresher.last_error == f"таблица не прочиталась: {type(error).__name__}"
 
 
+def test_published_future_sheet_survives_timeout_and_restart(tmp_path, sent, fixture_csv, monkeypatch):
+    future = _weeks_later(fixture_csv, 2)
+    texts = {"1": fixture_csv, "2": future}
+
+    def fetch(gid=None, title=None):
+        if texts[gid] is None:
+            raise httpx.ReadTimeout("не дождались ответа")
+        return texts[gid]
+
+    monkeypatch.setattr(sheet_index, "resolve_window", lambda *a, **k: [("лист", "1"), ("следующий", "2")])
+    monkeypatch.setattr(gsheets, "fetch_sheet_csv", fetch)
+    monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
+    store = SnapshotStore(tmp_path)
+    live = Refresher(store, tmp_path)
+    assert live.refresh(today=TODAY)
+    published = store.snapshot.for_sheet("следующий", "2")
+    assert published.total_lessons() > 0
+    texts["2"] = None
+    live.refresh(today=TODAY)
+    assert store.snapshot.for_sheet("следующий", "2") == published
+    texts["1"] = cell_replace(fixture_csv, a_teacher(fixture_csv), "Смит А. А.")
+
+    restarted = SnapshotStore(tmp_path)
+    assert restarted.load()
+    refresher = Refresher(restarted, tmp_path)
+    assert refresher.refresh(today=TODAY)
+    assert "Смит А. А." in restarted.teachers.names.values()
+    assert restarted.snapshot.for_sheet("следующий", "2") == published
+    assert not refresher.refresh(today=published.dates[0])
+    assert refresher.last_error == "таблица не прочиталась: ReadTimeout"
+    assert restarted.snapshot.for_sheet("следующий", "2") == published
+
+    texts["2"] = future
+    assert refresher.refresh(today=published.dates[0])
+    assert refresher.last_error is None
+
+
 def test_next_sheet_with_a_format_error_is_left_out_with_an_alarm(
     tmp_path, sent, fixture_csv, monkeypatch
 ):
