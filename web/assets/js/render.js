@@ -204,7 +204,9 @@ export function redrawRefresh() {
   var fresh = refreshButton(app);
   var focused = document.activeElement === old;
   old.parentNode.replaceChild(fresh, old);
-  if (focused) fresh.focus();
+  if (focused) {
+    try { fresh.focus({ preventScroll: true }); } catch (e) { fresh.focus(); }
+  }
 }
 
 /** Под шапкой прилипает полоска дней: высота шапки меняется и при смене ширины окна. */
