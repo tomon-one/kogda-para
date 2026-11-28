@@ -4,7 +4,7 @@
 import { h, actionLink, snackbar, copyText, icon } from './dom.js';
 import * as store from '../store.js';
 import { dayTitle, capitalize, weekday, addDays } from '../time.js';
-import { currentLessonNumber, dayBells, daySummary, daysWithGaps, freeDay, freeOwnDay, lessonTime, onlyAt, shortLabels, stateDayText, unreadNotes } from '../schedule.js';
+import { currentLessonNumber, dayBells, daySummary, daysWithGaps, freeDay, lessonTime, onlyAt, shortLabels, startsFreePair, stateDayText, unreadNotes } from '../schedule.js';
 import {
   dayCaption, dayImageLink, isCancelled, isKnownWebinar, isOnline, isWebLink, kindName, linkEnd, linkHost, onlineLabel,
   roomLabel, shortenName,
@@ -27,12 +27,12 @@ export function dayCards(schedule, now, before, beforeDay, byName) {
       list.appendChild(before);
       placed = true;
     }
-    var nextFree = freeOwnDay(days[i + 1], schedule.groupNames || []);
+    var freePairStart = startsFreePair(days, i, schedule.groupNames);
     // Новая неделя — тонкой строкой, а не ещё одной карточкой.
     if (i > 0 && startsNextWeek(days[i - 1].d, day.d)) {
       list.appendChild(h('div', { class: 'week-next' }, 'Следующая неделя'));
     }
-    list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], byName !== false, nextFree, group));
+    list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], byName !== false, freePairStart, group));
   });
   if (before && !placed) {
     if (days.length && beforeDay && days[days.length - 1].d < beforeDay) list.appendChild(before);
@@ -69,7 +69,7 @@ export function holidayNote(date) {
   return day >= '01-01' && day <= '01-08' ? '🎄 С Новым годом!' : null;
 }
 
-function dayCard(day, bells, now, teacher, groups, byName, nextFree, group) {
+function dayCard(day, bells, now, teacher, groups, byName, freePairStart, group) {
   var isToday = day.d === now.date;
   var past = day.d < now.date;
   var current = isToday ? currentLessonNumber(bells, day.d, now) : null;
@@ -102,7 +102,7 @@ function dayCard(day, bells, now, teacher, groups, byName, nextFree, group) {
   if (!lessons.length) {
     // График колледжа важнее шутки: «пар нет» в неделю сессии — неправда.
     if (!unknown) card.appendChild(h('p', { class: 'day-empty' },
-      stateDayText(day.st) || freeDay(day, teacher, nextFree, now)));
+      stateDayText(day.st) || freeDay(day, teacher, freePairStart, now)));
     return card;
   }
 

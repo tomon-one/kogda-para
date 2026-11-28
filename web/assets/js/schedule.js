@@ -288,16 +288,16 @@ export function stateDayText(state) {
 /**
  * Что написать в день без пар (freeDay в DayList.kt — правила одни).
  * Строка выбирается по дате. Воскресенье и день, которого в ответе нет, —
- * «Выходной». Студенту: следующий будний тоже пуст — «повезло дважды»,
+ * «Выходной». Студенту: первый из двух свободных — «повезло дважды»,
  * сегодня до полудня — про шторы; преподавателю — только прежние фразы.
  * `now` — {date, sec} (collegeNow).
  */
-export function freeDay(day, teacher, nextFree, now) {
+export function freeDay(day, teacher, freePairStart, now) {
   if (day.absent) return 'Выходной';
   if (!isDate(day.d)) return 'Пар нет';
   if (weekday(day.d) === 6) return 'Выходной';
   if (!teacher) {
-    if (nextFree) return 'Пар нет. Повезло дважды';
+    if (freePairStart) return 'Пар нет. Повезло дважды';
     if (now && now.date === day.d && now.sec < 12 * 3600) return 'Пар нет. Можно открыть шторы';
   }
   var phrases = teacher ? FREE : FREE.concat(FREE_STUDENT);
@@ -373,10 +373,20 @@ function othersOnly(lessons, groups) {
 
 /** День будний, пришёл с сервера и без своих пар — для «повезло дважды». */
 export function freeOwnDay(day, groups) {
-  if (!day || day.absent || day.un === 'missing' || !isDate(day.d) || weekday(day.d) === 6) return false;
+  if (!day || day.st || day.absent || day.un === 'missing' || !isDate(day.d) || weekday(day.d) === 6) return false;
   var lessons = day.l || [];
   if (!groups || !groups.length) return !lessons.length;
   return lessons.every(function (l) { return (l.slots || []).indexOf(0) < 0; });
+}
+
+/** Фраза подходит только к началу двухдневной паузы. */
+export function startsFreePair(days, index, groups) {
+  var date = days[index].d;
+  function free(offset) {
+    var day = days[index + offset];
+    return day && day.d === addDays(date, offset) && freeOwnDay(day, groups);
+  }
+  return !!(free(0) && free(1) && !free(-1) && !free(2));
 }
 
 /** Есть ли в сохранённом окне сегодняшний день. */

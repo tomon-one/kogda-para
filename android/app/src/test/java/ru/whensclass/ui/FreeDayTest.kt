@@ -8,7 +8,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.whensclass.data.DayDto
 import ru.whensclass.data.LessonDto
-import ru.whensclass.data.UnreadDay
 
 /** Что пишет день без пар: преподавателю — только прежние фразы. */
 class FreeDayTest {
@@ -17,8 +16,8 @@ class FreeDayTest {
 
     @Test
     fun `следующий будний тоже пуст — студенту одно, преподавателю прежнее`() {
-        assertEquals("Пар нет. Повезло дважды", freeDay(tuesday, nextFree = true))
-        assertTrue(freeDay(tuesday, teacher = true, nextFree = true) != "Пар нет. Повезло дважды")
+        assertEquals("Пар нет. Повезло дважды", freeDay(tuesday, freePairStart = true))
+        assertTrue(freeDay(tuesday, teacher = true, freePairStart = true) != "Пар нет. Повезло дважды")
     }
 
     @Test
@@ -31,7 +30,7 @@ class FreeDayTest {
 
     @Test
     fun `воскресенье — выходной всегда`() {
-        assertEquals("Выходной", freeDay("2026-10-04", nextFree = true))
+        assertEquals("Выходной", freeDay("2026-10-04", freePairStart = true))
     }
 
     @Test
@@ -50,12 +49,25 @@ class FreeDayTest {
     fun `непрочитанный день свободен только когда пары прежние`() {
         val kept = DayDto(date = "2026-09-30", unreadMark = "kept")
         val missing = DayDto(date = "2026-09-30", unreadMark = "missing")
-        val date = LocalDate.parse("2026-09-30")
         assertTrue(freeOwnDay(kept, emptyList()))
         assertFalse(freeOwnDay(missing, emptyList()))
-        // Виджет считает те же поля той же функцией — разойтись с экраном не может.
-        assertTrue(freeOwnDay(date, absent = false, unread = kept.unread, lessons = kept.lessons))
-        assertFalse(freeOwnDay(date, absent = false, unread = missing.unread, lessons = missing.lessons))
+        val day = DayDto(date = tuesday)
+        assertTrue(startsFreePair(tuesday, listOf(day, kept)))
+        assertFalse(startsFreePair(tuesday, listOf(day, missing)))
+    }
+
+    @Test
+    fun `дважды только в первый из двух свободных дней`() {
+        val days = listOf(DayDto(date = "2026-11-30")) + (1..5).map { DayDto(date = "2026-12-0$it") }
+        val pair = days.take(2)
+        assertTrue(startsFreePair(pair[0].date, pair))
+        assertFalse(startsFreePair(pair[1].date, pair))
+        assertTrue(days.none { startsFreePair(it.date, days) })
+        assertFalse(startsFreePair(days[0].date, listOf(days[0], days[2])))
+        for (state in listOf("practice", "session", "holidays")) {
+            val marked = days[1].copy(stateMark = state)
+            assertFalse(startsFreePair(days[0].date, listOf(days[0], marked)))
+        }
     }
 
     @Test
@@ -63,7 +75,7 @@ class FreeDayTest {
         val now = LocalDateTime.of(2026, 9, 29, 15, 0)
         val idle = "Непросто решить, чем занять свободный день, да?"
         assertEquals(idle, freeDay(tuesday, now = now, idle = true))
-        assertEquals(idle, freeDay(tuesday, nextFree = true, now = now, idle = true))
+        assertEquals(idle, freeDay(tuesday, freePairStart = true, now = now, idle = true))
         assertTrue(freeDay(tuesday, teacher = true, now = now, idle = true) != idle)
         assertTrue(freeDay("2026-09-30", now = now, idle = true) != idle)
         assertTrue(freeDay(tuesday, now = now) != idle)

@@ -297,7 +297,7 @@ fun ScheduleDays(
             DayCard(
                 day, schedule.bellsOf(day), now, teacher = schedule.isTeacher,
                 groups = schedule.groupNames, groupsByName = groupsByName, subjects = subjects,
-                nextFree = days.getOrNull(index + 1)?.let { freeOwnDay(it, schedule.groupNames) } == true,
+                freePairStart = startsFreePair(day.date, days, schedule.groupNames),
                 idle = idle,
                 onImage = onImage,
                 compact = tight,

@@ -134,8 +134,7 @@ fun ScheduleWidgetContent(
                 // График колледжа важнее шутки: в неделю сессии «пар нет» — неправда.
                 today.state?.let { ru.whensclass.ui.stateDayText(it) } ?: ru.whensclass.ui.freeDay(
                     day.toString(), schedule.isTeacher,
-                    nextFree = schedule.days.firstOrNull { it.date == day.plusDays(1).toString() }
-                        ?.let { ru.whensclass.ui.freeOwnDay(it, schedule.groupNames) } == true,
+                    freePairStart = ru.whensclass.ui.startsFreePair(day.toString(), schedule.days, schedule.groupNames),
                     // Время — как на экране: «до полудня» своя фраза (к полудню виджет
                     // перерисовывается, MidnightUpdater); простоя экрана виджет не знает.
                     now = collegeNow(),

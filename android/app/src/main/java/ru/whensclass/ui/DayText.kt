@@ -140,8 +140,8 @@ private fun joinNames(names: List<String>): String {
 internal fun freeDay(
     date: String,
     teacher: Boolean = false,
-    /** Следующий день — будний, пришёл с сервера и тоже без своих пар. */
-    nextFree: Boolean = false,
+    /** Первый из двух свободных дней подряд. */
+    freePairStart: Boolean = false,
     now: java.time.LocalDateTime? = null,
     /** Экран открыт [IDLE_MILLIS] без касаний. */
     idle: Boolean = false,
@@ -153,7 +153,7 @@ internal fun freeDay(
     // Преподавателю — только прежние фразы: новые пишутся студенту.
     if (!teacher) {
         if (idle && now != null && now.toLocalDate() == day) return "Непросто решить, чем занять свободный день, да?"
-        if (nextFree) return "Пар нет. Повезло дважды"
+        if (freePairStart) return "Пар нет. Повезло дважды"
         if (now != null && now.toLocalDate() == day && now.hour < 12) return "Пар нет. Можно открыть шторы"
     }
     val phrases = if (teacher) FREE else FREE + FREE_STUDENT
@@ -195,12 +195,18 @@ internal fun daySummary(lessons: List<LessonDto>, groups: List<String>, bells: M
 internal fun freeOwnDay(day: DayDto, groups: List<String>): Boolean {
     val date = runCatching { LocalDate.parse(day.date) }.getOrNull() ?: return false
     val own = if (groups.isEmpty()) day.lessons.isEmpty() else day.lessons.none { 0 in it.slots }
-    return freeOwnDay(date, day.absent, day.unread, own)
+    return day.state == null && freeOwnDay(date, day.absent, day.unread, own)
 }
 
-/** То же для виджета: снимок там — только своя группа, чужих пар в дне нет. */
-internal fun freeOwnDay(date: LocalDate, absent: Boolean, unread: UnreadDay?, lessons: List<LessonDto>): Boolean =
-    freeOwnDay(date, absent, unread, lessons.isEmpty())
+/** Фраза подходит только к началу двухдневной паузы. */
+internal fun startsFreePair(date: String, days: List<DayDto>, groups: List<String> = emptyList()): Boolean {
+    val day = runCatching { LocalDate.parse(date) }.getOrNull() ?: return false
+    fun free(offset: Long): Boolean {
+        val target = day.plusDays(offset).toString()
+        return days.firstOrNull { it.date == target }?.let { freeOwnDay(it, groups) } == true
+    }
+    return free(0) && free(1) && !free(-1) && !free(2)
+}
 
 private fun freeOwnDay(date: LocalDate, absent: Boolean, unread: UnreadDay?, own: Boolean): Boolean =
     own && !absent && unread != UnreadDay.MISSING && date.dayOfWeek != DayOfWeek.SUNDAY

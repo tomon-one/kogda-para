@@ -13,7 +13,7 @@ import {
 import {
   coversDay,
   bellsOn, cleanSchedule, combineGroups, currentLessonNumber, dayBells, dayIndex, daySummary, openingDay, daysWithGaps, freeDay, freeOwnDay,
-  stateDayText, stateWord, teacherNow,
+  startsFreePair, stateDayText, stateWord, teacherNow,
   lessonTime, ownOnly,
   onlyAt, shortLabels, subgroupsOf, subjectRows, unreadNotes, windowMark,
 } from '../assets/js/schedule.js';
@@ -345,6 +345,17 @@ test('свободный день', () => {
   assert.equal(freeDay({ d: '2026-09-29', l: [] }, false, false, morning), 'Пар нет. Можно открыть шторы');
   assert.notEqual(freeDay({ d: '2026-09-29', l: [] }, false, false, { date: '2026-09-29', sec: 13 * 3600 }),
     'Пар нет. Можно открыть шторы');
+});
+
+test('«повезло дважды» только в первый из двух свободных дней', () => {
+  const days = ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05']
+    .map(d => ({ d, l: [] }));
+  assert.deepEqual(days.slice(0, 2).map((day, i, pair) => startsFreePair(pair, i)), [true, false]);
+  assert.equal(days.some((day, i) => startsFreePair(days, i)), false);
+  assert.equal(startsFreePair([days[0], days[2]], 0), false);
+  for (const st of ['practice', 'session', 'holidays']) {
+    assert.equal(startsFreePair([days[0], { ...days[1], st }], 0), false);
+  }
 });
 
 test('календарный график: поле st переживает чистку ответа', () => {

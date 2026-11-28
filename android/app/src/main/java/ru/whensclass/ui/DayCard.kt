@@ -44,8 +44,7 @@ internal fun DayCard(
     groupsByName: Boolean = true,
     /** Как показывать названия предметов. */
     subjects: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
-    /** Следующий день — будний и тоже без своих пар ([freeOwnDay]). */
-    nextFree: Boolean = false,
+    freePairStart: Boolean = false,
     /** Экран давно не трогали ([IDLE_MILLIS]). */
     idle: Boolean = false,
     /** Картинка дня в чат; null — кнопки нет. */
@@ -112,7 +111,7 @@ internal fun DayCard(
                 Text(
                     // График колледжа важнее шутки: «пар нет» в неделю сессии — неправда.
                     day.state?.let(::stateDayText)
-                        ?: if (day.absent) absentDay(day.date) else freeDay(day.date, teacher, nextFree, now, idle),
+                        ?: if (day.absent) absentDay(day.date) else freeDay(day.date, teacher, freePairStart, now, idle),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
