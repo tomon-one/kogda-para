@@ -6,6 +6,18 @@ import androidx.core.content.FileProvider
 import java.io.IOException
 import ru.whensclass.data.DayDto
 import ru.whensclass.data.HttpFailure
+import ru.whensclass.data.ScheduleDto
+
+/** Своя группа первой; если своих пар нет, берём первую выбранную с парами. */
+internal fun dayShareSlot(schedule: ScheduleDto, day: DayDto): Int? {
+    if (schedule.isTeacher) return null
+    val slots = if (schedule.groupIds.isEmpty()) 0..0 else schedule.groupIds.indices
+    return slots.firstOrNull { slot ->
+        (schedule.groupIds.isEmpty() || schedule.groupIds[slot] != null) && day.lessons.any {
+            !it.isCancelled && (slot in it.slots || (slot == 0 && it.slots.isEmpty()))
+        }
+    }
+}
 
 /**
  * Отправить картинку дня в чат: системное «Поделиться» с файлом кадра и подписью дня.
@@ -27,9 +39,8 @@ internal fun shareDayImage(context: Context, file: java.io.File, text: String? =
  * Подпись к картинке: первой строкой — во сколько начинаются и кончаются пары по звонкам дня,
  * дальше только пары со ссылкой. Диктор чата читает это, не разглядывая картинку.
  */
-internal fun dayShareText(day: DayDto, bells: Map<String, List<String>>): String? {
-    // Свои пары дня: чужие подгруппы и отменённые в подпись не идут.
-    val own = day.lessons.filter { !it.isCancelled && (it.slots.isEmpty() || 0 in it.slots) }
+internal fun dayShareText(day: DayDto, bells: Map<String, List<String>>, slot: Int = 0): String? {
+    val own = day.lessons.filter { !it.isCancelled && (slot in it.slots || (slot == 0 && it.slots.isEmpty())) }
     if (own.isEmpty()) return null
     val lines = mutableListOf<String>()
     val from = bells[own.minOf { it.number }.toString()]?.getOrNull(0)?.takeIf { it.isNotBlank() }

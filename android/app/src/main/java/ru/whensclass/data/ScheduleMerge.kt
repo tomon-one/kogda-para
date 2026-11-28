@@ -61,6 +61,7 @@ fun combineGroups(main: ScheduleDto, extras: List<Pair<String, ScheduleDto?>>): 
         .sortedBy { it.date }
     return main.copy(
         groupNames = names,
+        groupIds = listOf(main.groupId) + extras.map { it.second?.groupId },
         days = days.map { day ->
             val rows = day.lessons.map { it.copy(slots = listOf(0)) }.toMutableList()
             theirs.forEachIndexed { index, byDate ->

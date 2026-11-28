@@ -51,7 +51,8 @@ internal fun DayCard(
     /** Экран давно не трогали ([IDLE_MILLIS]). */
     idle: Boolean = false,
     /** Картинка дня в чат; null — кнопки нет. */
-    onImage: ((String) -> Unit)? = null,
+    onImage: (() -> Unit)? = null,
+    imageGroup: String? = null,
     /** Компактный вид: отступы меньше, пары теснее. */
     compact: Boolean = false,
 ) {
@@ -86,9 +87,8 @@ internal fun DayCard(
                 date?.let { formatDayTitle(it, today) } ?: day.date, isToday, past, daySummary(day.lessons, groups, bells),
                 bottom = if (shownNotes.isEmpty() && !compact) 8.dp else 4.dp,
                 chips = listOfNotNull(day.state?.let(::stateDayText), "Не прочитан".takeIf { day.unread != null }),
-                // У дня без пар картинка ни о чём — кнопки нет.
-                onImage = onImage?.takeIf { day.lessons.any { lesson -> !lesson.isCancelled && (groups.isEmpty() || 0 in lesson.slots) } }
-                    ?.let { share -> { share(day.date) } },
+                onImage = onImage,
+                imageGroup = imageGroup,
                 compact = compact,
             )
 
@@ -176,6 +176,7 @@ private fun DayHeader(
     chips: List<String> = emptyList(),
     /** Картинка дня в чат: null — кнопки нет. */
     onImage: (() -> Unit)? = null,
+    imageGroup: String? = null,
     /** Компактный вид: шапка дня ниже. */
     compact: Boolean = false,
 ) {
@@ -210,7 +211,7 @@ private fun DayHeader(
                 ) {
                     Icon(
                         Icons.Filled.Share,
-                        contentDescription = "Поделиться расписанием дня",
+                        contentDescription = imageGroup?.let { "Поделиться расписанием $it" } ?: "Поделиться расписанием дня",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp),
                     )

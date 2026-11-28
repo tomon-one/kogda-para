@@ -6,7 +6,7 @@ import * as api from './api.js';
 import * as store from './store.js';
 import { collegeNow, weekStart } from './time.js';
 import { STATUS_UNREACHABLE, expectGone as recordGoneHint, gone, health, isNotFound, noteExtraNotFound, noteNotFound, noteUnreachable, online, putServerState, serverState } from './server.js';
-import { DAYS, MAX_GROUPS, bellsOn, cleanSchedule, combineGroups, coversDay, openingDay, ownOnly, windowMark } from './schedule.js';
+import { DAYS, MAX_GROUPS, bellsOn, cleanSchedule, combineGroups, coversDay, openingDay, ownOnly, rememberSubjects, windowMark } from './schedule.js';
 
 // Списки и закреплённые — в catalog.js, состояние сервера и пропажи — в
 // server.js; наружу всё отсюда.
@@ -68,6 +68,10 @@ function subject() {
 }
 
 function dropSchedule() {
+  var previous = store.get('schedule');
+  if (previous) {
+    try { saveSubjectCatalog([cleanSchedule(previous)]); } catch (e) { /* испорченный снимок */ }
+  }
   store.remove('schedule');
   store.remove('gen');
   store.remove('fetchedAt');
@@ -214,6 +218,13 @@ function extraSchedules() {
   return out;
 }
 
+function saveSubjectCatalog(schedules) {
+  var days = [];
+  schedules.forEach(function (schedule) { if (schedule) days = days.concat(schedule.days || []); });
+  var catalog = rememberSubjects(store.get('subjectCatalog'), days);
+  if (JSON.stringify(catalog) !== store.raw('subjectCatalog')) store.set('subjectCatalog', catalog);
+}
+
 /**
  * Для экрана: своё расписание вместе с парами остальных групп. Пропавшая из
  * таблицы держит место в значках, но её прежних пар не показываем: они могли
@@ -261,6 +272,9 @@ function collectExtras(requests, serverOk) {
 /** Записать ответы остальных: переименования, пропажи, снимки. */
 function writeExtras(answers) {
   var schedules = store.get('extraSchedules') || {};
+  var previous = extraSchedules();
+  saveSubjectCatalog(Object.keys(previous).map(function (id) { return previous[id]; })
+    .concat(answers.map(function (answer) { return answer.schedule; })));
   var list = extras().map(function (g) {
     var answer = answers.filter(function (a) { return a.group.id === g.id; })[0];
     if (!answer) return g;
@@ -402,6 +416,7 @@ function refreshOnce(force) {
             store.set(teacherMode ? 'teacher' : 'group', { id: fresh.g, name: fresh.gn });
           }
           if (answers.length) writeExtras(answers);
+          saveSubjectCatalog([saved(), fresh]);
           store.set('schedule', fresh);
           store.set('gen', fresh.gen);
           if (!answers.some(function (a) { return a.missed; })) {

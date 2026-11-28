@@ -15,7 +15,7 @@ import {
   bellsOn, cleanSchedule, combineGroups, currentLessonNumber, dayBells, dayIndex, daySummary, openingDay, daysWithGaps, freeDay, freeOwnDay,
   startsFreePair, stateDayText, stateWord, teacherNow,
   lessonTime, ownOnly,
-  onlyAt, shortLabels, subgroupsOf, subjectRows, unreadNotes, windowMark,
+  hasCredit, onlyAt, rememberSubjects, shortLabels, subgroupsOf, subjectRows, unreadNotes, windowMark, withoutCredit,
 } from '../assets/js/schedule.js';
 import { letterOf, lettered, matchesQuery } from '../assets/js/search.js';
 
@@ -245,13 +245,12 @@ test('таблица сокращений: зачётный вариант — �
   // Своё имя получают оба написания из таблицы.
   assert.deepEqual(rows[0].names, ['Экономика отрасли', 'Экономика отрасли ЗАЧЕТ']);
   assert.equal(rows[0].s, 'Экономика отрасли');
-  // Пометку «зачёт» в коротком имени не срезаем.
+  // В подсказке редактора только название предмета.
   assert.equal(rows[0].sn, 'экономика');
 
-  // Без написания без пометки пометка остаётся видимой в коротком имени.
   const onlyMarked = subjectRows([{ d: '2026-11-16', l: [{ n: 1, s: 'История ЗАЧЕТ', sn: 'История (зачёт)' }] }]);
   assert.equal(onlyMarked[0].s, 'История');
-  assert.equal(onlyMarked[0].sn, 'История (зачёт)');
+  assert.equal(onlyMarked[0].sn, 'История');
 
   // Строки по алфавиту, отменённого предмета нет.
   const many = subjectRows([{ l: [
@@ -259,6 +258,17 @@ test('таблица сокращений: зачётный вариант — �
   ] }]);
   assert.deepEqual(many.map((row) => row.s), ['Алгебра', 'Физика']);
   assert.deepEqual(subjectRows(null), []);
+});
+
+test('зачёт отдельно, прошлый предмет и сохранённое сокращение остаются в списке', () => {
+  const marked = { n: 1, s: 'История (зачёт)', sn: 'История (зачёт)' };
+  const catalog = rememberSubjects(null, [{ l: [marked] }]);
+  const rows = subjectRows([{ l: [{ n: 1, s: 'Физика' }] }], catalog, { 'География ЗАЧЕТ': 'Гео' });
+  assert.deepEqual(rows.map(row => row.s), ['География', 'История', 'Физика']);
+  assert.equal(rows[1].sn, 'История');
+  assert.equal(hasCredit(marked), true);
+  assert.equal(withoutCredit(marked.s), 'История');
+  assert.equal(hasCredit({ s: 'Подготовка к зачёту' }), false);
 });
 
 test('воскресенье внутри снимка — снимок свежий, за его краем — нет', () => {

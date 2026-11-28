@@ -1,6 +1,8 @@
 package ru.whensclass.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Короткие названия предметов: что показывать и как читаются свои. */
@@ -55,11 +57,22 @@ class SubjectsTest {
         val economy = lines.first { it.subject == "Экономика отрасли" }
         // Своё имя из строки пишется обоим вариантам — они и записаны в ней поимённо.
         assertEquals(listOf("Экономика отрасли", "Экономика отрасли ЗАЧЕТ"), economy.variants)
-        // Подсказка — от обычной пары; если без пометки предмета нет, пометка остаётся видимой.
+        // В подсказке только название предмета, даже если в расписании есть один зачёт.
         assertEquals("экономика", economy.short)
         val onlyMarked = subjectLines(listOf(LessonDto(1, "История ЗАЧЕТ", shortSubject = "История (зачёт)")))
         assertEquals("История", onlyMarked.single().subject)
-        assertEquals("История (зачёт)", onlyMarked.single().short)
+        assertEquals("История", onlyMarked.single().short)
+    }
+
+    @Test
+    fun `прошедший предмет и сохранённое своё имя остаются в редакторе`() {
+        val previous = rememberSubjects(emptyMap(), listOf(LessonDto(1, "История (зачёт)", shortSubject = "История (зачёт)")))
+        val lines = subjectLines(listOf(LessonDto(1, "Физика")), previous, mapOf("География ЗАЧЕТ" to "Гео"))
+        assertEquals(setOf("История", "Физика", "География"), lines.map { it.subject }.toSet())
+        assertEquals("История", lines.first { it.subject == "История" }.short)
+        assertTrue(LessonDto(1, "История (зачёт)").hasCredit)
+        assertFalse(LessonDto(1, "Подготовка к зачёту").hasCredit)
+        assertEquals("Гео", SubjectNames(custom = mapOf("География ЗАЧЕТ" to "Гео (зачёт)")).text(LessonDto(1, "География")))
     }
 
     @Test

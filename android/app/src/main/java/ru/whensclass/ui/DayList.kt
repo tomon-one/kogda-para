@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
+import ru.whensclass.data.DayDto
 import ru.whensclass.data.ScheduleDto
 import ru.whensclass.widget.collegeToday
 
@@ -78,7 +79,7 @@ fun ScheduleDays(
     /** Сюда список кладёт, чем листать его извне: строка над полоской (имя преподавателя) листает как сама полоска. */
     dragSink: androidx.compose.runtime.MutableState<((Float) -> Unit)?>? = null,
     /** Картинка дня в чат: null — кнопки нет (расписание преподавателя, чужой день). */
-    onImage: ((String) -> Unit)? = null,
+    onImage: ((DayDto, Int) -> Unit)? = null,
     /** Компактный вид: карточки теснее ([compactView]). */
     compact: Boolean? = null,
 ) {
@@ -287,6 +288,7 @@ fun ScheduleDays(
         verticalArrangement = Arrangement.spacedBy(if (tight) 8.dp else 12.dp),
     ) {
         days.forEachIndexed { index, day ->
+            val shareSlot = onImage?.let { dayShareSlot(schedule, day) }
             if (header != null && index == rows.headerAt) item(key = "header") { header() }
             item(key = day.date) {
             // На стыке недель — тихая строка: искать понедельник глазами не надо.
@@ -299,7 +301,8 @@ fun ScheduleDays(
                 groups = schedule.groupNames, groupsByName = groupsByName, subjects = subjects,
                 freePairStart = startsFreePair(day.date, days, schedule.groupNames),
                 idle = idle,
-                onImage = onImage,
+                onImage = if (onImage != null && shareSlot != null) ({ onImage(day, shareSlot) }) else null,
+                imageGroup = shareSlot?.takeIf { it > 0 }?.let { schedule.groupNames.getOrNull(it) },
                 compact = tight,
             )
             }

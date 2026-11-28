@@ -34,12 +34,17 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.whensclass.data.LessonDto
+import ru.whensclass.data.hasCredit
+import ru.whensclass.data.withoutCredit
 import ru.whensclass.widget.kindName
 import ru.whensclass.widget.onlineLabel
 import ru.whensclass.widget.roomLabel
@@ -127,7 +132,7 @@ internal fun LessonRow(
                 )
             }
             Text(
-                subject,
+                if (lesson.hasCredit) withoutCredit(subject) else subject,
                 // Перенос — по слогам с дефисом и по дефису в слове, а не посреди слова без знака.
                 style = MaterialTheme.typography.bodyLarge.copy(
                     // Компактно — на пункт меньше: строк в карточке помещается больше.
@@ -155,9 +160,18 @@ internal fun LessonRow(
             // Подпись группы — вместо преподавателя: в своём расписании преподавателю важно, кому читается пара.
             val who = lesson.groups?.let(::listOf) ?: lesson.teachers.map(::shortenName)
             // Тип занятия — через точку после последней подписи: рядом с длинным местом он висел бы посреди его строк.
-            val kind = kindName(lesson.kind)
-            val line = if (kind == null) who else if (who.isEmpty()) listOf(kind)
-            else who.dropLast(1) + "${who.last()} · $kind"
+            val kind = if (lesson.hasCredit) "Зачёт" else kindName(lesson.kind)
+            val kindColor = MaterialTheme.colorScheme.error
+            val line = (who.ifEmpty { if (kind == null) emptyList() else listOf("") }).mapIndexed { index, name ->
+                buildAnnotatedString {
+                    append(name)
+                    if (kind != null && index >= who.lastIndex) {
+                        if (name.isNotEmpty()) append(" · ")
+                        if (lesson.hasCredit) withStyle(SpanStyle(color = kindColor, fontWeight = FontWeight.SemiBold)) { append(kind) }
+                        else append(kind)
+                    }
+                }
+            }
             if (tight) {
                 // Тесно: место и подпись — одной строкой, а не столбиком; длинная переносится по словам.
                 FlowRow(
@@ -168,7 +182,12 @@ internal fun LessonRow(
                     place(Modifier)
                     if (line.isNotEmpty()) {
                         Text(
-                            line.joinToString(", "),
+                            buildAnnotatedString {
+                                line.forEachIndexed { index, label ->
+                                    if (index > 0) append(", ")
+                                    append(label)
+                                }
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

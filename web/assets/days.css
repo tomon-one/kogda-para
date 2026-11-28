@@ -132,16 +132,22 @@
 
 /* Таблица сокращений: полное название сверху, своё — полем под ним. */
 .subject-table { margin-top: 6px; }
-.subject-row { display: block; margin-top: 10px; }
+.subject-row {
+  display: block;
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--divider);
+  border-radius: 16px;
+}
 .subject-full {
   display: block;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
 }
 .subject-input {
   width: 100%;
-  margin-top: 4px;
+  margin-top: 6px;
   padding: 8px 10px;
   font: inherit;
   font-size: 14px;
@@ -154,7 +160,7 @@
 
 /* Кнопка сохранения внизу таблицы: пока правок нет — не нажимается и бледная. */
 .subject-table .action { width: 100%; margin-top: 12px; }
-.subject-table .action:disabled { opacity: 0.5; }
+.subject-table .action[hidden] { display: none; }
 
 .day-empty {
   padding: 0 16px 14px;
@@ -322,6 +328,7 @@
 .place.muted, .past .place, .foreign .place { color: var(--muted); }
 /* Строки по 16, как bodySmall в приложении. */
 .sub { font-size: 12px; line-height: 16px; color: var(--muted); }
+.lesson-credit { color: var(--primary); font-weight: 600; }
 .only-at { margin-bottom: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .cancel-note {
