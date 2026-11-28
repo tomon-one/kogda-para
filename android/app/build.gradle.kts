@@ -125,7 +125,7 @@ kotlin {
 }
 
 /** Попытка tested-сборки; см. комментарий у versionCode. */
-val TESTED_TRY = 10
+val TESTED_TRY = 11
 
 androidComponents {
     onVariants(selector().withBuildType("candidate")) { variant ->
