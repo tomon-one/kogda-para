@@ -3,8 +3,10 @@ package ru.whensclass.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -20,7 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -44,12 +46,12 @@ internal fun DayCard(
     groupsByName: Boolean = true,
     /** Как показывать названия предметов. */
     subjects: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
-    /** Следующий день — будний и тоже без своих пар ([freeOwnDay]). */
-    nextFree: Boolean = false,
+    freePairStart: Boolean = false,
     /** Экран давно не трогали ([IDLE_MILLIS]). */
     idle: Boolean = false,
     /** Картинка дня в чат; null — кнопки нет. */
-    onImage: ((String) -> Unit)? = null,
+    onImage: (() -> Unit)? = null,
+    imageGroup: String? = null,
     /** Компактный вид: отступы меньше, пары теснее. */
     compact: Boolean = false,
 ) {
@@ -77,21 +79,18 @@ internal fun DayCard(
                 date?.takeIf { isToday }?.let { holidayNote(it.monthValue, it.dayOfMonth) },
             )
             // Метки — в шапке дня (вариант А): и график, и непрочитанность видны сразу.
-            val ownUnreadShort = day.unread != null && day.unreadGroups.isEmpty()
+            val unknown = day.unread == UnreadDay.MISSING
+            // У своего пропущенного дня метки достаточно. Для сохранённых пар поясняем, почему они прежние.
+            val shownNotes = if (unknown && day.unreadGroups.isEmpty()) notes.drop(1) else notes
             DayHeader(
                 date?.let { formatDayTitle(it, today) } ?: day.date, isToday, past, daySummary(day.lessons, groups, bells),
-                bottom = if (notes.isEmpty()) (if (compact) 4.dp else 8.dp) else 4.dp,
+                bottom = if (shownNotes.isEmpty() && !compact) 8.dp else 4.dp,
                 chips = listOfNotNull(day.state?.let(::stateDayText), "Не прочитан".takeIf { day.unread != null }),
-                // У дня без пар картинка ни о чём — кнопки нет.
-                onImage = onImage?.takeIf { day.lessons.any { lesson -> !lesson.isCancelled && (groups.isEmpty() || 0 in lesson.slots) } }
-                    ?.let { share -> { share(day.date) } },
+                onImage = onImage,
+                imageGroup = imageGroup,
                 compact = compact,
             )
 
-            // Свой день не прочитан — «пар нет» тут было бы неправдой.
-            val unknown = day.unread == UnreadDay.MISSING
-            // Свой непрочитанный день без подробностей сказан меткой в шапке — строку не повторяем.
-            val shownNotes = if (day.unread != null && ownUnreadShort) notes.drop(1) else notes
             shownNotes.forEachIndexed { index, note ->
                 Text(
                     note,
@@ -112,7 +111,7 @@ internal fun DayCard(
                 Text(
                     // График колледжа важнее шутки: «пар нет» в неделю сессии — неправда.
                     day.state?.let(::stateDayText)
-                        ?: if (day.absent) absentDay(day.date) else freeDay(day.date, teacher, nextFree, now, idle),
+                        ?: if (day.absent) absentDay(day.date) else freeDay(day.date, teacher, freePairStart, now, idle),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
@@ -160,7 +159,6 @@ private fun DayChip(text: String) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
         modifier = Modifier
-            .padding(start = 8.dp)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(999.dp))
             .padding(horizontal = 8.dp, vertical = 2.dp),
     )
@@ -177,37 +175,42 @@ private fun DayHeader(
     chips: List<String> = emptyList(),
     /** Картинка дня в чат: null — кнопки нет. */
     onImage: (() -> Unit)? = null,
+    imageGroup: String? = null,
     /** Компактный вид: шапка дня ниже. */
     compact: Boolean = false,
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = if (compact) 8.dp else 12.dp, bottom = bottom)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                title.replaceFirstChar { it.uppercase() },
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = when {
-                    isToday -> MaterialTheme.colorScheme.primary
-                    past -> MaterialTheme.colorScheme.onSurfaceVariant
-                    else -> MaterialTheme.colorScheme.onSurface
-                },
-                // Чтецу — заголовок: по дням переходят жестом, как по заголовкам на сайте.
-                modifier = Modifier.weight(1f).semantics { heading() },
-            )
-            chips.forEach { DayChip(it) }
-            // Картинка дня у дня без пар ни о чём: кнопки нет. Поле — 32 dp, чтобы не растить строку
-            // с датой: у IconButton оно 48 dp.
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    title.replaceFirstChar { it.uppercase() },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = when {
+                        isToday -> MaterialTheme.colorScheme.primary
+                        past -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.semantics { heading() },
+                )
+                chips.forEach { DayChip(it) }
+            }
             if (onImage != null) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(androidx.compose.foundation.shape.CircleShape)
-                        .clickable(onClick = onImage),
+                        // Раскладка по высоте текста; clickable увеличивает область касания сам.
+                        .size(width = 44.dp, height = 24.dp)
+                        .clickable(role = Role.Button, onClick = onImage),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         Icons.Filled.Share,
-                        contentDescription = "Картинка дня в чат",
+                        contentDescription = imageGroup?.let { "Поделиться расписанием $it" } ?: "Поделиться расписанием дня",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp),
                     )

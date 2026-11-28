@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.net.InetSocketAddress
 import java.nio.file.Files
+import org.junit.Assert.assertThrows
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -121,6 +122,51 @@ class AppUpdateTest {
     fun `tested-сборка не ищет обновлений на GitHub`() {
         // Там только основные сборки — для tested это другое приложение.
         assertNull(ScheduleApi(dir, base, githubApi = base, channel = "tested").githubRelease())
+    }
+
+    @Test
+    fun `при сбое основного адреса читается расписание с резервного`() {
+        server.createContext("/v1/schedule/demo") { exchange ->
+            exchange.sendResponseHeaders(503, -1)
+            exchange.close()
+        }
+        server.createContext("/reserve/v1/schedule/demo") { exchange ->
+            val body = """{"g":"demo","gn":"Демо","gen":"2026-11-28T00:00:00Z"}""".toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        val backedUp = ScheduleApi(dir, base, fallbackBaseUrl = "$base/reserve")
+        assertEquals("Демо", backedUp.schedule("demo").groupName)
+
+        val wrong = server.createContext("/wrong/v1/schedule/demo") { exchange ->
+            val body = "<html>Страница</html>".toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        try {
+            val unavailable = ScheduleApi(dir.resolve("wrong"), base, fallbackBaseUrl = "$base/wrong")
+            assertEquals(503, assertThrows(HttpFailure::class.java) { unavailable.schedule("demo") }.code)
+        } finally {
+            server.removeContext(wrong)
+        }
+    }
+
+    @Test
+    fun `резерв не подменяет ответ о пропавшей группе и канал обновления`() {
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        server.createContext("/reserve/") { exchange ->
+            attempts.incrementAndGet()
+            exchange.sendResponseHeaders(500, -1)
+            exchange.close()
+        }
+        server.createContext("/v1/app") { exchange ->
+            exchange.sendResponseHeaders(503, -1)
+            exchange.close()
+        }
+        val backedUp = ScheduleApi(dir, base, fallbackBaseUrl = "$base/reserve")
+        assertEquals(404, assertThrows(HttpFailure::class.java) { backedUp.schedule("missing") }.code)
+        assertEquals(503, assertThrows(HttpFailure::class.java) { backedUp.release() }.code)
+        assertEquals(0, attempts.get())
     }
 
     @Test

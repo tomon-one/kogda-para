@@ -13,9 +13,9 @@ import {
 import {
   coversDay,
   bellsOn, cleanSchedule, combineGroups, currentLessonNumber, dayBells, dayIndex, daySummary, openingDay, daysWithGaps, freeDay, freeOwnDay,
-  stateDayText, stateWord, teacherNow,
+  startsFreePair, stateDayText, stateWord, teacherNow,
   lessonTime, ownOnly,
-  onlyAt, shortLabels, subgroupsOf, subjectRows, unreadNotes, windowMark,
+  hasCredit, onlyAt, rememberSubjects, shortLabels, subgroupsOf, subjectRows, unreadNotes, windowMark, withoutCredit,
 } from '../assets/js/schedule.js';
 import { letterOf, lettered, matchesQuery } from '../assets/js/search.js';
 
@@ -245,13 +245,12 @@ test('таблица сокращений: зачётный вариант — �
   // Своё имя получают оба написания из таблицы.
   assert.deepEqual(rows[0].names, ['Экономика отрасли', 'Экономика отрасли ЗАЧЕТ']);
   assert.equal(rows[0].s, 'Экономика отрасли');
-  // Пометку «зачёт» в коротком имени не срезаем.
+  // В подсказке редактора только название предмета.
   assert.equal(rows[0].sn, 'экономика');
 
-  // Без написания без пометки пометка остаётся видимой в коротком имени.
   const onlyMarked = subjectRows([{ d: '2026-11-16', l: [{ n: 1, s: 'История ЗАЧЕТ', sn: 'История (зачёт)' }] }]);
   assert.equal(onlyMarked[0].s, 'История');
-  assert.equal(onlyMarked[0].sn, 'История (зачёт)');
+  assert.equal(onlyMarked[0].sn, 'История');
 
   // Строки по алфавиту, отменённого предмета нет.
   const many = subjectRows([{ l: [
@@ -259,6 +258,17 @@ test('таблица сокращений: зачётный вариант — �
   ] }]);
   assert.deepEqual(many.map((row) => row.s), ['Алгебра', 'Физика']);
   assert.deepEqual(subjectRows(null), []);
+});
+
+test('зачёт отдельно, прошлый предмет и сохранённое сокращение остаются в списке', () => {
+  const marked = { n: 1, s: 'История (зачёт)', sn: 'История (зачёт)' };
+  const catalog = rememberSubjects(null, [{ l: [marked] }]);
+  const rows = subjectRows([{ l: [{ n: 1, s: 'Физика' }] }], catalog, { 'География ЗАЧЕТ': 'Гео' });
+  assert.deepEqual(rows.map(row => row.s), ['География', 'История', 'Физика']);
+  assert.equal(rows[1].sn, 'История');
+  assert.equal(hasCredit(marked), true);
+  assert.equal(withoutCredit(marked.s), 'История');
+  assert.equal(hasCredit({ s: 'Подготовка к зачёту' }), false);
 });
 
 test('воскресенье внутри снимка — снимок свежий, за его краем — нет', () => {
@@ -345,6 +355,17 @@ test('свободный день', () => {
   assert.equal(freeDay({ d: '2026-09-29', l: [] }, false, false, morning), 'Пар нет. Можно открыть шторы');
   assert.notEqual(freeDay({ d: '2026-09-29', l: [] }, false, false, { date: '2026-09-29', sec: 13 * 3600 }),
     'Пар нет. Можно открыть шторы');
+});
+
+test('«повезло дважды» только в первый из двух свободных дней', () => {
+  const days = ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05']
+    .map(d => ({ d, l: [] }));
+  assert.deepEqual(days.slice(0, 2).map((day, i, pair) => startsFreePair(pair, i)), [true, false]);
+  assert.equal(days.some((day, i) => startsFreePair(days, i)), false);
+  assert.equal(startsFreePair([days[0], days[2]], 0), false);
+  for (const st of ['practice', 'session', 'holidays']) {
+    assert.equal(startsFreePair([days[0], { ...days[1], st }], 0), false);
+  }
 });
 
 test('календарный график: поле st переживает чистку ответа', () => {

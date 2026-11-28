@@ -10,7 +10,13 @@ import kotlinx.serialization.json.JsonObject
 // ScheduleStore: остальные группы — список, их расписания и пропажи.
 
 suspend fun ScheduleStore.putExtraSchedules(body: String) {
-    context.dataStore.edit { it[KEY_EXTRA_SCHEDULES] = body }
+    context.dataStore.edit { prefs ->
+        val schedules = listOfNotNull(prefs[KEY_EXTRA_SCHEDULES], body).flatMap { text ->
+            runCatching { json.decodeFromString<Map<String, ScheduleDto>>(text) }.getOrNull()?.values.orEmpty()
+        }
+        rememberSubjectCatalog(prefs, schedules)
+        prefs[KEY_EXTRA_SCHEDULES] = body
+    }
 }
 
 /** Группу переименовали: сервер ответил за неё под новым id. */

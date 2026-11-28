@@ -5,11 +5,11 @@
 
 import { h, icon, actionButton, actionLink, externalLink, snackbar, standalone, isIos, isAndroid, dialog, copyText, section } from './dom.js';
 import { sheetLink } from '../format.js';
-import { MAX_GROUPS, shortLabels, subgroupsOf, subjectRows } from '../schedule.js';
+import { MAX_GROUPS, shortLabels, subgroupsOf, subjectRows, withoutCredit } from '../schedule.js';
 import { groupMark } from './days.js';
 import { notifications } from './notifications.js';
 import { VERSION, build } from '../version.js';
-import { CHANNEL } from '../store.js';
+import { CHANNEL, get } from '../store.js';
 import { capitalize, viceActive, viceAvailable } from '../time.js';
 
 function row(main, sub, buttons) {
@@ -124,26 +124,29 @@ function switchLine(label, on, onchange, hint) {
 /** Таблица сокращений: своё название предмета — этому браузеру. */
 function subjectsEditor(app) {
   var schedule = app.shown();
-  var items = subjectRows(schedule && schedule.days);
-  if (!items.length) return h('p', { class: 'muted small' }, 'Расписание ещё не загружено — предметов пока нет.');
   var custom = app.subjectShorts();
+  var items = subjectRows(schedule && schedule.days, get('subjectCatalog'), custom);
+  if (!items.length) return h('p', { class: 'muted small' }, 'Расписание ещё не загружено — предметов пока нет.');
   var drafts = app.state.subjectDrafts || (app.state.subjectDrafts = Object.create(null));
-  var key = (schedule.kind || 'group') + ':' + schedule.g;
+  var key = schedule ? (schedule.kind || 'group') + ':' + schedule.g : 'catalog';
   var edits = drafts[key] || (drafts[key] = Object.create(null));
   var save = h('button', { type: 'button', class: 'action', disabled: true }, 'Сохранить');
   function updateSave() {
     save.disabled = !items.some(function (item) { return item.s in edits; });
+    save.hidden = save.disabled;
   }
   var table = h('div', { class: 'subject-table' },
     h('p', { class: 'muted small' },
-      'Пустое поле — название из словаря или полное. Своё видит только этот браузер и только на сайте: ' +
-        'уведомления рисует служба, в них словарь.'),
+      'Сокращения видны только в этом браузере. Чтобы вернуть название по умолчанию, очистите поле.'),
     items.map(function (item) {
       var saved = '';
-      item.names.forEach(function (name) { if (!saved && custom[name]) saved = custom[name]; });
+      item.names.forEach(function (name) {
+        if (!saved && Object.prototype.hasOwnProperty.call(custom, name)) saved = withoutCredit(custom[name]);
+      });
+      var suggested = item.sn ? capitalize(item.sn) : '';
       var input = h('input', {
         type: 'text', class: 'subject-input', value: item.s in edits ? edits[item.s] : saved,
-        placeholder: item.sn ? capitalize(item.sn) : item.s, 'aria-label': 'Как показывать «' + item.s + '»',
+        placeholder: suggested && suggested !== item.s ? suggested : 'Сокращение', 'aria-label': 'Как показывать «' + item.s + '»',
       });
       // Пишем не на каждую букву: пока человек печатает, ничего не сохраняется,
       // и видно, когда записалось.
@@ -161,7 +164,7 @@ function subjectsEditor(app) {
     var changes = Object.create(null);
     items.forEach(function (item) {
       if (!(item.s in edits)) return;
-      item.names.forEach(function (name) { changes[name] = edits[item.s]; });
+      item.names.forEach(function (name) { changes[name] = withoutCredit(edits[item.s]); });
       delete edits[item.s];
     });
     app.setSubjectShorts(changes);

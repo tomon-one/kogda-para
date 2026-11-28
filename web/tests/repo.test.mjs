@@ -38,7 +38,7 @@ function schedule(id, name, gen, extra) {
 function reset() {
   ['role', 'group', 'teacher', 'second', 'schedule', 'gen', 'fetchedAt', 'window', 'partial', 'server',
     'unreachable', 'gone', 'goneHint', 'secondGone', 'lastOk', 'extras', 'extraSchedules',
-    'scheduleCalendar'].forEach(store.remove);
+    'scheduleCalendar', 'subjectCatalog'].forEach(store.remove);
   clock = MONDAY_NOON;
   requests = [];
 }
@@ -102,6 +102,22 @@ test('новая неделя — перезапрос при том же gen', 
   requests = [];
   assert.equal((await repo.refresh(false)).kind, 'updated');
   assert.ok(requests.includes('/v1/schedule/isp-1?from=2026-10-05&days=14&marks=1'));
+});
+
+test('предмет из прежнего окна остаётся в каталоге после обновления', async () => {
+  reset();
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  server = healthy('G1', [['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1', {
+    days: [{ d: '2026-09-28', l: [{ n: 1, s: 'Экономика ЗАЧЕТ', sn: 'экон. (зачёт)' }] }],
+  })]]]);
+  assert.equal((await repo.refresh(false)).kind, 'updated');
+  clock += 7 * 24 * HOUR;
+  server = healthy('G2', [['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G2', {
+    cov: ['2026-10-05', '2026-10-10'], days: [{ d: '2026-10-05', l: [{ n: 1, s: 'Физика' }] }],
+  })]]]);
+  assert.equal((await repo.refresh(false)).kind, 'updated');
+  assert.equal(repo.saved().days[0].l[0].s, 'Физика');
+  assert.deepEqual(store.get('subjectCatalog'), { 'Экономика ЗАЧЕТ': 'экон.', Физика: null });
 });
 
 test('404 — пропажа только повтором через час и при здоровом сервере', async () => {

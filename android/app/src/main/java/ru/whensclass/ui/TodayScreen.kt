@@ -441,15 +441,15 @@ fun TodayScreen(
                 // Картинка дня: собрать на службе, положить в кэш и отдать в системное «Поделиться».
                 val imageScope = rememberCoroutineScope()
                 val imageContext = androidx.compose.ui.platform.LocalContext.current
-                val onImage = if (schedule.isTeacher) null else { date: String ->
+                val onImage = if (schedule.isTeacher) null else { day: ru.whensclass.data.DayDto, slot: Int ->
+                    val id = schedule.groupIds.getOrNull(slot) ?: schedule.groupId
                     imageScope.launch {
-                        runCatching { saveDayImage(schedule.groupId, date) }
+                        runCatching { saveDayImage(id, day.date) }
                             .onSuccess { file ->
                                 shareDayImage(
                                     imageContext,
                                     file,
-                                    schedule.days.firstOrNull { it.date == date }
-                                        ?.let { day -> dayShareText(day, schedule.bellsOf(day)) },
+                                    dayShareText(day, schedule.bellsOf(day), slot),
                                 )
                             }
                             .onFailure { error -> snackbar.showSnackbar(dayImageError(error)) }

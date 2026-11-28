@@ -27,6 +27,7 @@ data class ScheduleDto(
      * значка у пары — место в списке плюс один; пусто — группа одна.
      */
     @kotlinx.serialization.Transient val groupNames: List<String> = emptyList(),
+    @kotlinx.serialization.Transient val groupIds: List<String?> = emptyList(),
 ) {
     val isTeacher: Boolean get() = kind == "teacher"
 

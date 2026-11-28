@@ -1,6 +1,7 @@
 package ru.whensclass.data
 
 import java.io.IOException
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okhttp3.Cache
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -34,6 +35,7 @@ class ScheduleApi(
     private val githubApi: String = GITHUB_API,
     /** «main» — основное приложение, «tested» — сборка для проверки нового (build.gradle.kts). */
     private val channel: String = BuildConfig.CHANNEL,
+    private val fallbackBaseUrl: String? = FALLBACK_API.takeIf { baseUrl.trimEnd('/') == PRIMARY_API },
 ) {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -46,10 +48,10 @@ class ScheduleApi(
         .callTimeout(java.time.Duration.ofSeconds(30))
         .build()
 
-    fun meta(): MetaDto = get("/v1/meta").let(json::decodeFromString)
+    fun meta(): MetaDto = get("/v1/meta")
 
     fun release(): ReleaseDto =
-        get(if (channel == MAIN) "/v1/app" else "/v1/app?channel=$channel").let(json::decodeFromString)
+        get(if (channel == MAIN) "/v1/app" else "/v1/app?channel=$channel", useFallback = false)
 
     /**
      * Самая новая сборка среди выпусков на GitHub; null — ни в одном нет файла. У tested выпусков
@@ -67,21 +69,20 @@ class ScheduleApi(
         }
     }
 
-    fun groups(): GroupsDto = get("/v1/groups").let(json::decodeFromString)
+    fun groups(): GroupsDto = get("/v1/groups")
 
     // marks=1 — приложение знает пометку непрочитанного дня (docs/api.md).
     fun schedule(groupId: String, from: java.time.LocalDate? = null, days: Int = 7):
         ScheduleDto = get(
         "/v1/schedule/$groupId?days=$days&marks=1" + (from?.let { "&from=$it" } ?: ""),
-    ).let(json::decodeFromString)
+    )
 
-    fun teachers(): TeachersDto = get("/v1/teachers").let(json::decodeFromString)
+    fun teachers(): TeachersDto = get("/v1/teachers")
 
-    fun retakes(): RetakesDto = get("/v1/retakes").let(json::decodeFromString)
+    fun retakes(): RetakesDto = get("/v1/retakes")
 
     /**
-     * Картинка дня — PNG для отправки в чат (docs/api.md, «Картинка дня»). Не через [get]: там
-     * ответ читается строкой, а тут байты.
+     * Картинка дня — PNG для отправки в чат (docs/api.md, «Картинка дня»).
      */
     fun dayImage(groupId: String, date: String): ByteArray {
         val path = "/v1/day-image/$groupId/$date.png"
@@ -93,12 +94,12 @@ class ScheduleApi(
     }
 
     fun rooms(date: String?): RoomsDto =
-        get("/v1/rooms" + (date?.let { "?date=$it" } ?: "")).let(json::decodeFromString)
+        get("/v1/rooms" + (date?.let { "?date=$it" } ?: ""))
 
     fun teacher(teacherId: String, from: java.time.LocalDate? = null, days: Int = 7):
         ScheduleDto = get(
         "/v1/teacher/$teacherId?days=$days&marks=1" + (from?.let { "&from=$it" } ?: ""),
-    ).let(json::decodeFromString)
+    )
 
     /**
      * Скачивает файл обновления в [target] и возвращает число записанных байт. Сами, а не системным
@@ -152,23 +153,44 @@ class ScheduleApi(
             GITHUB_APK.matches(target.encodedPath)
     }
 
-    private fun get(path: String): String {
+    private inline fun <reified T> get(path: String, useFallback: Boolean = true): T {
+        val failure = try {
+            return json.decodeFromString<T>(fetch(baseUrl, path))
+        } catch (error: IOException) {
+            // 404 и 426 — ответы самого расписания; лимит 429 тоже не обходим.
+            if (error is HttpFailure && error.code != 408 && error.code !in 500..599) throw error
+            error
+        } catch (error: SerializationException) {
+            error
+        }
+        val reserve = fallbackBaseUrl?.takeIf { useFallback } ?: throw failure
+        return try {
+            json.decodeFromString<T>(fetch(reserve, path))
+        } catch (_: IOException) {
+            throw failure
+        } catch (_: SerializationException) {
+            throw failure
+        }
+    }
+
+    private fun fetch(url: String, path: String): String {
         // Номер сборки — чтобы сервер мог сказать «обновите», когда эта перестанет его понимать
         // (docs/api.md, README «Что уходит на сервер»).
-        val request = Request.Builder().url(baseUrl.trimEnd('/') + path)
+        val request = Request.Builder().url(url.trimEnd('/') + path)
             .header("X-App-Build", appBuild(BuildConfig.VERSION_CODE, channel).toString())
             .build()
         client.newCall(request).execute().use { response ->
-            val body = response.body.string()
             if (!response.isSuccessful) {
                 throw HttpFailure(response.code, path)
             }
-            return body
+            return response.body.string()
         }
     }
 
     private companion object {
         const val CACHE_BYTES = 2L * 1024 * 1024
+        const val PRIMARY_API = "https://kogda-para-nsk.ru"
+        const val FALLBACK_API = "https://tomoncloud.ru"
         const val GITHUB_API = "https://api.github.com"
         const val REPO = "tomon-one/kogda-para"
         const val MAIN = "main"

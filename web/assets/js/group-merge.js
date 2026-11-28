@@ -92,6 +92,7 @@ export function combineGroups(main, extras) {
     .sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; });
   return copy(main, {
     groupNames: [main.gn].concat(extras.map(function (pair) { return pair[0]; })),
+    groupIds: [main.g].concat(extras.map(function (pair) { return pair[1] ? pair[1].g : null; })),
     days: days.map(function (day) {
       var rows = (day.l || []).map(function (l) { return copy(l, { slots: [0] }); });
       theirs.forEach(function (byDate, index) {

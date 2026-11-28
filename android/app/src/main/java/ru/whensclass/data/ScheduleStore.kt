@@ -3,7 +3,9 @@ package ru.whensclass.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -11,6 +13,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import ru.whensclass.BuildConfig
+
+private val SUBJECT_CATALOG = stringPreferencesKey("subject_catalog")
 
 /** Свои короткие названия из хранилища: «полное \t короткое» построчно. */
 internal fun readShorts(raw: String?): Map<String, String> =
@@ -202,7 +206,12 @@ class ScheduleStore(internal val context: Context) {
      * Прежний выбор больше не в силе: пропажа, снимок, время загрузки и непрочитанные изменения —
      * прочь. Иначе «обновлено в …» и «добавилась пара» относились бы к прежней группе или себе.
      */
-    private fun clearChoice(prefs: androidx.datastore.preferences.core.MutablePreferences) {
+    private fun clearChoice(prefs: MutablePreferences) {
+        prefs[KEY_SCHEDULE]?.let { body ->
+            runCatching { json.decodeFromString<ScheduleDto>(body) }.getOrNull()?.let { old ->
+                rememberSubjectCatalog(prefs, listOf(old))
+            }
+        }
         prefs.remove(KEY_GONE_SINCE)
         prefs.remove(KEY_GONE)
         prefs.remove(KEY_SCHEDULE)
@@ -334,6 +343,17 @@ class ScheduleStore(internal val context: Context) {
     /** Свои короткие названия: полное имя → как человек хочет видеть, строки через перевод строки. */
     val subjectShorts: Flow<Map<String, String>> = context.dataStore.data.map { readShorts(it[KEY_SUBJECT_SHORTS]) }
 
+    val subjectCatalog: Flow<Map<String, String?>> = context.dataStore.data.map { readSubjectCatalog(it) }
+
+    private fun readSubjectCatalog(prefs: Preferences): Map<String, String?> =
+        prefs[SUBJECT_CATALOG]?.let { runCatching { json.decodeFromString<Map<String, String?>>(it) }.getOrNull() }.orEmpty()
+
+    internal fun rememberSubjectCatalog(prefs: MutablePreferences, schedules: Iterable<ScheduleDto>) {
+        val previous = readSubjectCatalog(prefs)
+        val current = rememberSubjects(previous, schedules.flatMap { it.days }.flatMap { it.lessons })
+        if (current != previous) prefs[SUBJECT_CATALOG] = json.encodeToString(current)
+    }
+
     suspend fun setSubjectShorts(changes: Map<String, String?>) {
         context.dataStore.edit { prefs ->
             val map = readShorts(prefs[KEY_SUBJECT_SHORTS]).toMutableMap()
@@ -421,6 +441,10 @@ class ScheduleStore(internal val context: Context) {
         calendar: String? = null,
     ) {
         context.dataStore.edit {
+            val schedules = listOfNotNull(it[KEY_SCHEDULE], body).mapNotNull { text ->
+                runCatching { json.decodeFromString<ScheduleDto>(text) }.getOrNull()
+            }
+            rememberSubjectCatalog(it, schedules)
             it[KEY_SCHEDULE] = body
             it[KEY_GENERATED_AT] = generatedAt
             if (calendar != null) it[KEY_SCHEDULE_CALENDAR] = calendar else it.remove(KEY_SCHEDULE_CALENDAR)

@@ -5,6 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import ru.whensclass.data.DayDto
 import ru.whensclass.data.LessonDto
+import ru.whensclass.data.ScheduleDto
 
 /** Подпись к картинке дня: строки для чата — то же, что видно в карточке дня. */
 class DayShareTextTest {
@@ -13,6 +14,16 @@ class DayShareTextTest {
         "1" to listOf("09:00", "10:30"),
         "3" to listOf("12:10", "13:40"),
     )
+
+    @Test
+    fun `суббота с парами только у второй группы делится её расписанием`() {
+        val schedule = ScheduleDto("isp-1", "ИСП-924/1", "", groupIds = listOf("isp-1", "isp-2"))
+        val day = DayDto(date = "2026-11-28", lessons = listOf(LessonDto(3, "Физика", slots = listOf(1))))
+        assertEquals(1, dayShareSlot(schedule, day))
+        assertEquals("Пары с 12:10 до 13:40", dayShareText(day, bells, slot = 1))
+        assertEquals(0, dayShareSlot(schedule, day.copy(lessons = day.lessons + LessonDto(1, "История", slots = listOf(0)))))
+        assertNull(dayShareSlot(schedule, day.copy(lessons = day.lessons.map { it.copy(cancelled = 1) })))
+    }
 
     @Test
     fun `первая строка — звонки дня, дальше пары со ссылкой`() {

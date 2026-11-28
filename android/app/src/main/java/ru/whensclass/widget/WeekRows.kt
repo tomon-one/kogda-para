@@ -75,13 +75,8 @@ internal fun Week(
                 Column(modifier = GlanceModifier.fillMaxWidth()) {
                     DayTitle(day, colors)
                     if (day.lessons.isEmpty()) {
-                        // Следующий — будний, пришёл с сервера и тоже пустой: «повезло дважды».
-                        // Правило одно с экраном ([ru.whensclass.ui.freeOwnDay]).
-                        val nextFree = all.getOrNull(all.indexOf(day) + 1)?.let {
-                            it.date == day.date.plusDays(1) &&
-                                ru.whensclass.ui.freeOwnDay(it.date, it.absent, it.unread, it.lessons)
-                        } == true
-                        EmptyLine(day.date, colors, day.absent, day.unread != null, teacher, nextFree, day.state)
+                        val freePairStart = ru.whensclass.ui.startsFreePair(day.date.toString(), days)
+                        EmptyLine(day.date, colors, day.absent, day.unread != null, teacher, freePairStart, day.state)
                     } else {
                         // Заголовок дня занял одного ребёнка. С другими группами пар бывает больше
                         // девяти — последняя строка говорит, сколько не поместилось.
@@ -251,7 +246,7 @@ private fun span(day: WeekDay, bells: Map<String, List<String>>): String? {
 @Composable
 private fun EmptyLine(
     date: LocalDate, colors: Palette, absent: Boolean = false, unread: Boolean = false,
-    teacher: Boolean = false, nextFree: Boolean = false,
+    teacher: Boolean = false, freePairStart: Boolean = false,
     /** Календарный график: с ним день не «пустой», а сессия, каникулы или практика. */
     state: ru.whensclass.data.DayState? = null,
 ) {
@@ -263,7 +258,7 @@ private fun EmptyLine(
             unread -> "сервер не прочитал день"
             state != null -> ru.whensclass.ui.stateWord(state)
             absent -> "выходной"
-            else -> ru.whensclass.ui.freeDay(date.toString(), teacher, nextFree, now = collegeNow())
+            else -> ru.whensclass.ui.freeDay(date.toString(), teacher, freePairStart, now = collegeNow())
                 .replaceFirstChar { it.lowercase() }
         },
         maxLines = 1,

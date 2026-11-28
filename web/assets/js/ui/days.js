@@ -4,7 +4,7 @@
 import { h, actionLink, snackbar, copyText, icon } from './dom.js';
 import * as store from '../store.js';
 import { dayTitle, capitalize, weekday, addDays } from '../time.js';
-import { currentLessonNumber, dayBells, daySummary, daysWithGaps, freeDay, freeOwnDay, lessonTime, onlyAt, shortLabels, stateDayText, unreadNotes } from '../schedule.js';
+import { currentLessonNumber, dayBells, daySummary, daysWithGaps, freeDay, hasCredit, lessonTime, onlyAt, shortLabels, startsFreePair, stateDayText, subjectKey, unreadNotes, withoutCredit } from '../schedule.js';
 import {
   dayCaption, dayImageLink, isCancelled, isKnownWebinar, isOnline, isWebLink, kindName, linkEnd, linkHost, onlineLabel,
   roomLabel, shortenName,
@@ -19,7 +19,7 @@ export function dayCards(schedule, now, before, beforeDay, byName) {
   var days = daysWithGaps(schedule);
   var teacher = schedule.kind === 'teacher';
   // Картинка — дня группы: у преподавателя день собран из чужих групп.
-  var group = teacher ? null : schedule.g || null;
+  var groupIds = teacher ? [] : schedule.groupIds || [schedule.g];
   var placed = false;
   var list = h('div', { class: 'days' });
   days.forEach(function (day, i) {
@@ -27,12 +27,12 @@ export function dayCards(schedule, now, before, beforeDay, byName) {
       list.appendChild(before);
       placed = true;
     }
-    var nextFree = freeOwnDay(days[i + 1], schedule.groupNames || []);
+    var freePairStart = startsFreePair(days, i, schedule.groupNames);
     // Новая неделя — тонкой строкой, а не ещё одной карточкой.
     if (i > 0 && startsNextWeek(days[i - 1].d, day.d)) {
       list.appendChild(h('div', { class: 'week-next' }, 'Следующая неделя'));
     }
-    list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], byName !== false, nextFree, group));
+    list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], byName !== false, freePairStart, groupIds));
   });
   if (before && !placed) {
     if (days.length && beforeDay && days[days.length - 1].d < beforeDay) list.appendChild(before);
@@ -69,14 +69,15 @@ export function holidayNote(date) {
   return day >= '01-01' && day <= '01-08' ? '🎄 С Новым годом!' : null;
 }
 
-function dayCard(day, bells, now, teacher, groups, byName, nextFree, group) {
+function dayCard(day, bells, now, teacher, groups, byName, freePairStart, groupIds) {
   var isToday = day.d === now.date;
   var past = day.d < now.date;
   var current = isToday ? currentLessonNumber(bells, day.d, now) : null;
   var lessons = day.l || [];
-  // Картинку служба рисует по расписанию группы: чужие пары и отменённые в
-  // подпись не идут, а у дня без пар кнопки нет — отправлять нечего.
-  var imageLessons = group ? lessons.filter(function (l) { return !isCancelled(l) && !isForeign(l, groups); }) : [];
+  var shareSlot = groupIds.findIndex(function (id, slot) {
+    return id && lessons.some(function (l) { return shareLesson(l, slot); });
+  });
+  var imageLessons = shareSlot < 0 ? [] : lessons.filter(function (l) { return shareLesson(l, shareSlot); });
   // Метки дня — в шапке, справа от даты (вариант А): график колледжа и
   // непрочитанность видно сразу, а не строкой между датой и парами.
   var chips = [];
@@ -85,24 +86,27 @@ function dayCard(day, bells, now, teacher, groups, byName, nextFree, group) {
   var card = h('section', {
     class: 'day' + (isToday ? ' today' : '') + (past ? ' past' : ''),
     'data-day': day.d,
-  }, h('h2', { class: 'day-title' },
-    h('span', { class: 'day-name' }, dayTitle(day.d, now.date)),
-    chips.map(function (chip) { return h('span', { class: 'day-state' }, chip); }),
-    imageLessons.length ? dayImageButton(group, day.d, imageLessons, bells) : null,
+  }, h('div', { class: 'day-title' },
+    h('div', { class: 'day-heading' },
+      h('div', { class: 'day-heading-text' },
+        h('h2', { class: 'day-name' }, dayTitle(day.d, now.date)),
+        chips.map(function (chip) { return h('span', { class: 'day-state' }, chip); })),
+      imageLessons.length ? dayImageButton(groupIds[shareSlot], day.d, imageLessons, bells, shareSlot > 0 ? groups[shareSlot] : null) : null),
     summaryLine(daySummary(lessons, groups, bells))));
 
+  var unknown = day.un === 'missing';
   var notes = unreadNotes(day);
+  if (unknown && !(day.ug && day.ug.length)) notes.shift();
   if (isToday && !teacher && day.d.slice(5) === '04-02') notes = notes.concat(BIRTHDAY);
   if (isToday && holidayNote(day.d)) notes = notes.concat(holidayNote(day.d));
   notes.forEach(function (note) {
     card.appendChild(h('p', { class: 'day-note' }, note));
   });
   // Свой день не прочитан, и пар нет — это не «пар нет».
-  var unknown = day.un === 'missing';
   if (!lessons.length) {
     // График колледжа важнее шутки: «пар нет» в неделю сессии — неправда.
     if (!unknown) card.appendChild(h('p', { class: 'day-empty' },
-      stateDayText(day.st) || freeDay(day, teacher, nextFree, now)));
+      stateDayText(day.st) || freeDay(day, teacher, freePairStart, now)));
     return card;
   }
 
@@ -121,7 +125,7 @@ function dayCard(day, bells, now, teacher, groups, byName, nextFree, group) {
   var own = groups.length ? lessons.filter(function (l) { return !isForeign(l, groups); }) : lessons;
   if (own.length && own.every(isCancelled)) {
     // Преподавателю отмена всех пар — сорванные часы, не удача.
-    card.appendChild(h('p', { class: 'day-note' }, teacher ? 'Все пары отменены' : 'Всё отменили. Повезло'));
+    card.appendChild(h('p', { class: 'day-cancelled' }, teacher ? 'Все пары отменены' : 'Всё отменили. Повезло'));
   }
   return card;
 }
@@ -141,9 +145,19 @@ function summaryLine(text) {
 /** Название предмета как показывать: своё, короткое от службы или полное. */
 export function subjectText(lesson) {
   var custom = store.get('subjectShorts') || {};
-  if (custom[lesson.s]) return custom[lesson.s];
+  var using = Object.prototype.hasOwnProperty.call(custom, lesson.s) ? lesson.s : Object.keys(custom).find(function (name) {
+    return subjectKey(name) === subjectKey(lesson.s);
+  });
+  var name = using != null ? custom[using] : null;
+  if (name) return withoutCredit(name);
   // Словарь отдаёт строчные — «алгоритмы», «физра»: заглавная только при показе.
-  return store.get('shortSubjects') === true && lesson.sn ? capitalize(lesson.sn) : lesson.s;
+  var text = store.get('shortSubjects') === true && lesson.sn ? capitalize(lesson.sn) : lesson.s;
+  return hasCredit(lesson) ? withoutCredit(text) : text;
+}
+
+function shareLesson(lesson, slot) {
+  var slots = lesson.slots || [];
+  return !isCancelled(lesson) && (slots.indexOf(slot) >= 0 || (slot === 0 && !slots.length));
 }
 
 function isForeign(lesson, groups) {
@@ -163,7 +177,7 @@ function lessonRow(lesson, bells, isNow, key, groups, byName, saidAbove) {
     var room = roomLabel(lesson.r);
     place = h('span', { class: 'place' + (room ? '' : ' muted') }, room || 'Не указано');
   }
-  var kind = kindName(lesson.k);
+  var kind = hasCredit(lesson) ? h('span', { class: 'lesson-credit' }, 'Зачёт') : kindName(lesson.k);
   // Кабинет и кто ведёт — в одном блоке: в компактном виде они идут одной
   // строкой, в обычном — друг под другом.
   var body = h('div', { class: 'lesson-body' },
@@ -193,7 +207,7 @@ function lessonRow(lesson, bells, isNow, key, groups, byName, saidAbove) {
 function whoLines(who, kind) {
   if (!kind) return who;
   if (!who.length) return [kind];
-  return who.slice(0, -1).concat(who[who.length - 1] + ' · ' + kind);
+  return who.slice(0, -1).concat([[who[who.length - 1], ' · ', kind]]);
 }
 
 /**
@@ -218,16 +232,18 @@ export function groupMark(label, own, name) {
 }
 
 /**
- * «Картинка»: служба рисует день PNG 1080×1920. Где браузер отдаёт файлы
+ * «Поделиться расписанием дня»: служба рисует день PNG. Где браузер отдаёт файлы
  * системным «Поделиться» — туда, с подписью: во сколько пары и ссылки на
  * занятия. Где нет — файл скачивается. Ошибка — словами: код ответа человеку
  * ни о чём не говорит.
  */
-function dayImageButton(group, day, lessons, bells) {
+function dayImageButton(group, day, lessons, bells, name) {
   var busy = false;
+  var label = name ? 'Поделиться расписанием ' + name : 'Поделиться расписанием дня';
   var button = h('button', {
-    type: 'button', class: 'link-button day-image',
-    'aria-label': 'Картинка дня — отправить в беседу', title: 'Картинка дня',
+    type: 'button', class: 'icon-button day-image',
+    'aria-label': label, title: label,
+    'data-key': 'share-day-' + group + '-' + day,
     onclick: function () {
       if (busy) return;
       busy = true;
@@ -235,7 +251,7 @@ function dayImageButton(group, day, lessons, bells) {
       var done = function () { busy = false; button.disabled = false; };
       sendDayImage(dayImageLink(group, day), day, dayCaption(lessons, bells)).then(done, done);
     },
-  }, icon('image'), 'Картинка');
+  }, icon('share'));
   return button;
 }
 

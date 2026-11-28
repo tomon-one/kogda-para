@@ -88,6 +88,7 @@ internal fun App(
     val groupsByName by container.store.groupsByName.collectAsState(initial = true)
     val shortSubjects by container.store.shortSubjects.collectAsState(initial = false)
     val subjectShorts by container.store.subjectShorts.collectAsState(initial = emptyMap())
+    val subjectCatalog by container.store.subjectCatalog.collectAsState(initial = emptyMap())
     val subjects = ru.whensclass.data.SubjectNames(shortSubjects, subjectShorts)
     // Пока не прочитано — считаем увиденной: плашка не мигает при каждом запуске.
     val channelSeen by container.store.channelSeen.collectAsState(initial = true)
@@ -487,6 +488,7 @@ internal fun App(
                         // бывает своё название.
                         schedule = shownSchedule ?: schedule,
                         names = subjects,
+                        catalog = subjectCatalog,
                         onSave = { changes ->
                             withContext(NonCancellable) {
                                 container.store.setSubjectShorts(changes)
