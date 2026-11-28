@@ -22,7 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -204,8 +203,8 @@ private fun DayHeader(
             if (onImage != null) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        // Раскладка по высоте текста; clickable увеличивает область касания сам.
+                        .size(width = 44.dp, height = 24.dp)
                         .clickable(role = Role.Button, onClick = onImage),
                     contentAlignment = Alignment.Center,
                 ) {

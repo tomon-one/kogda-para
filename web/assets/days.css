@@ -81,10 +81,11 @@
   overflow-wrap: break-word;
 }
 
-/* Значок как в приложении, с отдельным полем нажатия. */
+/* Поле нажатия высотой 44 px занимает в строке только 24 px. */
 .day-image.icon-button {
   width: 44px;
   height: 44px;
+  margin: -10px 0;
   padding: 0;
   color: var(--primary);
 }
