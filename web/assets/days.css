@@ -48,54 +48,63 @@
   line-height: 18px;
   font-weight: 500;
   color: var(--muted);
+  text-align: center;
 }
 
 /* Рамка сегодняшнего дня — 35 % основного цвета в обеих темах. */
 .day.today { border-color: var(--today-border, var(--button-border)); }
 
 .day-title {
-  /* 12 от края карточки, как в приложении: рамка уже съела 1. */
   padding: 11px 16px 8px;
+}
+
+.day-heading {
+  display: flex;
+  align-items: center;
+}
+
+.day-heading-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: -2px 0 -2px -8px;
+}
+
+.day-name {
+  max-width: calc(100% - 8px);
+  margin: 2px 0 2px 8px;
   font-size: 16px;
   line-height: 24px;
   font-weight: 700;
-  /* Дата и метки — одной строкой, сводка — под ними. */
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
+  overflow-wrap: break-word;
 }
 
-.day-name { flex: 1 1 auto; min-width: 0; }
-
-/* «Картинка» в шапке дня — справа от даты, мелкой плашкой как у ссылок:
-   полем 26 px она вровень со строкой даты (24 px) и не поднимает её.
-   На узком экране уезжает под дату, а не выдавливает её. */
-.day-image.link-button {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-  align-self: center;
-  height: 26px;
-  margin: -1px 0 -1px 8px;
-  padding: 0 8px;
-  border-radius: 8px;
-  font-size: 12px;
-  line-height: 26px;
+/* Значок как в приложении, с отдельным полем нажатия. */
+.day-image.icon-button {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  color: var(--primary);
 }
-.day-image .icon { margin-right: 4px; }
-.day-image .icon svg { width: 16px; height: 16px; }
+.day-image.icon-button:disabled { color: var(--muted); }
+.day-image .icon svg { width: 18px; height: 18px; }
 
 /* Метка дня: график колледжа или непрочитанный день. */
 .day-state {
-  margin-left: 8px;
+  max-width: calc(100% - 8px);
+  margin: 2px 0 2px 8px;
   padding: 0 8px;
   font-size: 11px;
   line-height: 18px;
   font-weight: 500;
   color: var(--muted);
-  border: 1px solid var(--divider);
+  border: 1px solid var(--chip-border);
   border-radius: 999px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .day.today .day-title { color: var(--primary); }
@@ -103,7 +112,7 @@
 .day.past .day-title { color: var(--muted); }
 
 .day-summary {
-  flex-basis: 100%;
+  display: block;
   margin-top: 2px;
   font-size: 12px;
   line-height: 16px;
@@ -161,16 +170,20 @@
   color: var(--muted);
 }
 
+.day-cancelled {
+  padding: 10px 16px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+
 .lesson {
   display: flex;
-  margin: 0 5px 4px;
+  margin: 0 6px 4px;
   padding: 10px 12px;
   border-radius: var(--radius);
   background: var(--tile);
 }
-
-/* Под последней плиткой — 3 (между плитками 4). */
-.lesson:last-child { margin-bottom: 3px; }
 
 /* «Идёт сейчас» — фоном, цветом и жирностью времени, без рамки. */
 .lesson.now { background: var(--now-bg); }
@@ -374,16 +387,15 @@
    уже 360 px, переключателем — на любом. Ничего не прячется: место, ссылка,
    отмена и значки групп остаются. */
 .compact .day { margin-bottom: 8px; }
-.compact .day-title { padding: 6px 10px 4px; font-size: 15px; line-height: 20px; }
-.compact .day-summary { margin-top: 0; font-size: 11px; line-height: 15px; }
-.compact .day-empty, .compact .day-note { padding: 0 10px 8px; }
+.compact .day-title { padding-top: 7px; padding-bottom: 4px; }
 .compact .week-next { padding: 4px 10px; margin-bottom: 4px; }
-.compact .lesson { margin: 0 3px 2px; padding: 6px 8px; }
-.compact .lesson:last-child { margin-bottom: 1px; }
-.compact .lesson-body { margin-left: 6px; }
-.compact .lesson-time, .compact .lesson-time.with-marks { width: 5.5em; }
-.compact .pair { font-size: 10px; line-height: 13px; }
-.compact .time-start, .compact .time-end { display: inline; font-size: 14px; line-height: 18px; }
+.compact .lesson { margin-bottom: 3px; padding: 6px 8px; }
+.compact .lesson-body { margin-left: 8px; }
+.compact .pair { font-size: 9px; line-height: 13px; }
+.compact .time-start, .compact .time-end { display: inline; font-size: 11px; line-height: 14px; font-weight: 500; color: inherit; }
+.compact .past .time, .compact .lesson.foreign .time { color: var(--muted); }
+.compact .lesson.now .time { color: var(--primary); font-weight: 700; }
+.compact .lesson.now .time-start, .compact .lesson.now .time-end { font-weight: inherit; }
 .compact .time-end::before { content: "–"; }
 .compact .subject { font-size: 15px; line-height: 20px; }
 .compact .lesson-meta { display: flex; flex-wrap: wrap; align-items: baseline; margin-top: 1px; }
@@ -393,8 +405,3 @@
 .compact .online-link { margin-top: 2px; }
 .compact .link-buttons { margin-top: 4px; }
 .compact .link-button, .compact .action.link-button { height: 26px; line-height: 26px; }
-
-/* Узкая раскладка уже поставила время строкой над парой — колонке ширины не нужно. */
-@media (max-width: 21.25em) {
-  .compact .lesson-time, .compact .lesson-time.with-marks { width: auto; }
-}

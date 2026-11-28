@@ -175,9 +175,7 @@ internal fun LessonRow(
                     }
                 }
             } else {
-                // Обычный вид: ссылка на пару идёт сразу за местом, подписи — под ней (как было).
                 Row(verticalAlignment = Alignment.CenterVertically) { place(Modifier.weight(1f, fill = false)) }
-                lesson.url?.let { OnlineLink(it, muted = past) }
                 line.forEach {
                     Text(
                         it,
@@ -187,9 +185,7 @@ internal fun LessonRow(
                 }
             }
 
-            if (tight) {
-                lesson.url?.let { OnlineLink(it, muted = past) }
-            }
+            lesson.url?.let { OnlineLink(it, muted = past) }
 
             if (lesson.isCancelled) {
                 Text(

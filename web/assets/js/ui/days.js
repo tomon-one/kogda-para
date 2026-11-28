@@ -85,20 +85,23 @@ function dayCard(day, bells, now, teacher, groups, byName, freePairStart, group)
   var card = h('section', {
     class: 'day' + (isToday ? ' today' : '') + (past ? ' past' : ''),
     'data-day': day.d,
-  }, h('h2', { class: 'day-title' },
-    h('span', { class: 'day-name' }, dayTitle(day.d, now.date)),
-    chips.map(function (chip) { return h('span', { class: 'day-state' }, chip); }),
-    imageLessons.length ? dayImageButton(group, day.d, imageLessons, bells) : null,
+  }, h('div', { class: 'day-title' },
+    h('div', { class: 'day-heading' },
+      h('div', { class: 'day-heading-text' },
+        h('h2', { class: 'day-name' }, dayTitle(day.d, now.date)),
+        chips.map(function (chip) { return h('span', { class: 'day-state' }, chip); })),
+      imageLessons.length ? dayImageButton(group, day.d, imageLessons, bells) : null),
     summaryLine(daySummary(lessons, groups, bells))));
 
+  var unknown = day.un === 'missing';
   var notes = unreadNotes(day);
+  if (unknown && !(day.ug && day.ug.length)) notes.shift();
   if (isToday && !teacher && day.d.slice(5) === '04-02') notes = notes.concat(BIRTHDAY);
   if (isToday && holidayNote(day.d)) notes = notes.concat(holidayNote(day.d));
   notes.forEach(function (note) {
     card.appendChild(h('p', { class: 'day-note' }, note));
   });
   // Свой день не прочитан, и пар нет — это не «пар нет».
-  var unknown = day.un === 'missing';
   if (!lessons.length) {
     // График колледжа важнее шутки: «пар нет» в неделю сессии — неправда.
     if (!unknown) card.appendChild(h('p', { class: 'day-empty' },
@@ -121,7 +124,7 @@ function dayCard(day, bells, now, teacher, groups, byName, freePairStart, group)
   var own = groups.length ? lessons.filter(function (l) { return !isForeign(l, groups); }) : lessons;
   if (own.length && own.every(isCancelled)) {
     // Преподавателю отмена всех пар — сорванные часы, не удача.
-    card.appendChild(h('p', { class: 'day-note' }, teacher ? 'Все пары отменены' : 'Всё отменили. Повезло'));
+    card.appendChild(h('p', { class: 'day-cancelled' }, teacher ? 'Все пары отменены' : 'Всё отменили. Повезло'));
   }
   return card;
 }
@@ -218,7 +221,7 @@ export function groupMark(label, own, name) {
 }
 
 /**
- * «Картинка»: служба рисует день PNG 1080×1920. Где браузер отдаёт файлы
+ * «Поделиться расписанием дня»: служба рисует день PNG. Где браузер отдаёт файлы
  * системным «Поделиться» — туда, с подписью: во сколько пары и ссылки на
  * занятия. Где нет — файл скачивается. Ошибка — словами: код ответа человеку
  * ни о чём не говорит.
@@ -226,8 +229,9 @@ export function groupMark(label, own, name) {
 function dayImageButton(group, day, lessons, bells) {
   var busy = false;
   var button = h('button', {
-    type: 'button', class: 'link-button day-image',
-    'aria-label': 'Картинка дня — отправить в беседу', title: 'Картинка дня',
+    type: 'button', class: 'icon-button day-image',
+    'aria-label': 'Поделиться расписанием дня', title: 'Поделиться расписанием дня',
+    'data-key': 'share-day-' + group + '-' + day,
     onclick: function () {
       if (busy) return;
       busy = true;
@@ -235,7 +239,7 @@ function dayImageButton(group, day, lessons, bells) {
       var done = function () { busy = false; button.disabled = false; };
       sendDayImage(dayImageLink(group, day), day, dayCaption(lessons, bells)).then(done, done);
     },
-  }, icon('image'), 'Картинка');
+  }, icon('share'));
   return button;
 }
 
