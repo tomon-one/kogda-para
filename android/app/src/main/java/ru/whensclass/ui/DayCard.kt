@@ -105,17 +105,15 @@ internal fun DayCard(
                         }),
                 )
             }
-            if (unknown && day.lessons.isEmpty()) {
-                // Сказано выше.
-            } else if (day.lessons.isEmpty()) {
-                Text(
-                    // График колледжа важнее шутки: «пар нет» в неделю сессии — неправда.
-                    day.state?.let(::stateDayText)
-                        ?: if (day.absent) absentDay(day.date) else freeDay(day.date, teacher, freePairStart, now, idle),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
-                )
+            if (day.lessons.isEmpty()) {
+                if (!unknown && day.state == null) {
+                    Text(
+                        if (day.absent) absentDay(day.date) else freeDay(day.date, teacher, freePairStart, now, idle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                    )
+                }
             } else {
                 // Своих пар нет, а у выбранных групп есть: это сказала сводка под датой, подпись не
                 // повторяем; отменённые сводка не считает — у них подпись остаётся.

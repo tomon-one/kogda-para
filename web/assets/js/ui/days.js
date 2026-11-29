@@ -80,8 +80,9 @@ function dayCard(day, bells, now, teacher, groups, byName, freePairStart, groupI
   var imageLessons = shareSlot < 0 ? [] : lessons.filter(function (l) { return shareLesson(l, shareSlot); });
   // Метки дня — в шапке, справа от даты (вариант А): график колледжа и
   // непрочитанность видно сразу, а не строкой между датой и парами.
+  var stateText = stateDayText(day.st);
   var chips = [];
-  if (stateDayText(day.st)) chips.push(stateDayText(day.st));
+  if (stateText) chips.push(stateText);
   if (day.un) chips.push('Не прочитан');
   var card = h('section', {
     class: 'day' + (isToday ? ' today' : '') + (past ? ' past' : ''),
@@ -102,11 +103,10 @@ function dayCard(day, bells, now, teacher, groups, byName, freePairStart, groupI
   notes.forEach(function (note) {
     card.appendChild(h('p', { class: 'day-note' }, note));
   });
-  // Свой день не прочитан, и пар нет — это не «пар нет».
+  // Для непрочитанного дня и дня с отметкой графика состояние уже в шапке.
   if (!lessons.length) {
-    // График колледжа важнее шутки: «пар нет» в неделю сессии — неправда.
-    if (!unknown) card.appendChild(h('p', { class: 'day-empty' },
-      stateDayText(day.st) || freeDay(day, teacher, freePairStart, now)));
+    if (!unknown && !stateText) card.appendChild(h('p', { class: 'day-empty' },
+      freeDay(day, teacher, freePairStart, now)));
     return card;
   }
 
