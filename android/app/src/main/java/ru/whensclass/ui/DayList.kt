@@ -273,6 +273,7 @@ fun ScheduleDays(
             onDrag = drag,
         )
     }
+    val daySpacing = if (tight) 8.dp else 12.dp
     val list: @Composable (Modifier, androidx.compose.ui.unit.Dp) -> Unit = { listModifier, top ->
     LazyColumn(
         state = listState,
@@ -285,7 +286,7 @@ fun ScheduleDays(
             }
         },
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = top, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(if (tight) 8.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(daySpacing),
     ) {
         days.forEachIndexed { index, day ->
             val shareSlot = onImage?.let { dayShareSlot(schedule, day) }
@@ -294,7 +295,7 @@ fun ScheduleDays(
             // На стыке недель — тихая строка: искать понедельник глазами не надо.
             val weekBreak = startsNextWeek(days.getOrNull(index - 1)?.date, day.date)
             Column {
-            if (weekBreak) NextWeekMark()
+            if (weekBreak) NextWeekMark(daySpacing)
             Box(modifier = Modifier.appear(appearing.value, rows.of(index) - firstAtStart)) {
             DayCard(
                 day, schedule.bellsOf(day), now, teacher = schedule.isTeacher,
@@ -368,8 +369,8 @@ private fun Modifier.appear(active: Boolean, order: Int): Modifier {
 
 /** На стыке воскресенья и понедельника: тихая строка между линиями вместо заголовка, без карточки. */
 @Composable
-private fun NextWeekMark() {
-    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp)) {
+private fun NextWeekMark(daySpacing: Dp) {
+    Column(Modifier.fillMaxWidth().padding(bottom = daySpacing)) {
         // Линии сверху и снизу: стык недель видно, не всматриваясь в подписи дней.
         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
         Text(

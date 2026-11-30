@@ -179,25 +179,17 @@ private fun DayHeader(
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = if (compact) 8.dp else 12.dp, bottom = bottom)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            FlowRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    title.replaceFirstChar { it.uppercase() },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = when {
-                        isToday -> MaterialTheme.colorScheme.primary
-                        past -> MaterialTheme.colorScheme.onSurfaceVariant
-                        else -> MaterialTheme.colorScheme.onSurface
-                    },
-                    modifier = Modifier.semantics { heading() },
-                )
-                chips.forEach { DayChip(it) }
-            }
+            Text(
+                title.replaceFirstChar { it.uppercase() },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = when {
+                    isToday -> MaterialTheme.colorScheme.primary
+                    past -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+                modifier = Modifier.weight(1f).semantics { heading() },
+            )
             if (onImage != null) {
                 Box(
                     modifier = Modifier
@@ -213,6 +205,15 @@ private fun DayHeader(
                         modifier = Modifier.size(18.dp),
                     )
                 }
+            }
+        }
+        if (chips.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier.padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                chips.forEach { DayChip(it) }
             }
         }
         if (summary != null) {

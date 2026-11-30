@@ -41,7 +41,7 @@
    карточек её не видно. Тише заголовка дня (16 px, 700). */
 .week-next {
   padding: 6px 16px;
-  margin-bottom: 8px;
+  margin-bottom: 12px;
   border-top: 1px solid var(--chip-border);
   border-bottom: 1px solid var(--chip-border);
   font-size: 13px;
@@ -63,18 +63,10 @@
   align-items: center;
 }
 
-.day-heading-text {
-  display: flex;
+.day-name {
   flex: 1;
   min-width: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  margin: -2px 0 -2px -8px;
-}
-
-.day-name {
-  max-width: calc(100% - 8px);
-  margin: 2px 0 2px 8px;
+  margin: 0;
   font-size: 16px;
   line-height: 24px;
   font-weight: 700;
@@ -92,10 +84,16 @@
 .day-image.icon-button:disabled { color: var(--muted); }
 .day-image .icon svg { width: 18px; height: 18px; }
 
+.day-states {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-top: 4px;
+}
+
 /* Метка дня: график колледжа или непрочитанный день. */
 .day-state {
-  max-width: calc(100% - 8px);
-  margin: 2px 0 2px 8px;
+  max-width: 100%;
   padding: 0 8px;
   font-size: 11px;
   line-height: 18px;
@@ -396,7 +394,7 @@
    отмена и значки групп остаются. */
 .compact .day { margin-bottom: 8px; }
 .compact .day-title { padding-top: 7px; padding-bottom: 4px; }
-.compact .week-next { padding: 4px 10px; margin-bottom: 4px; }
+.compact .week-next { padding: 4px 10px; margin-bottom: 8px; }
 .compact .lesson { margin-bottom: 3px; padding: 6px 8px; }
 .compact .lesson-body { margin-left: 8px; }
 .compact .pair { font-size: 9px; line-height: 13px; }
