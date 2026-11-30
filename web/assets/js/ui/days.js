@@ -78,8 +78,7 @@ function dayCard(day, bells, now, teacher, groups, byName, freePairStart, groupI
     return id && lessons.some(function (l) { return shareLesson(l, slot); });
   });
   var imageLessons = shareSlot < 0 ? [] : lessons.filter(function (l) { return shareLesson(l, shareSlot); });
-  // Метки дня — в шапке, справа от даты (вариант А): график колледжа и
-  // непрочитанность видно сразу, а не строкой между датой и парами.
+  // Метки дня всегда стоят под датой.
   var stateText = stateDayText(day.st);
   var chips = [];
   if (stateText) chips.push(stateText);
@@ -89,10 +88,10 @@ function dayCard(day, bells, now, teacher, groups, byName, freePairStart, groupI
     'data-day': day.d,
   }, h('div', { class: 'day-title' },
     h('div', { class: 'day-heading' },
-      h('div', { class: 'day-heading-text' },
-        h('h2', { class: 'day-name' }, dayTitle(day.d, now.date)),
-        chips.map(function (chip) { return h('span', { class: 'day-state' }, chip); })),
+      h('h2', { class: 'day-name' }, dayTitle(day.d, now.date)),
       imageLessons.length ? dayImageButton(groupIds[shareSlot], day.d, imageLessons, bells, shareSlot > 0 ? groups[shareSlot] : null) : null),
+    chips.length ? h('div', { class: 'day-states' },
+      chips.map(function (chip) { return h('span', { class: 'day-state' }, chip); })) : null,
     summaryLine(daySummary(lessons, groups, bells))));
 
   var unknown = day.un === 'missing';
