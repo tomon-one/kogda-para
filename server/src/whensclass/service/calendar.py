@@ -26,6 +26,15 @@ log = logging.getLogger(__name__)
 # Лист зовётся «Календарный график 2026-2027г.»; год в имени когда-нибудь станет другим.
 _IS_CALENDAR = re.compile(r"календарн", re.IGNORECASE)
 
+# В объявлении колледжа границы зимних периодов заданы по дням, в листе — по неделям.
+WINTER_SESSION_END = dt.date(2026, 12, 28)
+WINTER_BREAK_START = dt.date(2026, 12, 29)
+WINTER_BREAK_END = dt.date(2027, 1, 11)
+_WINTER_BREAK = {
+    (WINTER_BREAK_START + dt.timedelta(days=offset)).isoformat(): parser.HOLIDAYS
+    for offset in range((WINTER_BREAK_END - WINTER_BREAK_START).days + 1)
+}
+
 
 class CalendarSource:
     def __init__(
@@ -53,9 +62,18 @@ class CalendarSource:
     def read_at(self) -> str | None:
         return (self.payload or {}).get("updated")
 
-    def states(self, group_id: str) -> dict[str, str] | None:
+    def states(self, group_id: str) -> dict[str, str]:
         """Дни группы с пометкой: дата ISO → «session», «holidays», «practice»."""
-        return ((self.payload or {}).get("groups") or {}).get(group_id)
+        lesson_states = ((self.payload or {}).get("groups") or {}).get(group_id, {})
+        states = {**lesson_states, **_WINTER_BREAK}
+        last_day = WINTER_SESSION_END.isoformat()
+        if states.get(last_day) == parser.HOLIDAYS:
+            del states[last_day]
+        if lesson_states.get("2026-12-22") == parser.SESSION:
+            if states.get("2026-12-21") == parser.SESSION:
+                del states["2026-12-21"]
+            states[last_day] = parser.SESSION
+        return states
 
     def refresh(self) -> None:
         # До конца захода `failed` — «не прочитано»: любой возврат ниже, кроме
