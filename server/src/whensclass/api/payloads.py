@@ -15,6 +15,7 @@ from ..domain.models import Lesson, SheetPlace, Snapshot, a1_column
 from ..domain.subjects import short_name
 from ..domain.teachers import TeacherIndex, same_person, spelling_twin
 from ..service.bells import own_bells
+from ..service.calendar import WINTER_BREAK_END, WINTER_SESSION_END
 from .published import Filling, group_published, published, teacher_published
 
 API_VERSION = 1
@@ -310,9 +311,11 @@ def schedule_payload(
         # каникул, сессии или практики у группы может не быть ни одной пары,
         # и её край стоит раньше. Молчание тут сказало бы «ещё не
         # опубликовано» о дне, который колледж уже расписал графиком; такой
-        # день приходит пустым, с одним `st`.
-        marked = calendar is not None and day.isoformat() in calendar
-        if day not in covered and not (marked and day in snapshot.dates):
+        # день приходит пустым, с одним `st`. Даты зимнего объявления
+        # известны и за пределами опубликованного каркаса.
+        state = calendar.get(day.isoformat()) if calendar is not None else None
+        official_window = WINTER_SESSION_END <= day <= WINTER_BREAK_END
+        if day not in covered and not (state and (day in snapshot.dates or official_window)):
             continue
         out_day = {
             "d": day.isoformat(),
@@ -327,7 +330,7 @@ def schedule_payload(
             out_day["col"] = a1_column(moved)
             for item in out_day["l"]:
                 item["col"] = out_day["col"]
-        if calendar and (state := calendar.get(day.isoformat())) is not None:
+        if state is not None:
             out_day["st"] = state
         if bells and (own := own_bells(snapshot, day, bells)):
             out_day["bl"] = own

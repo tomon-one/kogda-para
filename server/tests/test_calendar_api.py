@@ -68,6 +68,37 @@ def test_неделя_графика_за_краем_колонки_приход
     assert "2026-09-20" not in days
 
 
+def test_зимние_даты_из_объявления_за_краем_снимка(tmp_path, snapshot):
+    group = snapshot.groups[0]
+    source = CalendarSource(tmp_path)
+    old = {
+        "2026-12-21": "session",
+        "2026-12-22": "session",
+        "2026-12-28": "holidays",
+    }
+    source.payload = {"groups": {group.id: old}}
+    states = source.states(group.id)
+    assert "2026-12-21" not in states
+    assert states["2026-12-22"] == states["2026-12-28"] == "session"
+    assert old["2026-12-28"] == "holidays"
+    assert "2026-12-28" not in source.states("no-calendar-entry")
+
+    def days_from(start):
+        return {
+            day["d"]: day
+            for day in schedule_payload(
+                snapshot, group.id, start, 14, GENERATED, calendar=states,
+            )["days"]
+        }
+
+    december = days_from(dt.date(2026, 12, 28))
+    assert december["2026-12-28"]["st"] == "session"
+    assert december["2026-12-29"]["st"] == "holidays"
+    january = days_from(dt.date(2027, 1, 1))
+    assert january["2027-01-11"]["st"] == "holidays"
+    assert "2027-01-12" not in january
+
+
 def test_без_графика_поля_нет(snapshot):
     group = next(g for g in snapshot.groups if g.name == "ИСП-924/2")
     body = schedule_payload(snapshot, group.id, START, 3, GENERATED)
