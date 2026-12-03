@@ -25,7 +25,7 @@ globalThis.fetch = (url) => {
   requests.push(url);
   const handler = server(url);
   if (handler === 'down') return Promise.reject(new TypeError('Failed to fetch'));
-  return reply(handler[0], handler[1]);
+  return Promise.resolve(handler).then(([status, body]) => reply(status, body));
 };
 
 function schedule(id, name, gen, extra) {
@@ -72,6 +72,24 @@ test('первый заход качает, второй с тем же gen — 
   requests = [];
   assert.equal((await repo.refresh(true)).kind, 'updated');
   assert.equal(requests.length, 2);
+});
+
+test('без сохранённого расписания запрос пар уходит до ответа meta', async () => {
+  reset();
+  let resolveMeta;
+  const meta = new Promise((resolve) => { resolveMeta = resolve; });
+  server = (url) => url === '/v1/meta' ? meta : [200, schedule('isp-1', 'ИСП-1', 'G1')];
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+
+  const pending = repo.refresh(false);
+  try {
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0], '/v1/meta');
+    assert.match(requests[1], /^\/v1\/schedule\/isp-1\?/);
+  } finally {
+    resolveMeta([200, { gen: 'G1', status: 'ok' }]);
+    assert.equal((await pending).kind, 'updated');
+  }
 });
 
 test('смена графика — перезапрос при том же gen', async () => {

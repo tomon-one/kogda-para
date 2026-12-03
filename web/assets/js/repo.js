@@ -337,7 +337,8 @@ function refreshOnce(force) {
   // Неделя — одна на весь заход: запрос через полночь воскресенья не должен
   // записать окно прошлой недели с меткой новой.
   var from = weekStart(today);
-  var outdated = !coversDay(saved(), today) ||
+  var previous = saved();
+  var outdated = !coversDay(previous, today) ||
     store.get('window') !== windowMark(from) ||
     // Группу только что добавили или её снимок не дошёл: gen тот же.
     extrasMissing(from);
@@ -345,7 +346,16 @@ function refreshOnce(force) {
 
   var busy = null;
   var silent = null;
-  return api.meta().then(function (m) { meta = m; }, function (error) {
+  var metaRequest = api.meta();
+  function fetchOwn() {
+    return (teacherMode ? api.teacher(own.id, from, DAYS) : api.schedule(own.id, from, DAYS))
+      .then(cleanSchedule);
+  }
+  // При холодном открытии расписание понадобится при любом gen.
+  // Ручное обновление и тёплый старт сначала проверяют состояние сервера.
+  var early = !force && !previous ? fetchOwn() : null;
+  if (early) early.catch(function () { /* ошибка будет обработана после meta */ });
+  return metaRequest.then(function (m) { meta = m; }, function (error) {
     meta = null;
     // 429 — сервер ответил, он занят (лимит nginx на адрес оператора): это не
     // «не отвечает», и плашки сбоя из-за него не будет.
@@ -376,7 +386,7 @@ function refreshOnce(force) {
           putServerState(STATUS_UNREACHABLE, null, new Date(since).toISOString());
         }
       }
-      // Занят — своё и другие группы упрутся в тот же лимит: не тратить его.
+      // При перегрузке или тайм-ауте больше запросов не запускаем.
       if (busy || silent) return { kind: 'failed', error: busy || silent };
       if (!force && !outdated && meta && meta.gen === store.get('gen') &&
           (meta.calendar || null) === store.get('scheduleCalendar')) {
@@ -386,8 +396,7 @@ function refreshOnce(force) {
       }
       // Своё и остальные — разом. На экран своё попадает вместе с ними: их
       // молчание ограничено тайм-аутом запроса, 15 секунд (api.js).
-      var request = (teacherMode ? api.teacher(own.id, from, DAYS) : api.schedule(own.id, from, DAYS))
-        .then(cleanSchedule);
+      var request = early || fetchOwn();
       var extraRequests = others.map(function (g) {
         var r = api.schedule(g.id, from, DAYS).then(cleanSchedule);
         r.then(null, function () { /* разберёт collectExtras */ });
