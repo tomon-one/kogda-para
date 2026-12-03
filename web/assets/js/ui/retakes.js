@@ -2,23 +2,11 @@
 // по преподавателям, без групп и предметов; даты служба разбирает по дням, а что
 // преподаватель ведёт сейчас, берёт из расписания (docs/api.md, /v1/retakes).
 
-import { h, clear, spinner, loadFailed, searchField } from './dom.js';
+import { h, clear, spinner, loadFailed, searchField, failureText, registerSectionView } from './dom.js';
 import { matchesQuery } from '../search.js';
 import { dayRange, plural } from '../time.js';
 
 var KEY = 'retakes';
-
-/**
- * Пересдачи идут: лист есть и в нём есть дни не раньше сегодняшнего (или даты,
- * которые не разобрались, — про них не знаем, что прошли).
- */
-export function retakesActive(data, today) {
-  if (!data || data === 'failed' || !data.rows || !data.rows.length) return false;
-  return data.rows.some(function (row) {
-    if (!row.slots || !row.slots.length) return true;
-    return row.slots.some(function (s) { return s.to >= today; });
-  });
-}
 
 function line(label, text, cls) {
   return text ? h('div', { class: 'retake-line' + (cls ? ' ' + cls : '') }, h('span', { class: 'muted' }, label + ' '), text) : null;
@@ -160,7 +148,4 @@ export function retakesView(app) {
   return wrap;
 }
 
-/** Почему раздел не загрузился (data.js, failedBy); слова те же, что в приложении. */
-export function failureText(why) {
-  return why === 'server' ? 'Сервер не смог их отдать. Повторите позже.' : 'Нет связи с сервером. Проверьте интернет.';
-}
+registerSectionView('retakes', retakesView);

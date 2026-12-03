@@ -2,10 +2,9 @@
 // какие заняты и где накладки (docs/api.md, /v1/rooms). «По расписанию» —
 // всерьёз: ключей, переносов и мероприятий таблица колледжа не знает.
 
-import { h, spinner, loadFailed, shiftBack } from './dom.js';
+import { h, spinner, loadFailed, shiftBack, failureText, registerSectionView } from './dom.js';
 import { addDays, dayTitle, plural } from '../time.js';
 import { currentLessonNumber, lessonTime, openingDay, parseTime } from '../schedule.js';
-import { failureText } from './retakes.js';
 
 // Время пар — функциями расписания (schedule.js): пара идёт до звонка
 // включительно, иначе вкладки расходились бы на звонке.
@@ -227,3 +226,5 @@ export function roomsView(app) {
       ', которым колледж ещё не выложил этот день.' : '')));
   return wrap;
 }
+
+registerSectionView('rooms', roomsView);

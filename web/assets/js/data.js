@@ -243,7 +243,7 @@ export function refresh(force, manual, spin) {
   // Списки не загрузились — ⟳ пробует и их: так и обещает текст под ними.
   if (manual && (emptyList(state.groups) || emptyList(state.teachers))) loadLists(true);
   render();
-  repo.refresh(force).then(function (result) {
+  repo.refresh(force, function () { render(); }).then(function (result) {
     // Крестик — у любой неудачи и снимается любой удачей: иначе автообновление
     // без сети зажгло бы галочку.
     if (result.kind === 'failed') {

@@ -6,18 +6,18 @@
 import * as repo from './repo.js';
 import * as store from './store.js';
 import * as push from './push.js';
-import { fitLabels, snackbar } from './ui/dom.js';
+import { fitLabels, snackbar, loadSectionView } from './ui/dom.js';
 import { collegeNow, parseIso } from './time.js';
 import { bellsOn, currentLessonNumber, parseTime } from './schedule.js';
-import { showReport } from './ui/report.js';
 import { state, app, OPENING } from './state.js';
 import { render, focusKey, measureHead } from './render.js';
-import { parseRoute, go, back, home, onRoute, stepsNow } from './route.js';
+import { parseRoute, go, back, home, onRoute, stepsNow, routeNeedsLists } from './route.js';
 import { emptyList, loadLists, loadRetakes, loadRooms, refresh } from './data.js';
 import { mixedBuild } from './version.js';
 import { applyCompact, applyTheme, closeReminders, closeStaleChanges, checkWorkerUpdate, compactView, countOpen, countReturn, registerWorker, testNotice, workerUpdated } from './site.js';
 
 var installEvent = null;
+var reportPending = false;
 
 // Объект app — из state.js: его берут и модули, которые main.js импортирует,
 // поэтому здесь он только получает методы.
@@ -97,7 +97,19 @@ Object.assign(app, {
     installEvent = null;
     render();
   },
-  showReport: function () { showReport(app); },
+  showReport: function () {
+    if (reportPending) return;
+    var route = app.route;
+    reportPending = true;
+    snackbar('Открываем сведения…');
+    loadSectionView('report').then(function (show) {
+      reportPending = false;
+      if (app.route === route) show(app);
+    }, function () {
+      reportPending = false;
+      if (app.route === route) snackbar('Сведения не загрузились. Повторите попытку');
+    });
+  },
   finishWelcome: function () {
     store.set('welcome', true);
     go('pick', true);
@@ -292,7 +304,7 @@ document.addEventListener('visibilitychange', function () {
   // Значок и вкладка из памяти сами за новой сборкой не ходят — спросить.
   checkWorkerUpdate();
   tick();
-  if (emptyList(state.groups) || emptyList(state.teachers)) loadLists(true);
+  if (routeNeedsLists(app.route) && (emptyList(state.groups) || emptyList(state.teachers))) loadLists(true);
   // Вернулись на страницу — сверить, не прошло ли и минуты.
   if (Date.now() - state.lastRefresh > 60000) refresh(false, false);
   if (push.behind(pushSubject())) syncPush(true);
@@ -367,7 +379,6 @@ state.wanted = /^\d{4}-\d{2}-\d{2}$/.test(askedDay || '') ? askedDay : repo.open
 if (repo.cachedGroups().length) state.groups = repo.cachedGroups();
 if (repo.cachedTeachers().length) state.teachers = repo.cachedTeachers();
 onRoute();
-loadLists(false);
 testNotice();
 if (repo.chosen()) refresh(false, false);
 registerWorker();
