@@ -1,11 +1,9 @@
 // Главный экран: шапка, вкладки, своё расписание и чужие (TodayScreen.kt,
 // TeacherScreen.kt).
 
-import { h, icon, actionButton, actionLink, dialog, closeDialog, spinner, shiftBack, standalone, isIos, installKind } from './dom.js';
+import { h, icon, actionButton, actionLink, dialog, closeDialog, spinner, shiftBack, standalone, isIos, installKind, loadFailed, loadSectionView } from './dom.js';
 import { dayCards } from './days.js';
 import { othersList } from './lists.js';
-import { retakesActive, retakesView } from './retakes.js';
-import { roomsView } from './rooms.js';
 import { weekStrip } from './week.js';
 import { formatCheckedAt, formatDurationLong, formatFetchedAt, formatSince, plural, sinceShort, tallySince } from '../time.js';
 import { sheetLink } from '../format.js';
@@ -17,6 +15,43 @@ var CHANNEL_URL = 'https://t.me/kogda_para_news';
 
 /** Сколько секунд грузится таблица колледжа. */
 var SHEET_SECONDS = 8;
+
+/**
+ * Пересдачи идут: лист есть и в нём есть дни не раньше сегодняшнего (или даты,
+ * которые не разобрались, — про них не знаем, что прошли).
+ */
+function retakesActive(data, today) {
+  if (!data || data === 'failed' || !data.rows || !data.rows.length) return false;
+  return data.rows.some(function (row) {
+    if (!row.slots || !row.slots.length) return true;
+    return row.slots.some(function (s) { return s.to >= today; });
+  });
+}
+
+var sectionContent = Object.create(null);
+
+function openSectionView(app, name) {
+  if (sectionContent[name] === 'loading') return;
+  sectionContent[name] = 'loading';
+  function ready(view) {
+    sectionContent[name] = view;
+    if (app.route.kind === name) app.render();
+  }
+  loadSectionView(name).then(ready, function () { ready('failed'); });
+}
+
+function sectionView(app, name) {
+  var view = sectionContent[name];
+  if (typeof view === 'function') return view(app);
+  if (view === 'failed') {
+    return loadFailed('Раздел не загрузился. Повторите попытку.', function () {
+      openSectionView(app, name);
+      app.render();
+    });
+  }
+  openSectionView(app, name);
+  return h('div', null, spinner(), h('p', { class: 'muted', role: 'status' }, 'Открываем раздел…'));
+}
 
 export function mainScreen(app) {
   var teacherMode = app.isTeacher();
@@ -90,10 +125,8 @@ export function mainScreen(app) {
     content.appendChild(othersList(app, 'teachers', teacherMode && own ? own.id : null));
   } else if (route.kind === 'groups') {
     content.appendChild(othersList(app, 'groups', null));
-  } else if (route.kind === 'retakes') {
-    content.appendChild(retakesView(app));
-  } else if (route.kind === 'rooms') {
-    content.appendChild(roomsView(app));
+  } else if (route.kind === 'retakes' || route.kind === 'rooms') {
+    content.appendChild(sectionView(app, route.kind));
   } else if (route.kind === 'exams') {
     // Листа экзаменов в таблице нет — говорим это, а не показываем пустоту.
     content.appendChild(explanation('Экзаменов нет', 'Действующего графика экзаменов в таблице колледжа нет.'));

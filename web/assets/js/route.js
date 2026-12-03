@@ -84,6 +84,11 @@ export function home() {
   }
 }
 
+export function routeNeedsLists(route) {
+  return route.screen === 'pick' || route.screen === 'settings' ||
+    route.kind === 'groups' || route.kind === 'teachers' || route.kind === 'retakes';
+}
+
 export function onRoute() {
   var route = parseRoute();
   var chosen = repo.chosen();
@@ -136,7 +141,7 @@ export function onRoute() {
   // Экран выбора — всегда за свежими (ответ по ETag, без изменений — пустой):
   // после «Выбрать заново» в старом списке нет новой группы.
   if (route.screen === 'pick') loadLists(true);
-  else if (route.kind) loadLists(emptyList(state.groups) || emptyList(state.teachers));
+  else if (routeNeedsLists(route)) loadLists(emptyList(state.groups) || emptyList(state.teachers));
   closeDialog();
   render(true);
 }

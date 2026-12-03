@@ -325,7 +325,7 @@ function migrateFormat() {
   store.set('format', FORMAT);
 }
 
-function refreshOnce(force) {
+function refreshOnce(force, showOwn) {
   migrateGroups();
   migrateFormat();
   var asked = subject();
@@ -412,26 +412,33 @@ function refreshOnce(force) {
       }).then(function (fresh) {
         if (fresh === 'gone') return { kind: 'gone' };
         if (fresh === 'stale') return { kind: 'fresh' };
+        if (subject() !== asked) return { kind: 'fresh' };
         clearGone();
         store.remove('unreachable');
         store.set('lastOk', Date.now());
         // Расписание пришло — сервер отвечает, даже если meta сорвался.
         if (serverState().status === STATUS_UNREACHABLE) putServerState('ok', null, null);
+        // Ответ под другим id — группу или преподавателя переименовали.
+        if (fresh.g !== own.id) {
+          store.set(teacherMode ? 'teacher' : 'group', { id: fresh.g, name: fresh.gn });
+        }
+        var accepted = subject();
+        saveSubjectCatalog([saved(), fresh]);
+        store.set('schedule', fresh);
+        store.set('gen', fresh.gen);
+        store.set('fetchedAt', Date.now());
+        if (extraRequests.length) {
+          // Если уйдут сейчас, следующая загрузка всё ещё запросит остальные группы.
+          store.remove('window');
+          if (showOwn) showOwn();
+        }
         return collectExtras(extraRequests, !!meta && health(meta) === 'ok').then(function (answers) {
-          // Пока шёл запрос, человек мог сменить выбор: ответ уже чужой.
-          if (subject() !== asked) return { kind: 'fresh' };
-          // Ответ под другим id — группу или преподавателя переименовали.
-          if (fresh.g !== own.id) {
-            store.set(teacherMode ? 'teacher' : 'group', { id: fresh.g, name: fresh.gn });
-          }
+          // Пока шли ответы, человек мог сменить свой выбор.
+          if (subject() !== accepted) return { kind: 'fresh' };
           if (answers.length) writeExtras(answers);
-          saveSubjectCatalog([saved(), fresh]);
-          store.set('schedule', fresh);
-          store.set('gen', fresh.gen);
           if (!answers.some(function (a) { return a.missed; })) {
             store.set('scheduleCalendar', meta && meta.calendar);
           }
-          store.set('fetchedAt', Date.now());
           store.set('window', windowMark(from));
           // Своё пришло, другие — не все: без галочки и с их именами.
           // Уже убранные пока шёл запрос — не в счёт.
@@ -459,11 +466,11 @@ var queued = null;
  * пришёл, пока идёт текущее. Отбросить его нельзя: второе «Добавить» или
  * «Добавить» сразу после смены своей группы остались бы без пар.
  */
-export function refresh(force) {
+export function refresh(force, showOwn) {
   if (running && !force) return running;
   var start = function () {
     queued = null;
-    var p = refreshOnce(!!force);
+    var p = refreshOnce(!!force, showOwn);
     running = p;
     return p.then(function (result) {
       if (running === p) running = null;

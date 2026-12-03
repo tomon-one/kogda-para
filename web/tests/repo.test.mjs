@@ -92,6 +92,33 @@ test('без сохранённого расписания запрос пар �
   }
 });
 
+test('свои пары видны, пока ответ соседней группы задерживается', async () => {
+  reset();
+  let resolveExtra;
+  const extra = new Promise((resolve) => { resolveExtra = resolve; });
+  server = (url) => url.startsWith('/v1/schedule/isp-2?') ? extra
+    : healthy('G1', [['/v1/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]]])(url);
+  repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
+  repo.addExtras([{ id: 'isp-2', name: 'ИСП-2' }]);
+
+  let drawn;
+  const firstRender = new Promise((resolve) => { drawn = resolve; });
+  const pending = repo.refresh(false, drawn);
+  await Promise.race([firstRender, pending]);
+  try {
+    assert.equal(repo.isRefreshing(), true);
+    assert.deepEqual(repo.shown().days[0].l.map((lesson) => lesson.s), ['Физика']);
+    assert.equal(store.get('window'), null);
+  } finally {
+    resolveExtra([200, schedule('isp-2', 'ИСП-2', 'G1', {
+      days: [{ d: '2026-09-28', l: [{ n: 2, s: 'Алгоритмы' }] }],
+    })]);
+    assert.equal((await pending).kind, 'updated');
+  }
+  assert.deepEqual(repo.shown().days[0].l.map((lesson) => lesson.s), ['Физика', 'Алгоритмы']);
+  assert.equal(store.get('window'), '2026-09-28/14');
+});
+
 test('смена графика — перезапрос при том же gen', async () => {
   reset();
   let calendar = '2026-09-28T00:00:00Z';

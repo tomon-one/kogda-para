@@ -331,6 +331,46 @@ export function isAndroid() {
   return /Android/.test(navigator.userAgent || '');
 }
 
+var sectionViews = Object.create(null);
+
+function sectionView(name) {
+  return sectionViews[name] || (sectionViews[name] = { attempt: 0 });
+}
+
+export function registerSectionView(name, view) {
+  sectionView(name).view = view;
+}
+
+/** Модульный скрипт работает и в браузерах со статическими ES-модулями. */
+export function loadSectionView(name) {
+  var entry = sectionView(name);
+  if (entry.view) return Promise.resolve(entry.view);
+  if (entry.pending) return entry.pending;
+  var script = document.createElement('script');
+  script.type = 'module';
+  script.src = 'assets/js/ui/' + name + '.js' + (entry.attempt ? '?retry=' + entry.attempt : '');
+  entry.attempt++;
+  entry.pending = new Promise(function (resolve, reject) {
+    var timer = setTimeout(finish, 8000);
+    function finish() {
+      clearTimeout(timer);
+      script.onload = script.onerror = null;
+      script.remove();
+      entry.pending = null;
+      if (entry.view) resolve(entry.view);
+      else reject(new Error('Раздел не загрузился'));
+    }
+    script.onload = script.onerror = finish;
+    document.head.appendChild(script);
+  });
+  return entry.pending;
+}
+
+/** Почему не пришли данные раздела. */
+export function failureText(why) {
+  return why === 'server' ? 'Сервер не смог их отдать. Повторите позже.' : 'Нет связи с сервером. Проверьте интернет.';
+}
+
 /** Крутилка, пока раздел грузится; чтец экрана говорит «Загрузка». */
 export function spinner() {
   return h('div', { class: 'centered' }, h('div', { class: 'spinner', role: 'progressbar', 'aria-label': 'Загрузка' }));

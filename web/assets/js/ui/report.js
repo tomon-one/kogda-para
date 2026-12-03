@@ -1,7 +1,7 @@
 // Сведения для отчёта (Diagnostics.kt, Report.kt). Сами никуда не уходят:
 // человек копирует и отправляет сам.
 
-import { h, dialog, closeDialog, copyText, snackbar, standalone, externalLink } from './dom.js';
+import { h, dialog, closeDialog, copyText, snackbar, standalone, externalLink, registerSectionView } from './dom.js';
 import { VERSION, build } from '../version.js';
 import { CHANNEL, persistent } from '../store.js';
 import { browserZone, formatShort, parseIso } from '../time.js';
@@ -78,3 +78,5 @@ export function showReport(app) {
     { label: 'Закрыть', onClick: closeDialog },
   ]);
 }
+
+registerSectionView('report', showReport);
