@@ -214,7 +214,9 @@ def _judge_against_previous(
             )
 
 
-def neighbour_runs(snapshot: Snapshot, previous: Snapshot, since: date, min_run: int = 2) -> set[str]:
+def neighbour_runs(
+    snapshot: Snapshot, previous: Snapshot, since: date, min_run: int = 2, *, until: date | None = None,
+) -> set[str]:
     """Группы в сериях подряд (от `min_run`), получивших на выложенном дне (от
     `since`) пары соседа против прежней версии, — та же мерка, что у отказа
     (`_judge_against_previous`), но с порогом ниже.
@@ -232,7 +234,7 @@ def neighbour_runs(snapshot: Snapshot, previous: Snapshot, since: date, min_run:
     order = [first[c] for c in sorted(first)]
     found: set[str] = set()
     for day in sorted(set(snapshot.dates) & set(previous.dates)):
-        if day < since:
+        if day < since or (until is not None and day > until):
             continue
         new = {gid: _slots(snapshot, gid, day) for gid in order}
         old = {gid: _slots(previous, gid, day) for gid in order}
@@ -260,13 +262,19 @@ def neighbour_runs(snapshot: Snapshot, previous: Snapshot, since: date, min_run:
     return {gid for f in found for gid in members[column_of[f]]}
 
 
-def vertical_groups(snapshot: Snapshot, previous: Snapshot) -> set[str]:
+def vertical_groups(
+    snapshot: Snapshot, previous: Snapshot, *, since: date | None = None, until: date | None = None,
+) -> set[str]:
     """Группы колонки, чьи пары съехали по вертикали, — то, что
     `_check_vertical` в одной колонке пропускает подозрением. Лист принят, а
     уведомление с парами не на своих номерах ушло бы в том же заходе, раньше,
     чем владелец прочтёт тревогу."""
     column = {g.id: g.column for g in snapshot.groups}
-    shifted = {column.get(gid) for gid in _vertical_shifts(snapshot, previous)[1]}
+    shifted = {
+        column.get(gid)
+        for gid, (_, days) in _vertical_shifts(snapshot, previous)[1].items()
+        if any((since is None or day >= since) and (until is None or day <= until) for day in days)
+    }
     return {g.id for g in snapshot.groups if g.column in shifted}
 
 

@@ -327,7 +327,10 @@ class Push(Delivery, Quiet, Reminders):
         try:
             # И пары, съехавшие по вертикали в одной колонке: лист принят с
             # подозрением, номера пар под вопросом.
-            ids = neighbour_runs(snapshot, before, today) | vertical_groups(snapshot, before)
+            tomorrow = today + dt.timedelta(days=1)
+            ids = neighbour_runs(snapshot, before, today, until=tomorrow) | vertical_groups(
+                snapshot, before, since=today, until=tomorrow,
+            )
         except Exception:
             log.exception("сверка с соседями для уведомлений упала")
             return None
@@ -337,7 +340,7 @@ class Push(Delivery, Quiet, Reminders):
         log.warning("правка похожа на пары соседа у %s — уведомления им не шлю", ", ".join(names))
         alerts.notify(
             "push-shift",
-            f"Правка листа у групп {', '.join(names[:6])} похожа на пары соседа (сдвиг ячеек?) — "
+            f"Изменения на сегодня или завтра у групп {', '.join(names[:6])} похожи на сдвиг ячеек — "
             "уведомления сайта им не ушли. Присмотреться (руководство по серверу, «Когда "
             "что-то не так»).",
         )

@@ -126,6 +126,7 @@ async def lifespan(app: FastAPI):
         lambda: {g.name: g.id for g in store.snapshot.groups} if store.snapshot else {},
     )
     app.state.calendar = calendar
+    refresher.calendar_states = calendar.states
 
     if store.load():
         log.info("поднял снимок с диска: лист %r", store.snapshot.sheet_title)
