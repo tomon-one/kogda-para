@@ -458,6 +458,12 @@ def test_group_that_lost_all_future_lessons_is_reported_not_rejected():
     before = snap(full)
     cut = {**full, "g-1": {days[0]: pair, days[1]: pair}}
     assert gates.groups_emptied(before, snap(cut), today) == [("Г-1", days[2], 4)]
+    planned = {day.isoformat(): "practice" for day in days[2:]}
+    assert gates.groups_emptied(before, snap(cut), today, calendar={"g-1": planned}.get) == []
+    # Пометка другой группы не скроет пропажу пар.
+    assert gates.groups_emptied(before, snap(cut), today, calendar={"g-2": planned}.get) == [
+        ("Г-1", days[2], 4)
+    ]
     # Два дня в конце — не событие.
     short = {**full, "g-1": {d: pair for d in days[:4]}}
     assert gates.groups_emptied(before, snap(short), today) == []

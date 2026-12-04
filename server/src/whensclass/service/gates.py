@@ -9,8 +9,11 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Callable, Mapping
 
 from ..domain.models import ChangedAgainstPrevious, a1_column
+from ..parser.calendar import HOLIDAYS as CALENDAR_HOLIDAYS
+from ..parser.calendar import PRACTICE
 from ..sources import sheet_index
 
 # Набор групп упал больше чем на 30 % между двумя снимками одного и того же
@@ -139,7 +142,10 @@ def _from_dropped(previous, current, day: dt.date) -> bool:
 GROUP_EMPTIED_MIN_DAYS = 3
 
 
-def groups_emptied(previous, current, today: dt.date, dropped: bool = False) -> list[tuple[str, dt.date, int]]:
+def groups_emptied(
+    previous, current, today: dt.date, dropped: bool = False, *,
+    calendar: Callable[[str], Mapping[str, str] | None] | None = None,
+) -> list[tuple[str, dt.date, int]]:
     """Группы, у которых пропали все пары на будущее: (имя, первый день, дней).
 
     Одна группа — ниже порогов «день опустел», и лист принимается: колонку,
@@ -168,6 +174,8 @@ def groups_emptied(previous, current, today: dt.date, dropped: bool = False) -> 
         # Пропавшее — хвост: дни после последнего, где пары ещё есть.
         last = max((d for d in days if now.get(d)), default=None)
         lost = [d for d in had if last is None or d > last]
+        if calendar and (states := calendar(g.id)):
+            lost = [day for day in lost if states.get(day.isoformat()) not in {PRACTICE, CALENDAR_HOLIDAYS}]
         if len(lost) < GROUP_EMPTIED_MIN_DAYS:
             continue
         if any(d in current.unread.get(g.id, {}) for d in lost):

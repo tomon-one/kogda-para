@@ -118,6 +118,7 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         # Кому сказать, что снимок сменился: уведомления сайта (push.service).
         # (прежний снимок, его преподаватели, новый, его преподаватели, сегодня)
         self.on_update = None
+        self.calendar_states = None
 
     def refresh(self, today: dt.date | None = None, force: bool = False) -> bool:
         """Перечитывает таблицу. True, если снимок обновился."""

@@ -594,6 +594,33 @@ def test_shift_of_two_neighbours_is_not_sent_to_them(tmp_path, snapshots, monkey
     assert push.sent == [] and said == ["push-shift"]
 
 
+def test_future_neighbour_shift_outside_push_window_is_silent(tmp_path, snapshots, monkeypatch):
+    before, bt, _after, _at, day, _first = snapshots
+    import copy
+
+    shifted = copy.deepcopy(before)
+    a, b, c = list(dict.fromkeys(g.id for g in shifted.groups))[1:4]
+    future = day + dt.timedelta(days=2)
+    if future not in before.dates:
+        before.dates.append(future)
+        shifted.dates.append(future)
+    for gid in (a, b, c):
+        before.schedule[gid][future] = list(before.schedule[gid][day])
+        shifted.schedule[gid][future] = list(before.schedule[gid][day])
+    shifted.schedule[b][future] = list(before.schedule[a][future])
+    shifted.schedule[c][future] = list(before.schedule[b][future])
+
+    from whensclass.parser.shift import neighbour_runs
+    assert {b, c} <= neighbour_runs(shifted, before, day)
+    said = []
+    monkeypatch.setattr(service.alerts, "notify", lambda kind, text, **k: said.append(kind))
+    push = Recorder(tmp_path, _vapid())
+    push.subscribe(subscription.parse_subscription(_body(id=b)), day)
+    push.sent.clear()
+    push.after_refresh(before, bt, shifted, bt, day)
+    assert push.sent == [] and said == []
+
+
 def test_vertical_shift_of_a_column_is_not_sent_to_it(tmp_path, snapshots, monkeypatch):
     """Пары колонки съехали по вертикали (номера под вопросом), а лист принят:
     её подписчикам — ничего, владельцу — тревога (vertical_groups в _suspects)."""
