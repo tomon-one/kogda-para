@@ -339,14 +339,17 @@ function plates(app) {
     var server = app.server();
     var unreachable = server.status === STATUS_UNREACHABLE;
     var link = sheetLink(app.saved(), app.now().date, server.src_url);
+    var receivedAt = unreachable ? app.fetchedAt() : null;
     out.push(h('div', { class: 'plate' },
-      h('div', { class: 'plate-title' }, unreachable ? 'Сервер расписания не отвечает' : 'Сбой на сервере'),
+      h('div', { class: 'plate-title' }, unreachable ? 'Не удалось связаться с сервером' : 'Сбой на сервере'),
       h('div', { class: 'plate-text' },
         (unreachable ? 'Браузер не достучался до сервера. ' : 'Не удалось прочитать таблицу. ') +
         'Пары могли поменяться.'),
-      server.since ? h('div', { class: 'plate-since' }, unreachable
-        ? 'Последний ответ сервера — ' + formatSince(server.since) + '. На экране — то, что пришло тогда.'
-        : 'Сбой с ' + formatSince(server.since) + '. На экране — таблица, какой она была до сбоя.') : null,
+      unreachable
+        ? receivedAt ? h('div', { class: 'plate-text' },
+          'Сохранённое расписание проверено ' + formatCheckedAt(receivedAt) + '.') : null
+        : server.since ? h('div', { class: 'plate-since' },
+          'Сбой с ' + formatSince(server.since) + '. На экране — таблица, какой она была до сбоя.') : null,
       link ? actionLink('Открыть таблицу колледжа', link) : null));
   }
   return out.length ? h('div', { class: 'plates' }, out) : null;

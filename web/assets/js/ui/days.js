@@ -34,10 +34,8 @@ export function dayCards(schedule, now, before, beforeDay, byName) {
     }
     list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], byName !== false, freePairStart, groupIds));
   });
-  if (before && !placed) {
-    if (days.length && beforeDay && days[days.length - 1].d < beforeDay) list.appendChild(before);
-    else list.insertBefore(before, list.firstChild);
-  }
+  // Если сохранённое окно целиком в прошлом, предупреждение должно быть на виду.
+  if (before && !placed) list.insertBefore(before, list.firstChild);
   return list;
 }
 
