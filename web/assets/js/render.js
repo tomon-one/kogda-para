@@ -259,14 +259,15 @@ function scrollToWanted() {
   var index = dayIndex(days, state.wanted);
   forgetPick();
   var card = cards[index];
-  // Плашки сбоя стоят перед сегодняшним днём — показать и их.
-  var prev = card.previousElementSibling;
-  var target = prev && prev.className === 'plates' ? prev : card;
+  var hasWantedDay = days.some(function (d) { return d.d >= state.wanted; });
+  // В старом окне предупреждение стоит над всем списком, в обычном — перед нужным днём.
+  var previous = (hasWantedDay ? card : cards[0]).previousElementSibling;
+  var target = previous && previous.className === 'plates' ? previous : card;
   // На 8 под полоской (как headHeight в приложении).
   var y = target.getBoundingClientRect().top + window.pageYOffset - headHeight();
   // Первый день — с самого верха, вместе со вкладками.
   window.scrollTo(0, index === 0 && target === card ? 0 : Math.max(0, y));
-  if (days.some(function (d) { return d.d >= state.wanted; })) state.wanted = null;
+  if (hasWantedDay) state.wanted = null;
   return true;
 }
 
