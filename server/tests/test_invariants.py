@@ -61,6 +61,30 @@ def test_week_retyped_below_the_sheet_is_a_draft(fixture_csv):
     assert snapshot.schedule == plain.schedule
 
 
+def test_week_retyped_thinner_is_still_the_new_one(fixture_csv):
+    """Копия недели внизу скромнее прежней (сессия, зачёты), но в каждом дне
+    что-то есть: читается новая версия, а не черновик."""
+    rows = rows_of(fixture_csv)
+    starts = date_rows(rows)
+    plain = parse_sheet(rows_of(fixture_csv), "фикстура", FIXTURE)
+    # Копия — дни недели без шапки следующей, что стоит под ними.
+    header = next(i for i in range(starts[3], starts[4]) if rows[i][2].strip() == "Дисциплина")
+    retyped = [list(r) for r in rows[starts[0]:header]]
+    # Две группы в копии пусты — неделя зачётов: заполнено меньше прежнего,
+    # но ни один день не пуст.
+    halves = [g.column for g in plain.groups][:2]
+    for row in retyped:
+        for col in halves:
+            row[col:col + 4] = [""] * 4
+    snapshot = parse_sheet(rows + retyped, "фикстура", FIXTURE)
+
+    def total(s):
+        return sum(len(day) for days in s.schedule.values() for day in days.values())
+
+    assert total(snapshot) < total(plain)
+    assert total(snapshot) > 0
+
+
 def test_week_retyped_in_full_below_the_sheet_replaces_the_old_one(fixture_csv):
     """Вся первая неделя внизу набрана заново: это новая версия, она и читается.
     У одной группы в новой копии второй день пуст — у людей он пуст."""

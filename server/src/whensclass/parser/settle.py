@@ -43,6 +43,10 @@ def _draft_tail(rows: list[list[str]]) -> int | None:
 
 
 RETYPED_FULL = 0.8
+# Совсем скромная копия всё равно читается, если в каждом её дне хоть что-то
+# есть: неделя зачётов и сессии занимает куда меньше ячеек, чем обычная, и
+# «беднее прежней» — не признак черновика. Порог — от пустого дня отличается.
+RETYPED_MIN_CELLS = 12
 
 
 def _retyped_order(rows: list[list[str]], start: int, min_groups: int) -> list[int] | None:
@@ -51,8 +55,9 @@ def _retyped_order(rows: list[list[str]], start: int, min_groups: int) -> list[i
 
     Колледж вставляет неделю заново целиком (05.11: за одну правку, все дни) и
     старую не стирает сразу; верна новая — она сходится с листом преподавателей.
-    Черновик отличает полнота: внизу все дни недели, какие выше, и каждый не
-    беднее `RETYPED_FULL` прежнего. Несколько дней блоками под листом — заготовка
+    Черновик отличает полнота: внизу все дни недели, какие выше, и каждый либо
+    не беднее `RETYPED_FULL` прежнего, либо всё же не пустой (`RETYPED_MIN_CELLS`):
+    неделя зачётов и сессии законно короче обычной. Несколько дней блоками под листом — заготовка
     другой недели со старыми датами: правка в ней не для людей. Шапка между копиями — отказ от подмены: под ней
     могли смениться колонки групп, и новая копия читалась бы чужими."""
     def day_at(i: int) -> date | None:
@@ -90,8 +95,12 @@ def _retyped_order(rows: list[list[str]], start: int, min_groups: int) -> list[i
         nxt = next((i for i, _ in marks if i > at), len(rows))
         return sum(1 for r in rows[at:nxt] for c in r[2:] if c.strip())
 
-    if any(fill(n) < RETYPED_FULL * fill(o) for (o, _), (n, _) in zip(old, tail)):
-        return None
+    for (o, _), (n, _) in zip(old, tail):
+        was, now = fill(o), fill(n)
+        # Набранное заново бывает скромнее: сессия, зачёты, практика. Черновик
+        # отличает пустота, а не доля.
+        if now < RETYPED_FULL * was and now < RETYPED_MIN_CELLS:
+            return None
     return list(range(lo)) + list(range(start, len(rows))) + list(range(hi, start))
 
 
