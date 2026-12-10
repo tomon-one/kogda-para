@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import itertools
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -29,6 +29,7 @@ from .rows import (
 )
 from .sections import _Doubt, _section_columns, _settle_moved
 from .settle import _adopt_names, _draft_tail, _retyped_weeks, _settle_replacements
+from .teacher_sheet import TeacherPair
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +67,7 @@ def parse_sheet(
     around: date | None = None,
     sheet_rows: list[int] | None = None,
     previous: Snapshot | None = None,
+    teacher_pairs: Callable[[date], list[TeacherPair]] | None = None,
 ) -> Snapshot:
     """`around` — сегодняшний день: дальше `limits.max_days_ahead` от него пар не ждём.
 
@@ -292,7 +294,7 @@ def parse_sheet(
     if dateless is not None:
         raise _no_date(*dateless, None)
     _mark_unread(snapshot, spill, row_date, where)
-    _settle_moved(snapshot, doubt, previous)
+    _settle_moved(snapshot, doubt, previous, teacher_pairs)
     for day, place, cell in unread_days:
         for group in snapshot.groups:
             snapshot.schedule.get(group.id, {}).pop(day, None)

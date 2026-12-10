@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import csv
 import io
+from collections.abc import Callable
 from datetime import date
 
 from ..domain.models import SheetPlace, Snapshot
 from .csv_schedule import FULL_SHEET, Limits, parse_sheet
 from .dates import date_rows
 from .groups import _HEADER_PREFIX, MIN_GROUPS
+from .teacher_sheet import TeacherPair
 
 
 def read_csv(text: str) -> list[list[str]]:
@@ -87,6 +89,7 @@ def parse_export(
     limits: Limits = FULL_SHEET,
     around: date | None = None,
     previous: Snapshot | None = None,
+    teacher_pairs: Callable[[date], list[TeacherPair]] | None = None,
 ) -> Snapshot:
     """То же, что `parse_csv`, но помнит, в каких строках листа стоят дни.
 
@@ -101,7 +104,8 @@ def parse_export(
     }
     collapsed, numbers = collapse_with_rows(rows, limits.min_groups)
     snapshot = parse_sheet(
-        collapsed, sheet_title, limits, around=around, sheet_rows=numbers, previous=previous
+        collapsed, sheet_title, limits, around=around, sheet_rows=numbers, previous=previous,
+        teacher_pairs=teacher_pairs,
     )
     # Строка, откуда день прочитан, а не первое вхождение даты: с копией
     # недели внизу листа они расходятся.

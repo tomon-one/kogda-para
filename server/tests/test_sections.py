@@ -376,3 +376,30 @@ def test_subgroup_of_next_sheet_gets_group_lessons_in_current_sheet():
     assert merged.schedule["s-926-1"][a] == [pair]
     assert merged.unread["s-926-1"] == {a: True}
     assert merged.day_columns["s-926-1"][a] == 4
+
+
+def test_ambiguous_day_uses_teacher_sheet_only_with_strong_agreement():
+    import datetime as dt
+
+    from whensclass.domain.models import GroupRef, Lesson, Snapshot
+    from whensclass.parser.sections import _Doubt, _settle_moved
+    from whensclass.parser.teacher_sheet import TeacherPair
+
+    day = dt.date(2026, 12, 19)
+    groups = [GroupRef(f"Г-{i}", f"g-{i}", i * 4) for i in range(40)]
+    main = {group.id: [Lesson(number=1, subject="Физика")] for group in groups}
+    section = {group.id: [Lesson(number=1, subject="Математика")] for group in groups}
+    doubt = _Doubt({g.id: g.column + 4 for g in groups}, "повторный заголовок",
+                   by_main=main, by_section=section)
+    pairs = [TeacherPair("Вектор В. В.", day, 1, "Математика (Пр)", "", g.name) for g in groups]
+
+    def read(evidence):
+        snapshot = Snapshot("лист", groups=list(groups), dates=[day], schedule={g.id: {} for g in groups})
+        _settle_moved(snapshot, {day: doubt}, teacher_pairs=lambda _day: evidence)
+        return snapshot
+
+    assert len(read(pairs[:39]).unread) == 40
+    snapshot = read(pairs)
+    assert not snapshot.unread
+    assert snapshot.day_columns["g-0"][day] == 4
+    assert snapshot.schedule["g-0"][day][0].subject == "Математика"

@@ -166,17 +166,17 @@ def _outward(store, refresher) -> tuple[str, dt.datetime | None, str | None]:
     без знака. Новые читают `refresh` и `unread` в /v1/meta.
     """
     snapshot = store.snapshot
-    if refresher.status != "ok" or snapshot is None or not _unread_ahead(snapshot):
+    affected = snapshot.unread_from(_today()) if snapshot is not None else set()
+    if refresher.status != "ok" or not affected:
         return refresher.status, refresher.failing_since, refresher.last_error
-    return "stale", snapshot.unread_since, "не прочитаны дни: " + "; ".join(snapshot.unread_why)
+    return "stale", snapshot.unread_since, "не прочитаны дни: " + snapshot.unread_summary(affected)
 
 
 def _unread_ahead(snapshot) -> bool:
     """Есть ли непрочитанные дни сегодня или дальше. Прошедшие колледж уже не
     перепишет: из-за них сбой у всех и красный /healthz стояли бы до конца
     листа."""
-    today = _today()
-    return any(day >= today for days in snapshot.unread.values() for day in days)
+    return bool(snapshot.unread_from(_today()))
 
 
 def _not_loaded() -> Response:

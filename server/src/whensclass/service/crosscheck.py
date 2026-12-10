@@ -21,13 +21,14 @@ import zoneinfo
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 
 from ..api.published import published
 from ..config import settings
 from ..domain.ids import group_id
 from ..domain.models import Snapshot
 from ..parser.groups import split_group_names
-from ..parser.teacher_sheet import TeacherPair, parse_teacher_sheet, sheet_week
+from ..parser.teacher_sheet import TeacherPair, parse_teacher_sheet, same_subject, sheet_week
 from ..sources import gsheets, sheet_index
 from ..storage.atomic import write_json
 from . import alerts
@@ -54,18 +55,6 @@ class Mismatch:
     matched: int
     total: int
     unread: bool
-
-
-def _norm(text: str) -> str:
-    return re.sub(r"[^\w]+", "", text.lower().replace("ё", "е"))
-
-
-def _same_subject(theirs: str, ours: str) -> bool:
-    # У них «Физика (Лек)», у нас «Физика» и вид отдельно. Лист групп бывает
-    # подробнее: «… ЗАЧЕТ» после предмета, которого в листе преподавателей нет.
-    a, b = _norm(theirs), _norm(ours)
-    base = _norm(re.sub(r"\s*\([^()]*\)\s*$", "", theirs))
-    return bool(b) and (a.startswith(b) or bool(base) and b.startswith(base))
 
 
 def loud(found: list[Mismatch], fresh: list[Mismatch]) -> bool:
@@ -105,11 +94,51 @@ def compare(snapshot: Snapshot, pairs: list[TeacherPair], today: dt.date) -> lis
         theirs = list({(p.number, p.subject): p for p in theirs}.values())
         matched = sum(
             1 for p in theirs
-            if any(x.number == p.number and _same_subject(p.subject, x.subject) for x in ours)
+            if any(x.number == p.number and same_subject(p.subject, x.subject) for x in ours)
         )
         if len(theirs) >= MIN_PAIRS and matched < MIN_SHARE * len(theirs):
             out.append(Mismatch(names[gid], day, matched, len(theirs), day in snapshot.unread.get(gid, {})))
     return out
+
+
+def teacher_evidence(today: dt.date) -> Callable[[dt.date], list[TeacherPair]]:
+    """Листы для спорной шапки: не ходить в Google, пока нет спорного дня."""
+    @lru_cache(maxsize=1)
+    def weeks():
+        try:
+            sheets = sheet_index.list_sheets(max_age=dt.timedelta(hours=1))
+        except Exception as exc:
+            log.warning("сверка шапки: список листов не получен: %s", sheet_index.hide_key(exc))
+            return []
+        return [
+            (sheet, week) for sheet in sheets
+            if not sheet.hidden and sheet.gid and (week := sheet_week(sheet.title, today))
+        ]
+
+    @lru_cache(maxsize=4)
+    def load(gid, title):
+        if gsheets.throttled():
+            return []
+        try:
+            return parse_teacher_sheet(gsheets.fetch_sheet_csv(gid, title))
+        except Exception as exc:
+            log.warning("сверка шапки: лист %r не прочитан: %s", title, sheet_index.hide_key(exc))
+            return []
+
+    def for_day(day):
+        if not today <= day <= today + AHEAD or gsheets.throttled():
+            return []
+        # Заголовок без года может совпасть у прошлогоднего листа.
+        # Берём только те листы, где сама выгрузка содержит нужную дату.
+        matching = []
+        for sheet, (start, end) in weeks():
+            if start <= day <= end:
+                pairs = [pair for pair in load(sheet.gid, sheet.title) if pair.day == day]
+                if pairs:
+                    matching.append(pairs)
+        return matching[0] if len(matching) == 1 else []
+
+    return for_day
 
 
 class CrossCheck:

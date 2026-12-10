@@ -71,6 +71,18 @@ def parse_teacher_sheet(text: str) -> list[TeacherPair]:
     return out
 
 
+def _norm(text: str) -> str:
+    return re.sub(r"[^\w]+", "", text.lower().replace("ё", "е"))
+
+
+def same_subject(theirs: str, ours: str) -> bool:
+    # У них «Физика (Лек)», у нас «Физика» и вид отдельно. Лист групп бывает
+    # подробнее: «… ЗАЧЕТ» после предмета, которого в листе преподавателей нет.
+    a, b = _norm(theirs), _norm(ours)
+    base = _norm(re.sub(r"\s*\([^()]*\)\s*$", "", theirs))
+    return bool(b) and (a.startswith(b) or bool(base) and b.startswith(base))
+
+
 def sheet_week(title: str, today: dt.date) -> tuple[dt.date, dt.date] | None:
     """«расписание преподавателей 19.10-24.10» -> даты недели; не лист преподавателей — None.
 

@@ -129,6 +129,23 @@ class Snapshot:
     # Дня нет — время в листе не прочиталось или снимок записан до появления поля.
     bells: dict[date, dict[str, list[str]]] = field(default_factory=dict)
 
+    def unread_from(self, today: date) -> set[tuple[str, date]]:
+        return {(gid, day) for gid, days in self.unread.items() for day in days if day >= today}
+
+    def unread_summary(self, affected: set[tuple[str, date]]) -> str:
+        groups_by_day: dict[date, set[str]] = {}
+        names = {group.id: group.name for group in self.groups}
+        for gid, day in affected:
+            groups_by_day.setdefault(day, set()).add(names.get(gid, gid))
+        parts = []
+        for day, groups in sorted(groups_by_day.items())[:3]:
+            examples = ", ".join(sorted(groups)[:5])
+            rest = f" и ещё {len(groups) - 5}" if len(groups) > 5 else ""
+            parts.append(f"{day:%d.%m}: {examples}{rest}")
+        if len(groups_by_day) > 3:
+            parts.append(f"ещё дат: {len(groups_by_day) - 3}")
+        return "; ".join(parts)
+
     def column_of(
         self, group: GroupRef, day: date | None = None, gid: str | None = None
     ) -> int:
