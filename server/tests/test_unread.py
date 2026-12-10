@@ -128,7 +128,7 @@ def test_unread_day_keeps_previous_lessons_and_says_so(tmp_path, sheet, sent, fi
 
     status, since, error = routes._outward(store, r)
     assert status == "stale" and since == store.snapshot.unread_since
-    assert "БП-1126 02.09" in error
+    assert "02.09: БП-1126" in error
     meta = meta_payload(store.snapshot, store.generated, status, r.checked_at,
                         today=TODAY, failing_since=since, error=error, refresh=r.status)
     assert meta["status"] == "stale" and meta["refresh"] == "ok"
@@ -390,4 +390,22 @@ def test_quiet_group_gets_no_alert_but_keeps_its_mark(monkeypatch):
                     unread_why=["ЛД-1126 09.09: группы нет", "БП-1126 09.09: текст в колонке"])
     Refresher._tell_unread(None, alone, both, TODAY)
     assert [kind for kind, _ in sent] == ["unread"]
-    assert "БП-1126 09.09" in sent[0][1] and "ЛД-1126" not in sent[0][1]
+    assert f"{day:%d.%m}: БП-1126" in sent[0][1] and "ЛД-1126" not in sent[0][1]
+
+
+def test_unread_alert_prioritizes_new_group_days(monkeypatch):
+    from whensclass.domain.models import GroupRef, Snapshot
+    from whensclass.service import refresher as refresher_mod
+
+    sent = []
+    monkeypatch.setattr(refresher_mod.alerts, "notify", lambda kind, text, **kw: sent.append((text, kw)))
+    day = TODAY + dt.timedelta(days=1)
+    groups = [GroupRef("Г-1", "g-1", 0), GroupRef("Г-2", "g-2", 4)]
+    before = Snapshot("лист", groups=groups, unread={"g-1": {day: False}})
+    after = Snapshot("лист", groups=groups, unread={
+        "g-1": {day: False}, "g-2": {day: True}, "old": {TODAY - dt.timedelta(days=1): False},
+    })
+    Refresher._tell_unread(None, before, after, TODAY)
+    assert f"{day:%d.%m}: Г-2" in sent[0][0]
+    assert "Г-1" not in sent[0][0] and "old" not in sent[0][0]
+    assert sent[0][1]["force"]

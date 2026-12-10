@@ -26,20 +26,17 @@ class Telling:
         """Непрочитанные дни — владельцу сразу, как появились новые; прочитались
         все — что снова всё. Прошедшие не в счёт: их колледж уже не перепишет."""
         quiet = settings.quiet_groups
-        was = {(g, d) for g, days in (old.unread if old else {}).items() for d in days
-               if d >= today and g not in quiet}
-        now = {(g, d) for g, days in snapshot.unread.items() for d in days
-               if d >= today and g not in quiet}
+        was = {(gid, day) for gid, day in old.unread_from(today) if gid not in quiet} if old else set()
+        now = {(gid, day) for gid, day in snapshot.unread_from(today) if gid not in quiet}
         if now:
-            silent = tuple(f"{g.name} " for g in snapshot.groups if g.id in quiet)
-            whys = [why for why in snapshot.unread_why if not why.startswith(silent)]
+            fresh = now - was
             alerts.notify(
                 "unread",
-                "Лист принят, но не прочитаны дни: " + "; ".join(whys[:3])
+                "Лист принят, но не прочитаны дни: " + snapshot.unread_summary(fresh or now)
                 + ". Там отдаётся прежнее, а где его нет — день с пометкой «не прочитан»; "
                 "старые версии приложения видят сбой. Присмотреться (руководство по "
                 "серверу, «Когда что-то не так»).",
-                force=bool(now - was),
+                force=bool(fresh),
                 # Те же дни остаются непрочитанными, пока колледж не поправит
                 # лист, — сутки, а не шесть часов.
                 window=UNREAD_REMIND_SECONDS,

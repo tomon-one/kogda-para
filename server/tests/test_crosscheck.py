@@ -247,3 +247,26 @@ def test_shifted_column_wakes_the_owner():
     # Другая группа в другой день — не соседи.
     other_day = m("Б-1", TUE, 0, 2, False)
     assert not crosscheck_service.loud([one, other_day], [other_day])
+
+
+def test_teacher_evidence_uses_dates_inside_sheets_and_caches_week(monkeypatch):
+    from whensclass.sources.gsheets import SheetInfo
+
+    old, current = "5", "6"
+    title = "расписание преподавателей 19.10-24.10"
+    monkeypatch.setattr(crosscheck_service.sheet_index, "list_sheets",
+                        lambda **_: [SheetInfo(title, old), SheetInfo(title, current)])
+    monkeypatch.setattr(crosscheck_service.gsheets, "throttled", lambda: False)
+    queried = []
+
+    def fetch(gid, _title):
+        queried.append(gid)
+        return SHEET if gid == current else SHEET.replace("2026", "2025")
+
+    monkeypatch.setattr(crosscheck_service.gsheets, "fetch_sheet_csv", fetch)
+    evidence = crosscheck_service.teacher_evidence(MON)
+    assert evidence(MON - dt.timedelta(days=1)) == []
+    assert queried == []
+    assert len(evidence(MON)) == 2
+    assert len(evidence(TUE)) == 1
+    assert queried == [old, current]

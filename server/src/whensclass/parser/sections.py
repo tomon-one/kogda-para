@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -16,6 +17,7 @@ from ..domain.models import GroupRef, Lesson, Snapshot
 from .groups import HEAD_WORDS, SUBGROUP_RE, _warn_once, split_group_names
 from .rows import _cell
 from .settle import _topic
+from .teacher_sheet import TeacherPair, same_subject
 
 log = logging.getLogger(__name__)
 
@@ -119,8 +121,42 @@ SETTLE_KNOWN = 0.8
 SETTLE_GAP = 0.2
 
 
+def _teachers_verdict(doubt: _Doubt, pairs: list[TeacherPair]) -> str:
+    # Только группы, для которых шапки предлагают разные колонки или пары.
+    repeated = {**doubt.by_section, **doubt.by_new}
+    main = doubt.by_main
+    candidates = {
+        gid for gid in main.keys() | repeated.keys() if main.get(gid) != repeated.get(gid)
+    }
+    evidence = {
+        (gid, pair.number, pair.subject)
+        for pair in pairs
+        for name in split_group_names(pair.group)
+        if (gid := group_id(name)) in candidates
+    }
+    if len(evidence) < SETTLE_MIN_LESSONS:
+        return ""
+
+    def agreement(lessons):
+        return sum(
+            any(lesson.number == number and same_subject(subject, lesson.subject)
+                for lesson in lessons.get(gid, ()))
+            for gid, number, subject in evidence
+        ) / len(evidence)
+
+    primary, section = agreement(main), agreement(repeated)
+    # Отдельный лист должен подтверждать почти все сопоставимые пары и
+    # заметно лучше совпадать с одной из двух раскладок.
+    if section >= 0.95 and section - primary >= SETTLE_GAP:
+        return "section"
+    if primary >= 0.95 and primary - section >= SETTLE_GAP:
+        return "main"
+    return ""
+
+
 def _settle_moved(
-    snapshot: Snapshot, doubt: dict[date, _Doubt], previous: Snapshot | None = None
+    snapshot: Snapshot, doubt: dict[date, _Doubt], previous: Snapshot | None = None,
+    teacher_pairs: Callable[[date], list[TeacherPair]] | None = None,
 ) -> None:
     """Дни под повторным заголовком с другой раскладкой: чьи в них пары.
 
@@ -185,6 +221,10 @@ def _settle_moved(
             and not back_to_main
         ):
             verdict = "section"
+        elif teacher_pairs is not None:
+            verdict = _teachers_verdict(d, teacher_pairs(day))
+            if verdict:
+                log.info("шапка на %s подтверждена листом преподавателей: %s", day, verdict)
         back_to_main = back_to_main or verdict == "main"
         read[verdict].append(day)
         parsed = {"main": d.by_main, "section": d.by_section}.get(verdict, {})

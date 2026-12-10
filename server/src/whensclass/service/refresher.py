@@ -31,6 +31,7 @@ from ..storage import history
 from ..storage.snapshot_store import SnapshotStore
 from . import alerts
 from .clock import _today
+from .crosscheck import teacher_evidence
 from .failing import CRASHES_TO_ALERT, Failing
 from .gates import (
     _check_days_emptied,
@@ -415,13 +416,15 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         # История групп для сдвига по соседям (shift_seed) берётся из него и
         # так: это не сверка, а знакомые предметы.
         previous = None if self._accepting else self.store.snapshot
+        teacher_pairs = teacher_evidence(today)
         try:
             snapshot = None
             for title, gid, text, _ in texts:
                 name = title or f"gid {gid}"
                 try:
                     current = parse_export(
-                        text, name, gid, limits=_limits(), around=today, previous=self.store.snapshot
+                        text, name, gid, limits=_limits(), around=today, previous=self.store.snapshot,
+                        teacher_pairs=teacher_pairs,
                     )
                     _hold_unread(current, self.store.snapshot)
                     # Сдвиг ищется по порядку колонок, а он у каждого листа
