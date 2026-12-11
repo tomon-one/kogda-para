@@ -272,6 +272,28 @@
 .appearance-options { margin-top: 8px; }
 .appearance-options .switch-row { padding: 8px 0; }
 .appearance-options .switch-hint { line-height: 1.45; }
+.about-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+.about-actions .action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  height: auto;
+  margin: 0;
+  padding: 6px 8px;
+  line-height: 1.25;
+  white-space: normal;
+}
+.about-actions .icon svg { width: 16px; height: 16px; }
+.about-details { margin-top: 8px; }
+.about-details summary { padding: 10px 0; cursor: pointer; }
+.about-details .action:last-child { grid-column: 1 / -1; }
 .setting-actions { margin-top: 10px; }
 .setting-actions .action { margin: 0; }
 
