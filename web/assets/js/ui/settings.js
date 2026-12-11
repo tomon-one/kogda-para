@@ -19,7 +19,7 @@ function row(main, sub, buttons) {
 }
 
 /**
- * Плашка «Стекла»: превью темы, название с меткой beta,
+ * Плашка «Стекла»: превью темы, название,
  * пояснение и выключатель; нажимается целиком.
  */
 function glassToggle(app) {
@@ -29,7 +29,7 @@ function glassToggle(app) {
   return h('label', { class: 'glass-toggle' },
     h('span', { class: 'glass-preview', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
     h('span', { class: 'glass-text' },
-      h('span', { class: 'glass-name' }, 'Стекло', h('span', { class: 'badge' }, 'beta')),
+      h('span', { class: 'glass-name' }, 'Стекло'),
       h('span', { class: 'glass-note' },
         'Почти как Liquid Glass на iPhone.')),
     input);
@@ -193,16 +193,16 @@ export function settingsScreen(app) {
 
   // Подгруппы своей группы — какие есть в списке: им и место под значок.
   var subs = !teacherMode && own ? subgroupsOf(own.name, app.state.groups || []) : [];
-  // Значок, повторяющий название целиком, только сжимал бы его — такой не
-  // ставится ни своей группе, ни другим.
-  var ownMark = marks && own && marks[0] !== own.name ? marks[0] : null;
+  var ownMark = marks && own ? marks[0] : null;
   // Слот одной ширины под значок: с ним и без него название начинается там же,
   // и добавленная подгруппа не сдвигает названия. Есть он, только если значок
   // вообще бывает: у самого названия или у подгрупп.
   var withSlot = !!marks || subs.length > 0;
+  var wideMarks = byName && marks && marks.some(function (label) { return label.length > 4; });
   function nameCell(mark, ownMarked, text) {
     return h('span', { class: 'group-name' },
-      withSlot ? h('span', { class: 'mark-slot' }, mark ? groupMark(mark, ownMarked) : null) : null,
+      withSlot ? h('span', { class: 'mark-slot' + (wideMarks ? ' named' : '') },
+        mark ? groupMark(mark, ownMarked, text) : null) : null,
       h('span', { class: 'group-name-text' }, text));
   }
   var group = [row(
@@ -219,7 +219,7 @@ export function settingsScreen(app) {
     var room = MAX_GROUPS - 1 - extras.length;
     subs.forEach(function (g) {
       var i = added[g.id];
-      var mark = marks && i != null && marks[i + 1] !== g.name ? marks[i + 1] : null;
+      var mark = marks && i != null ? marks[i + 1] : null;
       if (i != null) {
         group.push(row(nameCell(mark, false, g.name), null,
           actionButton('Убрать', function () { app.removeExtra(g.id); }, 'fixed', 'remove:' + g.id, 'Убрать ' + g.name)));
@@ -235,7 +235,7 @@ export function settingsScreen(app) {
     extras.forEach(function (g, i) {
       if (subs.some(function (s) { return s.id === g.id; })) return;
       group.push(row(
-        nameCell(marks && marks[i + 1] !== g.name ? marks[i + 1] : null, false,
+        nameCell(marks ? marks[i + 1] : null, false,
           g.name + (g.gone ? ' — нет в таблице' : '')),
         null,
         // Несколько одинаковых «Убрать» — чтецу с названием.
@@ -314,12 +314,13 @@ export function settingsScreen(app) {
         // стекла нет, а его флаг в хранилище не трогается.
         viceToggle(app),
         viceActive(app.vice(), app.now()) ? null : glassToggle(app),
-        switchLine('Компактный вид', app.compact(), app.setCompact,
-          'Тесные карточки: время и место с преподавателем в одну строку. ' +
-          'Включается сам, если экран у́же 360 px.'),
-        switchLine('Короткие названия предметов', app.shortSubjects(), app.setShortSubjects,
-          'Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы алгоритмизации ' +
-          'и программирования».'),
+        h('div', { class: 'appearance-options' },
+          switchLine('Компактный вид', app.compact(), app.setCompact,
+            'Тесные карточки: время и место с преподавателем в одну строку. ' +
+            'Включается сам, если экран у́же 360 px.'),
+          switchLine('Короткие названия предметов', app.shortSubjects(), app.setShortSubjects,
+            'Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы алгоритмизации ' +
+            'и программирования».')),
         app.shortSubjects() || Object.keys(app.subjectShorts()).length ? [
           actionButton('Таблица сокращений', function () { openSubjects(app); }, null, 'subject-table'),
         ] : null,

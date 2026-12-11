@@ -260,8 +260,12 @@
 /* Значок — в слоте одной ширины: название начинается там же, есть значок или
    нет. Длинное название в значке — многоточием: целиком оно и так рядом. */
 .group-name .mark-slot { flex: none; width: 34px; margin-right: 10px; }
+.group-name .mark-slot.named { width: 56px; }
 .group-name .mark-slot .mark { margin: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .setting-sub { margin: 12px 0 6px; }
+.appearance-options { margin-top: 8px; }
+.appearance-options .switch-row { padding: 8px 0; }
+.appearance-options .switch-hint { line-height: 1.45; }
 .setting-actions { margin-top: 10px; }
 .setting-actions .action { margin: 0; }
 
