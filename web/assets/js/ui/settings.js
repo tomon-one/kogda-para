@@ -12,12 +12,6 @@ import { VERSION, build } from '../version.js';
 import { CHANNEL, get } from '../store.js';
 import { capitalize, viceActive, viceAvailable } from '../time.js';
 
-function row(main, sub, buttons) {
-  return h('div', { class: 'setting-row' },
-    h('div', { class: 'setting-text' }, main, sub ? h('div', { class: 'muted small' }, sub) : null),
-    h('div', { class: 'setting-buttons' }, buttons));
-}
-
 /**
  * Плашка «Стекла»: превью темы, название,
  * пояснение и выключатель; нажимается целиком.
@@ -191,24 +185,17 @@ export function settingsScreen(app) {
     : byName ? shortLabels([own ? own.name : ''].concat(extras.map(function (g) { return g.name; })))
       : extras.concat([null]).map(function (g, i) { return String(i + 1); });
 
-  // Подгруппы своей группы — какие есть в списке: им и место под значок.
   var subs = !teacherMode && own ? subgroupsOf(own.name, app.state.groups || []) : [];
-  var ownMark = marks && own ? marks[0] : null;
-  // Слот одной ширины под значок: с ним и без него название начинается там же,
-  // и добавленная подгруппа не сдвигает названия. Есть он, только если значок
-  // вообще бывает: у самого названия или у подгрупп.
-  var withSlot = !!marks || subs.length > 0;
-  var wideMarks = byName && marks && marks.some(function (label) { return label.length > 4; });
-  function nameCell(mark, ownMarked, text) {
-    return h('span', { class: 'group-name' },
-      withSlot ? h('span', { class: 'mark-slot' + (wideMarks ? ' named' : '') },
-        mark ? groupMark(mark, ownMarked, text) : null) : null,
-      h('span', { class: 'group-name-text' }, text));
+  // Значок после названия держит свою колонку, даже пока группа не выбрана.
+  function groupRow(text, mark, ownMarked, action) {
+    return h('div', { class: 'group-setting-row' + (teacherMode ? ' teacher' : '') },
+      h('span', { class: 'group-name-text', title: text }, text),
+      teacherMode ? null : h('span', { class: 'mark-slot' },
+        mark ? groupMark(mark, ownMarked, text) : null),
+      action);
   }
-  var group = [row(
-    nameCell(ownMark, true, own ? own.name : 'не выбрано'),
-    null,
-    actionButton(teacherMode ? 'Выбрать заново' : 'Сменить', function () { app.go(teacherMode ? 'pick/self' : 'pick'); }, 'fixed'))];
+  var group = [groupRow(own ? own.name : 'не выбрано', marks && own ? marks[0] : null, true,
+    actionButton(teacherMode ? 'Выбрать заново' : 'Сменить', function () { app.go(teacherMode ? 'pick/self' : 'pick'); }))];
   if (!teacherMode) {
     // Подгруппы своей группы — каждая своей строкой на своём месте: «Добавить»
     // в ней сменяется на «Убрать», и ничего не переезжает и не появляется
@@ -221,25 +208,23 @@ export function settingsScreen(app) {
       var i = added[g.id];
       var mark = marks && i != null ? marks[i + 1] : null;
       if (i != null) {
-        group.push(row(nameCell(mark, false, g.name), null,
-          actionButton('Убрать', function () { app.removeExtra(g.id); }, 'fixed', 'remove:' + g.id, 'Убрать ' + g.name)));
+        group.push(groupRow(g.name, mark, false,
+          actionButton('Убрать', function () { app.removeExtra(g.id); }, null, 'remove:' + g.id, 'Убрать ' + g.name)));
         return;
       }
       if (!room) return;
       room--;
-      group.push(row(nameCell(null, false, g.name), null,
-        actionButton('Добавить', function () { app.addExtras([g]); }, 'fixed', 'add:' + g.id, 'Добавить ' + g.name)));
+      group.push(groupRow(g.name, null, false,
+        actionButton('Добавить', function () { app.addExtras([g]); }, null, 'add:' + g.id, 'Добавить ' + g.name)));
     });
     // Остальные группы — любые, до шести вместе со своей; они идут после
     // подгрупп, и добавление подгруппы их не сдвигает.
     extras.forEach(function (g, i) {
       if (subs.some(function (s) { return s.id === g.id; })) return;
-      group.push(row(
-        nameCell(marks ? marks[i + 1] : null, false,
-          g.name + (g.gone ? ' — нет в таблице' : '')),
-        null,
+      group.push(groupRow(
+        g.name + (g.gone ? ' — нет в таблице' : ''), marks ? marks[i + 1] : null, false,
         // Несколько одинаковых «Убрать» — чтецу с названием.
-        actionButton('Убрать', function () { app.removeExtra(g.id); }, 'fixed', 'remove:' + g.id, 'Убрать ' + g.name)));
+        actionButton('Убрать', function () { app.removeExtra(g.id); }, null, 'remove:' + g.id, 'Убрать ' + g.name)));
     });
     if (room > 0) {
       group.push(h('div', { class: 'setting-actions' },

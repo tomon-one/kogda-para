@@ -253,15 +253,21 @@
 .lesson.foreign { background: var(--foreign-bg); }
 .lesson.foreign .time-start, .lesson.foreign .subject { color: var(--muted); }
 
-.group-name { display: flex; align-items: center; min-width: 0; }
-/* Название — одной строкой с многоточием: добавленная группа с длинным
-   названием не переносит строку и не дёргает вёрстку. */
-.group-name-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Значок — в слоте одной ширины: название начинается там же, есть значок или
-   нет. Длинное название в значке — многоточием: целиком оно и так рядом. */
-.group-name .mark-slot { flex: none; width: 34px; margin-right: 10px; }
-.group-name .mark-slot.named { width: 56px; }
-.group-name .mark-slot .mark { margin: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.group-setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px 96px;
+  align-items: center;
+  gap: 8px;
+}
+.group-setting-row + .group-setting-row { margin-top: 6px; }
+.group-setting-row.teacher { grid-template-columns: minmax(0, 1fr) 120px; }
+.group-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-setting-row .mark-slot { display: flex; justify-content: flex-end; min-width: 0; }
+.group-setting-row .mark { margin: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.group-setting-row .action { width: 100%; margin: 0; padding: 0 6px; }
+@media (pointer: fine) {
+  .group-setting-row .action { height: 36px; line-height: 36px; }
+}
 .setting-sub { margin: 12px 0 6px; }
 .appearance-options { margin-top: 8px; }
 .appearance-options .switch-row { padding: 8px 0; }
