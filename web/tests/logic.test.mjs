@@ -556,14 +556,15 @@ test('поздравление только в праздник', async () => {
   assert.equal(holidayNote('2027-01-09'), null);
 });
 
-test('«Следующая неделя» — только на стыке вс → пн', async () => {
+test('«Следующая неделя» — перед понедельником, кроме первого дня списка', async () => {
   const { startsNextWeek } = await import('../assets/js/ui/days.js');
   // Воскресенье → понедельник.
   assert.equal(startsNextWeek('2026-11-15', '2026-11-16'), true);
   // Суббота → воскресенье — та же неделя.
   assert.equal(startsNextWeek('2026-11-14', '2026-11-15'), false);
-  // Пропуск в данных — это не стык: строка не появляется.
-  assert.equal(startsNextWeek('2026-11-13', '2026-11-16'), false);
+  // В расписании практики воскресенья может не быть.
+  assert.equal(startsNextWeek('2026-12-12', '2026-12-14'), true);
+  assert.equal(startsNextWeek(null, '2026-12-14'), false);
   // Соседние дни посреди недели.
   assert.equal(startsNextWeek('2026-11-16', '2026-11-17'), false);
   assert.equal(startsNextWeek('2026-11-16', '2026-11-16'), false);
