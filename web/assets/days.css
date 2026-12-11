@@ -157,9 +157,9 @@
 }
 .subject-input:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 
-/* Кнопка сохранения внизу таблицы: пока правок нет — не нажимается и бледная. */
-.subject-table .action { width: 100%; margin-top: 12px; }
-.subject-table .action[hidden] { display: none; }
+.subjects-dialog { display: flex; flex-direction: column; overflow: hidden; }
+.subjects-dialog .dialog-body { min-height: 0; overflow: auto; }
+.subjects-dialog .dialog-buttons button[hidden] { display: none; }
 
 .day-empty {
   padding: 0 16px 14px;

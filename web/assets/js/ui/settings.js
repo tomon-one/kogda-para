@@ -3,7 +3,7 @@
 // подгруппы», «Оформление», «Уведомления», «О сайте». Раздел уведомлений —
 // notifications.js.
 
-import { h, icon, actionButton, actionLink, externalLink, snackbar, standalone, isIos, isAndroid, dialog, copyText, section } from './dom.js';
+import { h, icon, actionButton, actionLink, externalLink, snackbar, standalone, isIos, isAndroid, dialog, closeDialog, copyText, section } from './dom.js';
 import { sheetLink } from '../format.js';
 import { MAX_GROUPS, shortLabels, subgroupsOf, subjectRows, withoutCredit } from '../schedule.js';
 import { groupMark } from './days.js';
@@ -122,15 +122,19 @@ function switchLine(label, on, onchange, hint) {
 }
 
 /** Таблица сокращений: своё название предмета — этому браузеру. */
-function subjectsEditor(app) {
+function openSubjects(app) {
   var schedule = app.shown();
   var custom = app.subjectShorts();
   var items = subjectRows(schedule && schedule.days, get('subjectCatalog'), custom);
-  if (!items.length) return h('p', { class: 'muted small' }, 'Расписание ещё не загружено — предметов пока нет.');
+  if (!items.length) {
+    dialog('Таблица сокращений', h('p', { class: 'muted small' },
+      'Расписание ещё не загружено — предметов пока нет.'), [], { close: true });
+    return;
+  }
   var drafts = app.state.subjectDrafts || (app.state.subjectDrafts = Object.create(null));
   var key = schedule ? (schedule.kind || 'group') + ':' + schedule.g : 'catalog';
   var edits = drafts[key] || (drafts[key] = Object.create(null));
-  var save = h('button', { type: 'button', class: 'action', disabled: true }, 'Сохранить');
+  var save;
   function updateSave() {
     save.disabled = !items.some(function (item) { return item.s in edits; });
     save.hidden = save.disabled;
@@ -158,9 +162,8 @@ function subjectsEditor(app) {
       return h('label', { class: 'subject-row' },
         h('span', { class: 'subject-full' }, item.s),
         input);
-    }),
-    save);
-  save.addEventListener('click', function () {
+    }));
+  function saveEdits() {
     var changes = Object.create(null);
     items.forEach(function (item) {
       if (!(item.s in edits)) return;
@@ -168,11 +171,13 @@ function subjectsEditor(app) {
       delete edits[item.s];
     });
     app.setSubjectShorts(changes);
+    closeDialog();
     snackbar('Сохранено');
-    app.render();
-  });
+  }
+  var card = dialog('Таблица сокращений', table, [{ label: 'Сохранить', onClick: saveEdits }],
+    { close: true, cls: 'subjects-dialog' });
+  save = card.querySelector('.dialog-buttons button');
   updateSave();
-  return table;
 }
 
 export function settingsScreen(app) {
@@ -316,8 +321,7 @@ export function settingsScreen(app) {
           'Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы алгоритмизации ' +
           'и программирования».'),
         app.shortSubjects() || Object.keys(app.subjectShorts()).length ? [
-          h('div', { class: 'setting-sub' }, 'Таблица сокращений'),
-          subjectsEditor(app),
+          actionButton('Таблица сокращений', function () { openSubjects(app); }, null, 'subject-table'),
         ] : null,
       ]),
 
