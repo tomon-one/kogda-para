@@ -224,8 +224,9 @@
   image-rendering: pixelated;
 }
 .share-address { overflow-wrap: anywhere; }
-.share-actions { margin-top: 0; }
-.share-actions > :only-child { grid-column: 1 / -1; }
+.share-actions { display: grid; gap: 4px; }
+.share-actions .primary-button { margin-top: 0; }
+.share-actions .text-button { margin: 0; }
 
 @keyframes rooms-enter {
   from { opacity: 0; transform: translateY(6px); }

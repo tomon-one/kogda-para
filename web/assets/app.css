@@ -215,13 +215,17 @@ p a, .point a { text-decoration: underline; }
 }
 
 .screen.picker .topbar,
-.screen.settings .topbar {
+.screen.settings .settings-head {
   position: -webkit-sticky;
   position: sticky;
   top: 0;
   z-index: 10;
-  padding-left: 4px;
 }
+
+.settings-head { background: var(--bg); }
+.screen.picker .topbar,
+.settings-head .topbar { padding-left: 4px; }
+.settings-tabs { padding-bottom: 4px; }
 
 .title-block { flex: 1; min-width: 0; }
 

@@ -74,19 +74,18 @@ var REPO = 'https://github.com/tomon-one/kogda-para';
 
 function share() {
   var text = '«Когда пара?» — расписание НГОК';
-  var buttons = [actionButton('Скопировать ссылку', function () {
+  var canSend = typeof navigator.share === 'function';
+  var send = canSend ? h('button', { type: 'button', class: 'primary-button', onclick: function () {
+    navigator.share({ title: 'Когда пара?', text: text, url: SITE }).then(closeDialog, function () { /* передумали */ });
+  } }, 'Отправить') : null;
+  var copy = h('button', { type: 'button', class: canSend ? 'text-button' : 'primary-button', onclick: function () {
     copyText(SITE).then(function (ok) { snackbar(ok ? 'Скопировано' : 'Скопировать не вышло'); });
-  })];
-  if (typeof navigator.share === 'function') {
-    buttons.push(actionButton('Отправить', function () {
-      navigator.share({ title: 'Когда пара?', text: text, url: SITE }).then(closeDialog, function () { /* передумали */ });
-    }));
-  }
+  } }, 'Скопировать ссылку');
   dialog('Поделиться', h('div', { class: 'share-content' },
     h('img', { class: 'share-qr', src: 'assets/qr.png', width: '200', height: '200',
       alt: 'QR-код со ссылкой на сайт' }),
     h('div', { class: 'share-address' }, SITE.replace('https://', '')),
-    h('div', { class: 'about-actions share-actions' }, buttons)
+    h('div', { class: 'share-actions' }, send, copy)
   ), [], { close: true, cls: 'share-dialog' });
 }
 
@@ -193,8 +192,8 @@ export function settingsScreen(app) {
       h('div', { class: 'group-setting-name' },
         h('div', { class: 'group-name-line' },
           h(ownMarked ? 'strong' : 'span', { class: 'group-name-text' }, text),
-          mark ? groupMark(mark, ownMarked, text) : null),
-        caption ? h('div', { class: 'muted small' }, caption) : null),
+          caption ? h('div', { class: 'muted small' }, caption) : null),
+        mark ? groupMark(mark, ownMarked, text) : null),
       action);
   }
   function groupAction(symbol, label, key, onClick) {
@@ -274,13 +273,17 @@ export function settingsScreen(app) {
       actionLink('Как поставить', REPO + '/blob/master/docs/install.md')),
   ];
 
-  return h('div', { class: 'screen settings' },
-    h('header', { class: 'topbar' },
-      h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Назад', onclick: app.back }, icon('back')),
-      h('h1', { class: 'topbar-title' }, 'Настройки')),
-    h('main', { class: 'content cards' },
-      // Откуда расписание — первое, что ищут в настройках; остальное читают
-      // один раз и в других разделах.
+  var tabs = {
+    schedule: h('div', null,
+      section(teacherMode ? 'Преподаватель' : 'Группы и подгруппы', group),
+      section('Названия предметов', [
+        switchLine('Короткие названия предметов', app.shortSubjects(), app.setShortSubjects,
+          'Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы алгоритмизации ' +
+          'и программирования».'),
+        app.shortSubjects() || Object.keys(app.subjectShorts()).length ? [
+          actionButton('Таблица сокращений', function () { openSubjects(app); }, null, 'subject-table'),
+        ] : null,
+      ]),
       section('Исходная таблица', [
         // Дня нет в ответе (воскресенье, каникулы) — ссылка ведёт на ближайший
         // следующий; у преподавателя — колонка группы первой пары, без пар —
@@ -290,10 +293,10 @@ export function settingsScreen(app) {
           'текущем дне кнопкой ниже.'),
         link ? actionLink('Открыть таблицу колледжа', link)
           : actionButton('Открыть таблицу колледжа', function () { snackbar('Адрес таблицы ещё не получен от сервера'); }),
-      ]),
-
-      section(teacherMode ? 'Преподаватель' : 'Группы и подгруппы', group),
-
+      ])),
+    notifications: h('div', null, own ? notifications(app, teacherMode)
+      : section('Уведомления', h('p', null, 'Сначала выберите группу или себя в расписании.'))),
+    site: h('div', null,
       section('Оформление', [
         segmented([['Системная', 'system'], ['Тёмная', 'dark'], ['Светлая', 'light']], app.theme(), app.setTheme),
         // «Vice» и «Стекло» вместе не работают: при включённой «Vice» плашки
@@ -303,19 +306,8 @@ export function settingsScreen(app) {
         h('div', { class: 'appearance-options' },
           switchLine('Компактный вид', app.compact(), app.setCompact,
             'Тесные карточки: время и место с преподавателем в одну строку. ' +
-            'Включается сам, если экран у́же 360 px.'),
-          switchLine('Короткие названия предметов', app.shortSubjects(), app.setShortSubjects,
-            'Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы алгоритмизации ' +
-            'и программирования».')),
-        app.shortSubjects() || Object.keys(app.subjectShorts()).length ? [
-          actionButton('Таблица сокращений', function () { openSubjects(app); }, null, 'subject-table'),
-        ] : null,
+            'Включается сам, если экран у́же 360 px.')),
       ]),
-
-      own ? notifications(app, teacherMode) : null,
-
-      // «Я преподаватель» здесь нет: тот же переход — первой строкой списка,
-      // куда ведёт «Сменить».
       section('О сайте', [
         h('p', null, 'Неофициальный сайт для студентов и преподавателей НГОК.'),
         installBlock,
@@ -334,5 +326,26 @@ export function settingsScreen(app) {
         h('p', { class: 'muted small' }, 'Версия ' + VERSION + (CHANNEL === 'tested' ? ' tested' : '') + ', сборка ' + build()),
         h('p', { class: 'signature' }, 'Создано Tomon'),
         h('p', { class: 'signature' }, 'Собрано задолго до рассвета'),
-      ])));
+      ])),
+  };
+  var selected = app.state.settingsTab || 'schedule';
+  function showTab(tab) {
+    Object.keys(tabs).forEach(function (name) { tabs[name].hidden = name !== tab; });
+  }
+  showTab(selected);
+  var navigation = segmented([
+    ['Расписание', 'schedule'], ['Уведомления', 'notifications'], ['Сайт', 'site'],
+  ], selected, function (tab) {
+    app.state.settingsTab = tab;
+    showTab(tab);
+    window.scrollTo(0, 0);
+  });
+  navigation.setAttribute('aria-label', 'Разделы настроек');
+  return h('div', { class: 'screen settings' },
+    h('header', { class: 'settings-head' },
+      h('div', { class: 'topbar' },
+        h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Назад', onclick: app.back }, icon('back')),
+        h('h1', { class: 'topbar-title' }, 'Настройки')),
+      h('div', { class: 'content settings-tabs' }, navigation)),
+    h('main', { class: 'content cards' }, tabs.schedule, tabs.notifications, tabs.site));
 }

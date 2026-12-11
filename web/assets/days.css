@@ -263,11 +263,19 @@
 }
 .group-setting-row + .group-setting-row { border-top: 1px solid var(--divider); }
 .group-setting-row.teacher { grid-template-columns: minmax(0, 1fr) 120px; }
-.group-setting-name { padding: 4px 0; min-width: 0; }
-.group-name-line { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 6px; }
+.group-setting-name {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(40%);
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  min-width: 0;
+}
+.group-name-line { min-width: 0; }
 .group-name-text { min-width: 0; overflow-wrap: anywhere; }
 .group-setting-row .mark {
   margin: 0;
+  justify-self: end;
   height: auto;
   min-height: 18px;
   min-width: 0;
