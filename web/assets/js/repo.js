@@ -6,7 +6,8 @@ import * as api from './api.js';
 import * as store from './store.js';
 import { collegeNow, weekStart } from './time.js';
 import { STATUS_UNREACHABLE, expectGone as recordGoneHint, gone, health, isNotFound, noteExtraNotFound, noteNotFound, noteUnreachable, online, putServerState, serverState } from './server.js';
-import { DAYS, MAX_GROUPS, bellsOn, cleanSchedule, combineGroups, coversDay, openingDay, ownOnly, rememberSubjects, windowMark } from './schedule.js';
+import { DAYS, MAX_GROUPS, bellsOn, cleanSchedule, combineGroups, coversDay, openingDay, ownOnly,
+  rememberSubjectSources, subjectCatalogRows, subjectSourceId, windowMark } from './schedule.js';
 
 // Списки и закреплённые — в catalog.js, состояние сервера и пропажи — в
 // server.js; наружу всё отсюда.
@@ -53,6 +54,11 @@ function setExtras(list) {
   if (!schedules) return;
   var left = {};
   kept.forEach(function (g) { if (schedules[g.id]) left[g.id] = schedules[g.id]; });
+  var removed = Object.keys(schedules).filter(function (id) { return !Object.prototype.hasOwnProperty.call(left, id); });
+  if (removed.length) {
+    var previous = extraSchedules();
+    saveSubjectCatalog(removed.map(function (id) { return previous[id]; }));
+  }
   if (Object.keys(left).length) store.set('extraSchedules', left);
   else store.remove('extraSchedules');
 }
@@ -219,10 +225,22 @@ function extraSchedules() {
 }
 
 function saveSubjectCatalog(schedules) {
-  var days = [];
-  schedules.forEach(function (schedule) { if (schedule) days = days.concat(schedule.days || []); });
-  var catalog = rememberSubjects(store.get('subjectCatalog'), days);
-  if (JSON.stringify(catalog) !== store.raw('subjectCatalog')) store.set('subjectCatalog', catalog);
+  var catalog = rememberSubjectSources(store.get('subjectCatalogBySource'), schedules);
+  if (JSON.stringify(catalog) !== store.raw('subjectCatalogBySource')) store.set('subjectCatalogBySource', catalog);
+}
+
+export function subjectCatalog(custom) {
+  var teacher = isTeacher();
+  var own = chosen();
+  var others = extras().filter(function (group) { return !own || group.id !== own.id; });
+  var snapshots = extraSchedules();
+  var sources = own ? [{ id: subjectSourceId(own.id, teacher), name: own.name }] : [];
+  others.forEach(function (group) {
+    sources.push({ id: subjectSourceId(group.id, false), name: group.name });
+  });
+  var history = rememberSubjectSources(store.get('subjectCatalogBySource'),
+    [saved()].concat(Object.keys(snapshots).map(function (id) { return snapshots[id]; })));
+  return { sources: sources, rows: subjectCatalogRows(sources, history, store.get('subjectCatalog'), custom) };
 }
 
 /**

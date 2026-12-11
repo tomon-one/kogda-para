@@ -38,7 +38,7 @@ function schedule(id, name, gen, extra) {
 function reset() {
   ['role', 'group', 'teacher', 'second', 'schedule', 'gen', 'fetchedAt', 'window', 'partial', 'server',
     'unreachable', 'gone', 'goneHint', 'secondGone', 'lastOk', 'extras', 'extraSchedules',
-    'scheduleCalendar', 'subjectCatalog'].forEach(store.remove);
+    'scheduleCalendar', 'subjectCatalog', 'subjectCatalogBySource'].forEach(store.remove);
   clock = MONDAY_NOON;
   requests = [];
 }
@@ -162,7 +162,10 @@ test('предмет из прежнего окна остаётся в ката
   })]]]);
   assert.equal((await repo.refresh(false)).kind, 'updated');
   assert.equal(repo.saved().days[0].l[0].s, 'Физика');
-  assert.deepEqual(store.get('subjectCatalog'), { 'Экономика ЗАЧЕТ': 'экон.', Физика: null });
+  assert.deepEqual(store.get('subjectCatalogBySource'), {
+    'group:isp-1': { 'Экономика ЗАЧЕТ': 'экон.', Физика: null },
+  });
+  assert.equal(repo.subjectCatalog().rows.find(row => row.s === 'Экономика').source, 'group:isp-1');
 });
 
 test('404 — пропажа только повтором через час и при здоровом сервере', async () => {

@@ -5,11 +5,11 @@
 
 import { h, icon, actionButton, actionLink, externalLink, snackbar, standalone, isIos, isAndroid, dialog, closeDialog, copyText, section } from './dom.js';
 import { sheetLink } from '../format.js';
-import { MAX_GROUPS, shortLabels, subgroupsOf, subjectRows, withoutCredit } from '../schedule.js';
+import { MAX_GROUPS, shortLabels, subgroupsOf, withoutCredit } from '../schedule.js';
 import { groupMark } from './days.js';
 import { notifications } from './notifications.js';
 import { VERSION, build } from '../version.js';
-import { CHANNEL, get } from '../store.js';
+import { CHANNEL } from '../store.js';
 import { capitalize, viceActive, viceAvailable } from '../time.js';
 
 /**
@@ -72,37 +72,22 @@ function segmented(options, selected, onPick) {
 var SITE = 'https://kogda-para-nsk.ru';
 var REPO = 'https://github.com/tomon-one/kogda-para';
 
-/**
- * «Поделиться» (ShareDialog в приложении): код для камеры, ссылки на сайт и
- * на исходный код с копированием, системное «Отправить», где оно есть. Код
- * ведёт в репозиторий: оттуда и сайт, и файл приложения.
- */
 function share() {
-  function copyRow(label, url) {
-    return h('div', { class: 'setting-row' },
-      h('div', { class: 'setting-text' }, h('div', { class: 'muted small' }, label), url.replace('https://', '')),
-      h('div', { class: 'setting-buttons' }, actionButton('Скопировать', function () {
-        copyText(url).then(function (ok) { snackbar(ok ? 'Скопировано' : 'Скопировать не вышло — выделите ссылку вручную'); });
-      }, 'fixed', null, 'Скопировать ссылку: ' + label)));
+  var text = '«Когда пара?» — расписание НГОК';
+  var buttons = [actionButton('Скопировать ссылку', function () {
+    copyText(SITE).then(function (ok) { snackbar(ok ? 'Скопировано' : 'Скопировать не вышло'); });
+  })];
+  if (typeof navigator.share === 'function') {
+    buttons.push(actionButton('Отправить', function () {
+      navigator.share({ title: 'Когда пара?', text: text, url: SITE }).then(closeDialog, function () { /* передумали */ });
+    }));
   }
-  var text = '«Когда пара?» — расписание НГОК на экране телефона: ' + SITE +
-    '\nПриложение для Android и исходный код: ' + REPO;
-  var buttons = [{ label: 'Закрыть' }];
-  if (navigator.share) {
-    buttons.unshift({
-      label: 'Отправить',
-      onClick: function () {
-        navigator.share({ title: 'Когда пара?', text: text }).then(null, function () { /* передумали */ });
-      },
-    });
-  }
-  dialog('Поделиться', [
+  dialog('Поделиться', h('div', { class: 'share-content' },
     h('img', { class: 'share-qr', src: 'assets/qr.png', width: '200', height: '200',
-      alt: 'Код со ссылкой на исходный код и файл приложения' }),
-    h('p', { class: 'muted small' }, 'Наведите камеру — откроется страница приложения: оттуда и файл, и сайт.'),
-    copyRow('Сайт', SITE),
-    copyRow('Исходный код', REPO),
-  ], buttons);
+      alt: 'QR-код со ссылкой на сайт' }),
+    h('div', { class: 'share-address' }, SITE.replace('https://', '')),
+    h('div', { class: 'about-actions share-actions' }, buttons)
+  ), [], { close: true, cls: 'share-dialog' });
 }
 
 /** Выключатель строкой: тот же вид, что у «Стекла», но без картинки. */
@@ -117,26 +102,33 @@ function switchLine(label, on, onchange, hint) {
 
 /** Таблица сокращений: своё название предмета — этому браузеру. */
 function openSubjects(app) {
-  var schedule = app.shown();
+  var own = app.chosen();
   var custom = app.subjectShorts();
-  var items = subjectRows(schedule && schedule.days, get('subjectCatalog'), custom);
-  if (!items.length) {
-    dialog('Таблица сокращений', h('p', { class: 'muted small' },
-      'Расписание ещё не загружено — предметов пока нет.'), [], { close: true });
-    return;
-  }
+  var catalog = app.subjectCatalog(custom);
+  var items = catalog.rows;
+  var sources = new Map(catalog.sources.map(function (source) { return [source.id, source.name]; }));
+  var filter = catalog.sources.length ? catalog.sources[0].id : 'all';
+  var hasUnknown = items.some(function (item) { return item.source === null; });
+  if (hasUnknown && !catalog.sources.length) filter = 'unknown';
+  var choices = [['all', 'Все предметы']].concat(Array.from(sources));
+  if (hasUnknown) choices.push(['unknown', 'Без источника']);
+
   var drafts = app.state.subjectDrafts || (app.state.subjectDrafts = Object.create(null));
-  var key = schedule ? (schedule.kind || 'group') + ':' + schedule.g : 'catalog';
+  var key = own ? (app.isTeacher() ? 'teacher:' : 'group:') + own.id : 'catalog';
   var edits = drafts[key] || (drafts[key] = Object.create(null));
+  var list = h('div', { class: 'subject-table' });
   var save;
   function updateSave() {
     save.disabled = !items.some(function (item) { return item.s in edits; });
     save.hidden = save.disabled;
   }
-  var table = h('div', { class: 'subject-table' },
-    h('p', { class: 'muted small' },
-      'Сокращения видны только в этом браузере. Чтобы вернуть название по умолчанию, очистите поле.'),
-    items.map(function (item) {
+  function showRows() {
+    var visible = items.filter(function (item) {
+      return filter === 'all' ? item.source !== null : (item.source || 'unknown') === filter;
+    });
+    list.textContent = '';
+    if (!visible.length) list.appendChild(h('p', { class: 'muted small' }, 'В этом списке пока нет предметов.'));
+    visible.forEach(function (item) {
       var saved = '';
       item.names.forEach(function (name) {
         if (!saved && Object.prototype.hasOwnProperty.call(custom, name)) saved = withoutCredit(custom[name]);
@@ -146,17 +138,17 @@ function openSubjects(app) {
         type: 'text', class: 'subject-input', value: item.s in edits ? edits[item.s] : saved,
         placeholder: suggested && suggested !== item.s ? suggested : 'Сокращение', 'aria-label': 'Как показывать «' + item.s + '»',
       });
-      // Пишем не на каждую букву: пока человек печатает, ничего не сохраняется,
-      // и видно, когда записалось.
       input.addEventListener('input', function () {
         if (input.value === saved) delete edits[item.s];
         else edits[item.s] = input.value;
         updateSave();
       });
-      return h('label', { class: 'subject-row' },
+      list.appendChild(h('label', { class: 'subject-row' },
         h('span', { class: 'subject-full' }, item.s),
-        input);
-    }));
+        h('span', { class: 'muted small' }, sources.get(item.source) || 'Без источника'),
+        input));
+    });
+  }
   function saveEdits() {
     var changes = Object.create(null);
     items.forEach(function (item) {
@@ -168,9 +160,19 @@ function openSubjects(app) {
     closeDialog();
     snackbar('Сохранено');
   }
-  var card = dialog('Таблица сокращений', table, [{ label: 'Сохранить', onClick: saveEdits }],
-    { close: true, cls: 'subjects-dialog' });
+  var select = choices.length > 2 || hasUnknown ? h('select', {
+    class: 'subject-input subject-filter', 'aria-label': 'Источник предметов',
+    onchange: function (event) { filter = event.target.value; showRows(); },
+  }, choices.map(function (choice) { return h('option', { value: choice[0] }, choice[1]); })) : null;
+  if (select) select.value = filter;
+  var card = dialog('Таблица сокращений', [
+    select,
+    h('p', { class: 'muted small' },
+      'Сокращения видны только в этом браузере. Чтобы вернуть название по умолчанию, очистите поле.'),
+    list,
+  ], [{ label: 'Сохранить', onClick: saveEdits }], { close: true, cls: 'subjects-dialog' });
   save = card.querySelector('.dialog-buttons button');
+  showRows();
   updateSave();
 }
 
@@ -186,50 +188,49 @@ export function settingsScreen(app) {
       : extras.concat([null]).map(function (g, i) { return String(i + 1); });
 
   var subs = !teacherMode && own ? subgroupsOf(own.name, app.state.groups || []) : [];
-  // Значок после названия держит свою колонку, даже пока группа не выбрана.
-  function groupRow(text, mark, ownMarked, action) {
+  function groupRow(text, mark, caption, ownMarked, action) {
     return h('div', { class: 'group-setting-row' + (teacherMode ? ' teacher' : '') },
-      h('span', { class: 'group-name-text', title: text }, text),
-      teacherMode ? null : h('span', { class: 'mark-slot' },
-        mark ? groupMark(mark, ownMarked, text) : null),
+      h('div', { class: 'group-setting-name' },
+        h('div', { class: 'group-name-line' },
+          h(ownMarked ? 'strong' : 'span', { class: 'group-name-text' }, text),
+          mark ? groupMark(mark, ownMarked, text) : null),
+        caption ? h('div', { class: 'muted small' }, caption) : null),
       action);
   }
-  var group = [groupRow(own ? own.name : 'не выбрано', marks && own ? marks[0] : null, true,
-    actionButton(teacherMode ? 'Выбрать заново' : 'Сменить', function () { app.go(teacherMode ? 'pick/self' : 'pick'); }))];
+  function groupAction(symbol, label, key, onClick) {
+    return h('button', { type: 'button', class: 'icon-button group-action',
+      'aria-label': label, title: label, 'data-key': key, onclick: onClick }, icon(symbol));
+  }
+  function change() { app.go(teacherMode ? 'pick/self' : 'pick'); }
+  var group = [groupRow(own ? own.name : 'не выбрано', marks && own ? marks[0] : null,
+    teacherMode ? null : 'Основная группа', true,
+    teacherMode ? actionButton('Выбрать заново', change) : groupAction('edit', 'Сменить основную группу', 'change-group', change))];
   if (!teacherMode) {
-    // Подгруппы своей группы — каждая своей строкой на своём месте: «Добавить»
-    // в ней сменяется на «Убрать», и ничего не переезжает и не появляется
-    // заново в списке доступных.
-    var added = {};
+    var added = Object.create(null);
     extras.forEach(function (g, i) { added[g.id] = i; });
-    // Сколько ещё влезает: строк «Добавить» сверх этого нет.
     var room = MAX_GROUPS - 1 - extras.length;
+    function selectedRow(g, i) {
+      return groupRow(g.name, marks ? marks[i + 1] : null, g.gone ? 'Нет в таблице' : null, false,
+        groupAction('close', 'Убрать ' + g.name, 'remove:' + g.id, function () { app.removeExtra(g.id); }));
+    }
     subs.forEach(function (g) {
       var i = added[g.id];
-      var mark = marks && i != null ? marks[i + 1] : null;
       if (i != null) {
-        group.push(groupRow(g.name, mark, false,
-          actionButton('Убрать', function () { app.removeExtra(g.id); }, null, 'remove:' + g.id, 'Убрать ' + g.name)));
+        group.push(selectedRow(extras[i], i));
         return;
       }
       if (!room) return;
       room--;
-      group.push(groupRow(g.name, null, false,
-        actionButton('Добавить', function () { app.addExtras([g]); }, null, 'add:' + g.id, 'Добавить ' + g.name)));
+      group.push(groupRow(g.name, null, null, false,
+        groupAction('add', 'Добавить ' + g.name, 'add:' + g.id, function () { app.addExtras([g]); })));
     });
-    // Остальные группы — любые, до шести вместе со своей; они идут после
-    // подгрупп, и добавление подгруппы их не сдвигает.
     extras.forEach(function (g, i) {
-      if (subs.some(function (s) { return s.id === g.id; })) return;
-      group.push(groupRow(
-        g.name + (g.gone ? ' — нет в таблице' : ''), marks ? marks[i + 1] : null, false,
-        // Несколько одинаковых «Убрать» — чтецу с названием.
-        actionButton('Убрать', function () { app.removeExtra(g.id); }, null, 'remove:' + g.id, 'Убрать ' + g.name)));
+      if (!subs.some(function (s) { return s.id === g.id; })) group.push(selectedRow(g, i));
     });
-    if (room > 0) {
-      group.push(h('div', { class: 'setting-actions' },
-        actionButton(extras.length || subs.length ? 'Добавить другую группу' : 'Добавить группу',
-          function () { app.go('pick/extra'); }, null, 'add-group')));
+    if (extras.length < MAX_GROUPS - 1) {
+      group.push(h('button', { type: 'button', class: 'group-setting-row group-add',
+        'data-key': 'add-group', onclick: function () { app.go('pick/extra'); },
+      }, h('span', null, 'Добавить группу'), icon('add')));
     }
     if (!extras.length) {
       group.push(h('p', { class: 'muted small' }, 'Пары других групп можно видеть в расписании рядом со своими.'));

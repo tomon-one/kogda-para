@@ -4,6 +4,7 @@
 
 import { addDays, dayOfYear, isDate, plural, weekday } from './time.js';
 import { isCancelled, isOnline, onlineLabel, pairLabel, roomLabel } from './format.js';
+import { ownOnly } from './group-merge.js';
 
 /** Дней в окне: эта неделя и следующая, с понедельника. */
 export var DAYS = 14;
@@ -110,6 +111,46 @@ export function subjectRows(days, catalog, custom) {
   });
   rows.sort(function (a, b) { return a.s.toLowerCase() < b.s.toLowerCase() ? -1 : 1; });
   return rows;
+}
+
+export function subjectSourceId(id, teacher) {
+  return (teacher ? 'teacher:' : 'group:') + id;
+}
+
+export function rememberSubjectSources(history, schedules) {
+  var remembered = Object.assign(Object.create(null), history || {});
+  schedules.forEach(function (schedule) {
+    if (!schedule) return;
+    var teacher = schedule.kind === 'teacher';
+    var id = subjectSourceId(schedule.g, teacher);
+    remembered[id] = rememberSubjects(remembered[id], (teacher ? schedule : ownOnly(schedule)).days);
+  });
+  return remembered;
+}
+
+/** Первым идёт основной источник, затем выбранные группы по порядку. */
+export function subjectCatalogRows(sources, history, legacy, custom) {
+  var rows = new Map();
+  var inactive = new Set();
+  Object.keys(history).forEach(function (id) {
+    if (!sources.some(function (source) { return source.id === id; })) {
+      Object.keys(history[id]).forEach(function (name) { inactive.add(subjectKey(name)); });
+    }
+  });
+  function merge(row, source) {
+    var key = subjectKey(row.s);
+    var previous = rows.get(key);
+    if (previous) previous.names = Array.from(new Set(previous.names.concat(row.names)));
+    else rows.set(key, Object.assign(row, { source: source }));
+  }
+  sources.forEach(function (source) {
+    subjectRows(null, history[source.id]).forEach(function (row) { merge(row, source.id); });
+  });
+  subjectRows(null, legacy, custom).forEach(function (row) {
+    var key = subjectKey(row.s);
+    if (rows.has(key) || !inactive.has(key)) merge(row, null);
+  });
+  return Array.from(rows.values()).sort(function (a, b) { return a.s.toLowerCase() < b.s.toLowerCase() ? -1 : 1; });
 }
 
 /**

@@ -15,7 +15,7 @@ import {
   bellsOn, cleanSchedule, combineGroups, currentLessonNumber, dayBells, dayIndex, daySummary, openingDay, daysWithGaps, freeDay, freeOwnDay,
   startsFreePair, stateDayText, stateWord, teacherNow,
   lessonTime, ownOnly,
-  hasCredit, onlyAt, rememberSubjects, shortLabels, subgroupsOf, subjectRows, unreadNotes, windowMark, withoutCredit,
+  hasCredit, onlyAt, rememberSubjects, shortLabels, subgroupsOf, subjectCatalogRows, subjectRows, unreadNotes, windowMark, withoutCredit,
 } from '../assets/js/schedule.js';
 import { letterOf, lettered, matchesQuery } from '../assets/js/search.js';
 
@@ -269,6 +269,23 @@ test('зачёт отдельно, прошлый предмет и сохран
   assert.equal(hasCredit(marked), true);
   assert.equal(withoutCredit(marked.s), 'История');
   assert.equal(hasCredit({ s: 'Подготовка к зачёту' }), false);
+});
+
+test('предмет берётся из основной группы, удалённая группа не попадает в старые записи', () => {
+  const sources = [{ id: 'group:main' }, { id: 'group:extra' }];
+  const history = {
+    'group:main': { Английский: null },
+    'group:extra': { 'английский ЗАЧЕТ': 'англ.', География: null },
+  };
+  const legacy = { 'Административное право': null, География: 'Гео' };
+  const rows = subjectCatalogRows(sources, history, legacy, {}).map(({ s, source, sn }) => [s, source, sn]);
+  assert.deepEqual(rows, [
+    ['Административное право', null, null],
+    ['Английский', 'group:main', null],
+    ['География', 'group:extra', null],
+  ]);
+  assert.deepEqual(subjectCatalogRows(sources.slice(0, 1), history, legacy, {}).map(row => row.s),
+    ['Административное право', 'Английский']);
 });
 
 test('воскресенье внутри снимка — снимок свежий, за его краем — нет', () => {

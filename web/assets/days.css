@@ -160,6 +160,7 @@
 .subjects-dialog { display: flex; flex-direction: column; overflow: hidden; }
 .subjects-dialog .dialog-body { min-height: 0; overflow: auto; }
 .subjects-dialog .dialog-buttons button[hidden] { display: none; }
+.subject-filter { width: 100%; margin-bottom: 8px; }
 
 .day-empty {
   padding: 0 16px 14px;
@@ -255,19 +256,39 @@
 
 .group-setting-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 56px 96px;
+  grid-template-columns: minmax(0, 1fr) 48px;
   align-items: center;
   gap: 8px;
+  min-height: 48px;
 }
-.group-setting-row + .group-setting-row { margin-top: 6px; }
+.group-setting-row + .group-setting-row { border-top: 1px solid var(--divider); }
 .group-setting-row.teacher { grid-template-columns: minmax(0, 1fr) 120px; }
-.group-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.group-setting-row .mark-slot { display: flex; justify-content: flex-end; min-width: 0; }
-.group-setting-row .mark { margin: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.group-setting-row .action { width: 100%; margin: 0; padding: 0 6px; }
-@media (pointer: fine) {
-  .group-setting-row .action { height: 36px; line-height: 36px; }
+.group-setting-name { padding: 4px 0; min-width: 0; }
+.group-name-line { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 6px; }
+.group-name-text { min-width: 0; overflow-wrap: anywhere; }
+.group-setting-row .mark {
+  margin: 0;
+  height: auto;
+  min-height: 18px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
+.group-setting-row .group-action { width: 48px; height: 48px; color: var(--primary); }
+.group-setting-row .group-action[data-key^="remove:"] { color: var(--muted); }
+.group-setting-row .action { width: 100%; margin: 0; padding: 0 6px; }
+.group-add {
+  width: 100%;
+  padding: 0;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.group-add .icon { display: grid; justify-items: center; color: var(--primary); }
 .setting-sub { margin: 12px 0 6px; }
 .appearance-options { margin-top: 8px; }
 .appearance-options .switch-row { padding: 8px 0; }

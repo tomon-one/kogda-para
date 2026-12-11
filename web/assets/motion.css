@@ -213,8 +213,19 @@
 .notfound p { margin-top: 8px; color: var(--muted); }
 .notfound .primary-button:hover { text-decoration: none; }
 
-/* Код в «Поделиться» — белым квадратом и в тёмной теме: камера читает его и так. */
-.share-qr { display: block; margin: 0 auto 8px; width: 200px; height: 200px; border-radius: 8px; image-rendering: pixelated; }
+.dialog.share-dialog { max-width: 360px; padding-bottom: 20px; }
+.share-content { display: grid; gap: 12px; text-align: center; }
+.share-qr {
+  display: block;
+  margin: 0 auto;
+  width: min(200px, 100%);
+  height: auto;
+  border-radius: 12px;
+  image-rendering: pixelated;
+}
+.share-address { overflow-wrap: anywhere; }
+.share-actions { margin-top: 0; }
+.share-actions > :only-child { grid-column: 1 / -1; }
 
 @keyframes rooms-enter {
   from { opacity: 0; transform: translateY(6px); }
