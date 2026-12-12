@@ -243,7 +243,10 @@ export function refresh(force, manual, spin) {
   // Списки не загрузились — ⟳ пробует и их: так и обещает текст под ними.
   if (manual && (emptyList(state.groups) || emptyList(state.teachers))) loadLists(true);
   render();
+  var extrasBefore = store.raw('extras');
   repo.refresh(force, function () { render(); }).then(function (result) {
+    // У переименованной группы меняется id, по которому следит подписка.
+    if (extrasBefore !== store.raw('extras') && app.pushBehind()) app.syncPush(true);
     // Крестик — у любой неудачи и снимается любой удачей: иначе автообновление
     // без сети зажгло бы галочку.
     if (result.kind === 'failed') {

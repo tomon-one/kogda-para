@@ -149,6 +149,16 @@ test('«выберите заново» открывает сайт с подс�
   assert.deepEqual(other.opened, [SCOPE]);
 });
 
+test('пропажа добавленной группы открывает расписание без отметки о пропаже основной', async () => {
+  const w = worker();
+  const title = 'Группы ИСП-924/2 сейчас нет в таблице';
+  await w.push({ notification: { title, data: { t: 'extras-gone' } } });
+  assert.equal(w.live()[0].title, title);
+  assert.equal(w.live()[0].tag, 'extras-gone');
+  await w.click(w.live()[0]);
+  assert.deepEqual(w.opened, [SCOPE]);
+});
+
 // Картинка дня — ответ службы со своим кэшем и ETag: воркер её не держит,
 // иначе день висел бы картинкой прежней сборки.
 test('картинка дня идёт в сеть мимо кэша и не попадает в precache', () => {

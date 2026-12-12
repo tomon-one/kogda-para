@@ -3,7 +3,7 @@
 
 import { h, actionButton, isIos, isIpad, isAndroid, isChrome, dialog, closeDialog, section } from './dom.js';
 import { durationShort, tileLabel } from '../format.js';
-import { DIGEST_DEFAULT, DIGEST_MAX, DIGEST_MIN, REMIND_CHOICES, lastDigest, lastRemind, revoked, service } from '../push.js';
+import { DIGEST_DEFAULT, DIGEST_MAX, DIGEST_MIN, REMIND_CHOICES, extraGoneEnabled, lastDigest, lastRemind, revoked, service } from '../push.js';
 import { CHANNEL } from '../store.js';
 
 /** Выключатель строкой: подпись слева, бегунок справа (SwitchRow в приложении). */
@@ -90,10 +90,10 @@ export function notifications(app, teacherMode) {
     // доставка.
     dialog('Включить уведомления?', [
       h('p', null, 'Чтобы их присылать, сервер будет хранить адрес и ключи, по которым этот браузер ' +
-        'принимает уведомления, ' + (teacherMode ? 'выбранное имя из таблицы' : 'вашу группу') +
+        'принимает уведомления, ' + (teacherMode ? 'выбранное имя из таблицы' : 'основную и добавленные группы') +
         ', что присылать, какой сайт, когда вы его открывали последний раз и когда сюда впервые ' +
         'дойдёт уведомление, а если ' +
-        (teacherMode ? 'имени' : 'группы') + ' не станет в таблице — когда об этом сообщили. ' +
+        (teacherMode ? 'имени' : 'одной из групп') + ' не станет в таблице — отметку об уведомлении. ' +
         'Больше ничего. Выключите — запись сотрётся.'),
       h('p', null, 'Доставляет уведомления служба браузера — Apple, Google, Mozilla или Microsoft: ' +
         'она видит, когда уведомление пришло, но не его текст.'),
@@ -108,9 +108,10 @@ export function notifications(app, teacherMode) {
     lost ? h('p', { class: 'warning small' }, 'Браузер отключил уведомления этого сайта — включите их снова.') : null,
     // Смена группы не дошла до службы — сказать, а не молчать.
     !lost && app.pushBehind() ? h('p', { class: 'warning small' },
-      'Сервер ещё не знает о новом выборе: уведомления пока о прежнем расписании.') : null,
-    // О других группах уведомлений нет.
-    teacherMode ? null : h('p', { class: 'muted small' }, 'Только о вашей группе, не о других.'),
+      'Выбор групп или преподавателя ещё не обновился на сервере.') : null,
+    teacherMode ? null : h('p', { class: 'muted small' },
+      'Пары и изменения — по основной группе.' + (extraGoneEnabled()
+        ? ' Если добавленной группы нет в таблице больше часа, придёт уведомление.' : '')),
     // Порядок: напоминание, подсказка, минуты, изменения.
     switchRow('Напоминать о паре', now.remind > 0, function (on) {
       var cur = lost ? now : app.pushIntended();

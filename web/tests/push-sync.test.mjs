@@ -27,10 +27,11 @@ Object.defineProperty(globalThis, 'navigator', {
 
 let calls = [];
 let down = false;
+let extraGone = false;
 globalThis.fetch = (path, init) => {
   calls.push({ path, body: init && init.body ? JSON.parse(init.body) : null });
   if (down) return Promise.reject(new TypeError('Failed to fetch'));
-  const body = path === '/v1/push/key' ? { key: 'AAAA' } : {};
+  const body = path === '/v1/push/key' ? { key: 'AAAA', extraGone } : {};
   return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
 };
 
@@ -83,6 +84,31 @@ test('браузер сменил подписку сам — новый адр�
   calls = [];
   assert.equal(await push.sync({ kind: 'group', id: 'isp-1' }), false);
   assert.deepEqual(calls, []);
+});
+
+test('добавление и удаление группы обновляют подписку в порядке выбора', async () => {
+  const own = { kind: 'group', id: 'isp-1' };
+  store.set('push', { ...own, changes: true, site: 'main', sent: Date.now(),
+    endpoint: 'https://fcm.googleapis.com/a', key: 'AAAA' });
+  current = browserSubscription('https://fcm.googleapis.com/a');
+  calls = [];
+  const withExtra = { ...own, extras: { 'isp-2': 'ИСП-2' } };
+  assert.equal(push.behind(withExtra), true);
+  // Старый API принимает обычную подписку, список на него не уходит.
+  assert.equal(await push.sync(withExtra), true);
+  assert.equal(calls.find((c) => c.path === '/v1/push/subscribe').body.extras, undefined);
+  extraGone = true;
+  store.remove('pushKeyAt');
+  calls = [];
+  try {
+    assert.deepEqual(await Promise.all([push.sync(withExtra), push.sync(own)]), [true, true]);
+  } finally {
+    extraGone = false;
+  }
+  assert.deepEqual(calls.filter((c) => c.path === '/v1/push/subscribe').map((c) => c.body.extras),
+    [withExtra.extras, {}]);
+  assert.equal(push.behind(own), false);
+  assert.equal(await push.sync(own), false);
 });
 
 test('служба сменила ключ — подписка обновляется в течение часа, не через сутки', async () => {

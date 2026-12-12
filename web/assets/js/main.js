@@ -124,6 +124,7 @@ Object.assign(app, {
   /** Подгруппа своей группы из строки «Добавить» — остаёмся в настройках. */
   addExtras: function (groups) {
     repo.addExtras(groups);
+    syncPush(true);
     render();
     // Фокус — на «Убрать» той же группы: кнопка «Добавить» исчезла, и фокус
     // упал бы на body.
@@ -135,6 +136,7 @@ Object.assign(app, {
     var at = list.map(function (g) { return g.id; }).indexOf(id);
     var next = list[at + 1] || list[at - 1];
     repo.removeExtra(id);
+    syncPush(true);
     render();
     // На соседнюю «Убрать» или на «Добавить другую группу».
     focusKey(next ? 'remove:' + next.id : 'add-group');
@@ -145,6 +147,7 @@ Object.assign(app, {
   render: function () { render(); },
   pushBlocker: push.blocker,
   pushBehind: function () { return push.behind(pushSubject()); },
+  syncPush: syncPush,
   pushChoice: push.choice,
   pushIntended: push.intended,
   pushEnabled: push.enabled,
@@ -172,6 +175,7 @@ var PUSH_FAILS = {
 
 var pushRetry = null;
 var pushTries = 0;
+var pushSyncRun = 0;
 
 /**
  * Служба должна знать нынешнюю подписку и группу. Не вышло — повторить через
@@ -181,7 +185,9 @@ var pushTries = 0;
 function syncPush(again) {
   clearTimeout(pushRetry);
   if (again) pushTries = 0;
+  var run = ++pushSyncRun;
   push.sync(pushSubject()).then(function (result) {
+    if (run !== pushSyncRun) return;
     if (result !== 'failed') {
       pushTries = 0;
       // Строка «сервер ещё не знает» в настройках — убрать.
@@ -193,15 +199,21 @@ function syncPush(again) {
   });
 }
 
-/** Чьё расписание присылать: своя группа или сам преподаватель. */
+/** Своя группа или преподаватель и группы, для которых отслеживается пропажа. */
 function pushSubject() {
   var own = repo.chosen();
-  return own ? { kind: repo.isTeacher() ? 'teacher' : 'group', id: own.id } : null;
+  if (!own) return null;
+  var extras = Object.create(null);
+  repo.extras().forEach(function (group) {
+    extras[group.id] = (group.name || group.id).replace(/\s+/g, ' ').trim() || group.id;
+  });
+  return { kind: repo.isTeacher() ? 'teacher' : 'group', id: own.id, extras: extras };
 }
 
 function pick(mode, row) {
   if (mode === 'extra') {
     repo.addExtras([row]);
+    syncPush(true);
     // В настройки — шагом назад, а не новой записью: иначе «назад» оттуда
     // снова открыл бы настройки.
     if (app.route.screen === 'pick' && stepsNow() > 0) back();
@@ -283,8 +295,8 @@ setInterval(tick, 10000);
 // Раз в час, пока страница открыта, — как фоновое обновление у приложения.
 setInterval(function () {
   if (document.visibilityState !== 'hidden') refresh(false, false);
-  // Смена группы так и не дошла до службы — пробовать снова.
-  if (push.behind(pushSubject())) syncPush(true);
+  // Сверить выбор, ключ и возможности службы, пока страница открыта.
+  if (push.enabled()) syncPush(true);
 }, 60 * 60 * 1000);
 
 document.addEventListener('visibilitychange', function () {
@@ -310,6 +322,7 @@ window.addEventListener('offline', tick);
 window.addEventListener('online', function () {
   tick();
   refresh(false, false);
+  if (push.behind(pushSubject())) syncPush(true);
 });
 
 // Поворот, увеличение текста в браузере — надписи кнопок подгоняются заново.
