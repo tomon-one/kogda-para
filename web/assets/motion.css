@@ -59,6 +59,8 @@
     animation-delay: var(--shift, 0ms);
   }
 
+  .screen.settings > .settings-head { animation: none; }
+
   .screen.enter-fade .tab.on::after,
   .screen.enter-forward .tab.on::after {
     animation: underline 0.3s var(--ease) both;
