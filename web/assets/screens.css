@@ -319,6 +319,23 @@
   overflow-wrap: anywhere;
 }
 
+.theme-check {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(25, 16, 25, 0.82);
+  color: #fff;
+  opacity: 0;
+}
+.theme-check svg { width: 13px; height: 13px; }
+.vice-toggle input:checked ~ .vice-preview .theme-check,
+.glass-toggle input:checked ~ .glass-preview .theme-check { opacity: 1; }
+
 .signature { margin-top: 12px; font-size: 13px; color: var(--muted); }
 .signature + .signature { margin-top: 2px; }
 

@@ -94,10 +94,12 @@ export function comparisonCard(day, now, sources, subject, share, link) {
   var rightBells = (day.right && day.right.bl) || (sources.other && sources.other.bells) || leftBells;
   var current = currentLessonNumber(leftBells, day.d, now);
   var rows = comparisonRows(left, right);
-  var leftPractice = rows.length && !left.length && leftStatus === 'Практика';
-  var rightPractice = rows.length && !right.length && rightStatus === 'Практика';
-  var leftNote = leftPractice ? '' : leftStatus;
-  var rightNote = rightPractice ? '' : rightStatus;
+  var leftAllDay = rows.length && !left.length && day.left && !day.left.un &&
+    (!day.left.st || day.left.st === 'practice');
+  var rightAllDay = rows.length && !right.length && day.right && !day.right.un &&
+    (!day.right.st || day.right.st === 'practice');
+  var leftNote = leftAllDay ? '' : leftStatus;
+  var rightNote = rightAllDay ? '' : rightStatus;
 
   function statusCell(label, side, colspan, rowspan) {
     return h('td', { class: 'compare-status compare-meta ' + side, colspan: colspan, rowspan: rowspan }, label);
@@ -132,9 +134,9 @@ export function comparisonCard(day, now, sources, subject, share, link) {
             h('th', { scope: 'row', class: 'compare-time' }, h('strong', null, row.number),
               !split && time ? h('span', { class: 'compare-meta' }, time) : null),
             row.common && !split ? cell([row.common], 'compare-common', '', row.number) : [
-              leftPractice ? index === 0 ? statusCell(leftStatus, 'compare-left compare-practice', null, rows.length) : null
+              leftAllDay ? index === 0 ? statusCell(leftStatus, 'compare-left', null, rows.length) : null
                 : cell(row.left, 'compare-left', leftStatus ? '' : '—', row.number, split ? leftTime : ''),
-              rightPractice ? index === 0 ? statusCell(rightStatus, 'compare-right compare-practice', null, rows.length) : null
+              rightAllDay ? index === 0 ? statusCell(rightStatus, 'compare-right', null, rows.length) : null
                 : cell(row.right, 'compare-right', rightStatus ? '' : '—', row.number, split ? rightTime : ''),
             ]);
         })));

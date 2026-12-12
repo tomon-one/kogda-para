@@ -9,7 +9,7 @@ import { MAX_GROUPS, shortLabels, subgroupsOf, withoutCredit } from '../schedule
 import { groupMark } from './days.js';
 import { notifications } from './notifications.js';
 import { VERSION, build } from '../version.js';
-import { CHANNEL } from '../store.js';
+import { CHANNEL, get, set } from '../store.js';
 import { capitalize, viceActive, viceAvailable } from '../time.js';
 
 /**
@@ -21,12 +21,12 @@ function glassToggle(app) {
   input.checked = app.glass() && !viceActive(app.vice(), app.now());
   input.addEventListener('change', function () { app.setGlass(input.checked); });
   return h('label', { class: 'glass-toggle' },
-    h('span', { class: 'glass-preview', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
+    input,
+    h('span', { class: 'glass-preview', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), icon('check', 'theme-check')),
     h('span', { class: 'glass-text' },
       h('span', { class: 'glass-name' }, 'Стекло'),
       h('span', { class: 'glass-note' },
-        'Почти как Liquid Glass на iPhone.')),
-    input);
+        'Почти как Liquid Glass на iPhone.')));
 }
 
 /**
@@ -41,7 +41,7 @@ function viceToggle(app) {
   input.addEventListener('change', function () { app.setVice(input.checked); });
   return h('label', { class: 'vice-toggle' },
     input,
-    h('span', { class: 'vice-preview', 'aria-hidden': 'true' }, h('span', { class: 'vice-check' })),
+    h('span', { class: 'vice-preview', 'aria-hidden': 'true' }, icon('check', 'theme-check')),
     h('span', { class: 'vice-text' },
       h('span', { class: 'vice-name' }, 'Vice', h('span', { class: 'badge' }, 'до 1 января')),
       h('span', { class: 'vice-note' },
@@ -313,7 +313,8 @@ export function settingsScreen(app) {
         h('p', { class: 'signature' }, 'Собрано задолго до рассвета'),
       ])),
   };
-  var selected = app.state.settingsTab || 'schedule';
+  var selected = get('settingsTab');
+  if (!Object.prototype.hasOwnProperty.call(tabs, selected)) selected = 'schedule';
   function showTab(tab) {
     Object.keys(tabs).forEach(function (name) { tabs[name].hidden = name !== tab; });
   }
@@ -321,7 +322,7 @@ export function settingsScreen(app) {
   var navigation = segmented([
     ['Расписание', 'schedule'], ['Уведомления', 'notifications'], ['Сайт', 'site'],
   ], selected, function (tab) {
-    app.state.settingsTab = tab;
+    set('settingsTab', tab);
     showTab(tab);
     fitLabels(tabs[tab]);
     window.scrollTo(0, 0);

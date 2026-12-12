@@ -17,7 +17,7 @@
     animation: theme-in 0.28s ease both;
     mix-blend-mode: normal;
   }
-  .vice-check { transition: opacity 0.18s; }
+  .theme-check { transition: opacity 0.18s; }
   /* Аудитории: выбранная кнопка дня и пары перекрашивается плавно, а кабинеты
      выбранной пары въезжают — видно, что список сменился. */
   .chip-enter {

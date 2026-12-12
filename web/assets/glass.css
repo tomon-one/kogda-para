@@ -199,6 +199,7 @@
   background: var(--surface-variant);
   cursor: pointer;
 }
+.glass-toggle .switch { order: 1; }
 
 /* Превью: лист со светом, матовая полоска и две карточки. */
 .glass-preview {
