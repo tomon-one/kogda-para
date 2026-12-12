@@ -4,6 +4,7 @@
 import { h, actionLink, snackbar, copyText, icon } from './dom.js';
 import * as store from '../store.js';
 import { dayTitle, capitalize, weekday } from '../time.js';
+import { comparisonCard } from './compare.js';
 import { currentLessonNumber, dayBells, daySummary, daysWithGaps, freeDay, hasCredit, lessonTime, onlyAt, shortLabels, startsFreePair, stateDayText, subjectKey, unreadNotes, withoutCredit } from '../schedule.js';
 import {
   dayCaption, dayImageLink, isCancelled, isKnownWebinar, isOnline, isWebLink, kindName, linkEnd, linkHost, onlineLabel,
@@ -15,8 +16,8 @@ import {
  * вставить перед днём `beforeDay` (плашки сбоя — рядом с сегодняшним днём,
  * куда страница и прокручивается).
  */
-export function dayCards(schedule, now, before, beforeDay, byName) {
-  var days = daysWithGaps(schedule);
+export function dayCards(schedule, now, before, beforeDay, byName, comparison) {
+  var days = comparison ? comparison.days : daysWithGaps(schedule);
   var teacher = schedule.kind === 'teacher';
   // Картинка — дня группы: у преподавателя день собран из чужих групп.
   var groupIds = teacher ? [] : schedule.groupIds || [schedule.g];
@@ -27,12 +28,16 @@ export function dayCards(schedule, now, before, beforeDay, byName) {
       list.appendChild(before);
       placed = true;
     }
-    var freePairStart = startsFreePair(days, i, schedule.groupNames);
     // Новая неделя — тонкой строкой, а не ещё одной карточкой.
     if (startsNextWeek(i > 0 ? days[i - 1].d : null, day.d)) {
       list.appendChild(h('div', { class: 'week-next' }, 'Следующая неделя'));
     }
-    list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], byName !== false, freePairStart, groupIds));
+    if (comparison) {
+      list.appendChild(comparisonCard(day, now, comparison, subjectText, dayImageButton, onlineLink));
+    } else {
+      var freePairStart = startsFreePair(days, i, schedule.groupNames);
+      list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], byName !== false, freePairStart, groupIds));
+    }
   });
   // Если сохранённое окно целиком в прошлом, предупреждение должно быть на виду.
   if (before && !placed) list.insertBefore(before, list.firstChild);

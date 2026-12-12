@@ -314,6 +314,7 @@ p a, .point a { text-decoration: underline; }
 /* Дни недели — своим рядом: при смене недели новый въезжает, прежний уезжает
    (motion.css), края полоски их обрезают. */
 .week-strip { overflow: hidden; }
+.week-frame { position: relative; display: flex; flex: 1; min-width: 0; }
 .week-days {
   position: relative;
   display: flex;
@@ -322,10 +323,10 @@ p a, .point a { text-decoration: underline; }
 }
 .week-leave {
   position: absolute;
-  top: 4px;
-  bottom: 4px;
-  left: 4px;
-  right: 4px;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: 0;
 }
 
 .week-pill {

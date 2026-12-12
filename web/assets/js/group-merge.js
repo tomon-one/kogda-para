@@ -36,7 +36,7 @@ function trimmed(value) {
 }
 
 /** Одна ли это пара в двух колонках. Аудитория входит: разные кабинеты — разные пары. */
-function same(a, b) {
+export function same(a, b) {
   return a.n === b.n &&
     a.s.trim() === b.s.trim() &&
     trimmed(a.r) === trimmed(b.r) &&

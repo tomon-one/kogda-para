@@ -3,11 +3,12 @@
 
 import { h, icon, actionButton, actionLink, dialog, closeDialog, spinner, shiftBack, standalone, isIos, installKind, loadFailed, loadSectionView } from './dom.js';
 import { dayCards } from './days.js';
+import { comparisonDays, groupPicker } from './compare.js';
 import { othersList } from './lists.js';
 import { weekStrip } from './week.js';
 import { formatCheckedAt, formatDurationLong, formatFetchedAt, formatSince, plural, sinceShort, tallySince } from '../time.js';
 import { sheetLink } from '../format.js';
-import { STATUS_UNREACHABLE, STATUS_EDITING, openingDate } from '../repo.js';
+import { STATUS_UNREACHABLE, STATUS_EDITING, extraSchedule, openingDate } from '../repo.js';
 import { teacherNow } from '../schedule.js';
 import { SECTIONS, isSection, tabOrder } from '../state.js';
 
@@ -75,8 +76,30 @@ export function mainScreen(app) {
   var live = retakesActive(app.state.retakes, app.now().date);
   // Полоска дней — у своего расписания, когда оно есть.
   // Дней нет (воскресенье до выкладки) — без полоски: нажимать некуда.
-  var ownDays = (app.shown() || app.saved() || {}).days || [];
+  var comparison = null;
+  var picker = null;
+  var main = app.saved();
+  var available = !route.kind && !teacherMode && main ? app.extras().filter(function (g) { return g.id !== main.g; }) : [];
+  if (available.length) {
+    var pref = app.state.comparison;
+    var selected = pref && pref.main === main.g ? pref.right : null;
+    var group = available.find(function (g) { return g.id === selected; });
+    if (selected !== '' && !group) group = available.find(function (g) { return !g.gone; }) || available[0];
+    if (group) {
+      var other = group.gone ? null : extraSchedule(group.id);
+      comparison = { main: main, group: group, other: other, days: comparisonDays(main, other, app.now().date) };
+    }
+    picker = groupPicker(main.gn, available, group ? group.id : '', function (id) {
+      app.state.comparison = { main: main.g, right: id };
+      app.render();
+    });
+  }
+  var ownDays = comparison ? comparison.days : (app.shown() || main || {}).days || [];
   var strip = !route.kind && ownDays.length ? weekStrip(app.scrollTarget(), app.now().date) : null;
+  if (strip && picker) {
+    strip.classList.add('with-comparison');
+    strip.appendChild(picker);
+  }
   // Компактный вид: ряды разделов уезжают при листании, наверху остаются
   // шапка и полоска дней — у списка она и переключатель, и навигация. В обычном
   // виде ряды прилипают, как раньше.
@@ -85,7 +108,7 @@ export function mainScreen(app) {
   var head = h('div', { class: 'head' }, topbar(app, own), channelPlate(app),
     compact ? null : firstRow,
     live && !compact ? secondTabs(app, tab, true) : null);
-  var content = h('main', { class: 'content' });
+  var content = h('main', { class: 'content' }, strip ? null : picker);
   // Страница открывается у сегодняшнего дня: над полоской ряд был бы выше экрана,
   // поэтому он прилипает и уходит при листании вниз, как в приложении. На своих
   // разделах ряд стоит: уходить некуда, он и есть переключатель.
@@ -131,7 +154,7 @@ export function mainScreen(app) {
     // Листа экзаменов в таблице нет — говорим это, а не показываем пустоту.
     content.appendChild(explanation('Экзаменов нет', 'Действующего графика экзаменов в таблице колледжа нет.'));
   } else {
-    ownView(app, content);
+    ownView(app, content, comparison);
     if (teacherMode) {
       // Своё расписание преподавателя — сразу, остальные — по кнопке.
       screen.appendChild(h('div', { class: 'bottom-bar' },
@@ -394,16 +417,17 @@ function explanation(title, text, link, busy, action) {
     action || null);
 }
 
-function ownView(app, content) {
+function ownView(app, content, comparison) {
   var schedule = app.saved();
   var platesEl = plates(app);
-  var missing = explainMissing(app, schedule, app.state.refreshing, app.server().src_url);
+  var missing = comparison && comparison.days.length ? null
+    : explainMissing(app, schedule, app.state.refreshing, app.server().src_url);
   if (missing) {
     if (platesEl) content.appendChild(platesEl);
     content.appendChild(missing);
   } else {
     // Вместе с парами остальных выбранных групп — только на экране.
-    content.appendChild(dayCards(app.shown() || schedule, app.now(), platesEl, app.scrollTarget(), app.groupsByName()));
+    content.appendChild(dayCards(app.shown() || schedule, app.now(), platesEl, app.scrollTarget(), app.groupsByName(), comparison));
   }
   var bar = installBar(app);
   if (bar) content.appendChild(bar);

@@ -655,3 +655,21 @@ test('установка: кнопка, подсказка на айфоне и�
   // Ни установки, ни айфона — строки нет.
   assert.equal(installKind(false, false, false), null);
 });
+
+test('сравнение показывает дни обеих групп и совмещает только одинаковые пары', async () => {
+  const { comparisonDays, comparisonRows } = await import('../assets/js/ui/compare.js');
+  const first = { n: 1, s: 'Рисунок', r: '312' };
+  const main = { days: [{ d: '2026-12-14', l: [first] }] };
+  const other = { days: [
+    { d: '2026-12-14', st: 'practice' },
+    { d: '2026-12-15', un: 'missing' },
+  ] };
+  const days = comparisonDays(main, other, '2026-12-14');
+  assert.deepEqual(days.map(day => day.d), ['2026-12-14', '2026-12-15']);
+  assert.equal(days[0].right.st, 'practice');
+  assert.equal(days[1].left, undefined);
+  assert.equal(comparisonRows([first], [first])[0].common, first);
+  assert.equal(comparisonRows([first], [{ ...first, r: '201' }])[0].common, null);
+  assert.equal(comparisonRows([first], [first, { ...first, r: '201' }])[0].common, null);
+  assert.deepEqual(comparisonRows([first], [{ ...first, n: 7 }]).map(row => row.number), [1, 7]);
+});

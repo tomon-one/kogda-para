@@ -224,6 +224,12 @@ function extraSchedules() {
   return out;
 }
 
+export function extraSchedule(id) {
+  var snapshot = (store.get('extraSchedules') || {})[id];
+  if (!snapshot) return null;
+  try { return cleanSchedule(snapshot); } catch (e) { return null; }
+}
+
 function saveSubjectCatalog(schedules) {
   var catalog = rememberSubjectSources(store.get('subjectCatalogBySource'), schedules);
   if (JSON.stringify(catalog) !== store.raw('subjectCatalogBySource')) store.set('subjectCatalogBySource', catalog);

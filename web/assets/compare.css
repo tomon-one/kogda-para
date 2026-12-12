@@ -1,0 +1,41 @@
+.compare-picker,
+.compare-row {
+  display: grid;
+  grid-template-columns: 48px repeat(2, minmax(0, 1fr));
+  align-items: center;
+  text-align: center;
+}
+.week-strip.with-comparison { flex-direction: column; max-width: none; }
+.compare-picker { font-size: 13px; font-weight: 600; }
+.compare-picker > span { padding: 4px; overflow-wrap: anywhere; }
+.compare-select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface-variant);
+  color: var(--primary);
+  font: inherit;
+}
+.compare-day { overflow: hidden; }
+.compare-row { border-top: 1px solid var(--divider); align-items: stretch; }
+.compare-row.compare-now { background: var(--mark-bg); }
+.compare-cell, .compare-time {
+  display: grid;
+  align-content: center;
+  min-width: 0;
+  min-height: 44px;
+  gap: 4px;
+  padding: 5px 4px;
+  overflow-wrap: anywhere;
+}
+.compare-cell { font-size: 14px; }
+.compare-meta { color: var(--muted); font-size: 12px; }
+.compare-row > .compare-meta { font-size: 12px; }
+.compare-row.compare-meta .compare-cell { font-size: inherit; }
+.compare-left { border-right: 1px solid var(--divider); }
+.compare-common { grid-column: span 2; background: var(--surface-variant); }
+.compare-lesson .cancelled { text-decoration: line-through; }
+.compare-lesson .action { width: auto; max-width: 100%; }

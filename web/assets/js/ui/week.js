@@ -58,7 +58,9 @@ window.addEventListener('scroll', function () {
 
 /** `day` — с какого дня неделя (тот, к которому открыт список), `today` — дата колледжа. */
 export function weekStrip(day, today) {
-  var strip = h('nav', { class: 'week-strip', 'aria-label': 'Дни недели' });
+  var frame = h('div', { class: 'week-frame' });
+  var strip = h('nav', { class: 'week-strip', 'aria-label': 'Дни недели' }, frame);
+  strip.__frame = frame;
   strip.__today = today;
   // Экран перестраивается и при обновлении: с дня, что уже выделен, иначе плашка
   // каждый раз съезжала бы на день открытия и возвращалась.
@@ -76,11 +78,11 @@ export function weekStrip(day, today) {
 function swipeWeeks(strip) {
   var x = null;
   var y = 0;
-  strip.addEventListener('touchstart', function (e) {
+  strip.__frame.addEventListener('touchstart', function (e) {
     x = e.touches.length === 1 ? e.touches[0].clientX : null;
     if (x !== null) y = e.touches[0].clientY;
   }, { passive: true });
-  strip.addEventListener('touchend', function (e) {
+  strip.__frame.addEventListener('touchend', function (e) {
     if (x === null) return;
     var dx = e.changedTouches[0].clientX - x;
     var dy = e.changedTouches[0].clientY - y;
@@ -112,12 +114,13 @@ function fill(strip, monday) {
     days.appendChild(button);
   });
   strip.__days = days;
-  var leaving = strip.querySelector('.week-leave');
-  if (leaving) strip.removeChild(leaving);
+  var frame = strip.__frame;
+  var leaving = frame.querySelector('.week-leave');
+  if (leaving) frame.removeChild(leaving);
   var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (!old || calm || !strip.isConnected) {
-    if (old) strip.removeChild(old);
-    strip.appendChild(days);
+    if (old) frame.removeChild(old);
+    frame.appendChild(days);
     return;
   }
   // Новая неделя въезжает со стороны листания: вперёд — справа, назад —
@@ -130,7 +133,7 @@ function fill(strip, monday) {
   });
   days.classList.add('week-enter');
   days.addEventListener('animationend', function () { days.classList.remove('week-enter'); });
-  strip.appendChild(days);
+  frame.appendChild(days);
 }
 
 /** Выделить день; он из другой недели — сначала перерисовать полоску на неё. */
