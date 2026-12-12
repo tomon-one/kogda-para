@@ -95,7 +95,7 @@
    прозрачности, и подложка внутри видела только саму шапку. */
 :root[data-glass] .head,
 :root[data-glass] .screen.picker .topbar,
-:root[data-glass] .screen.settings .topbar,
+:root[data-glass] .screen.settings .settings-head,
 :root[data-glass] .bottom-bar {
   background: transparent;
   -webkit-backdrop-filter: blur(20px);
@@ -104,16 +104,19 @@
 
 :root[data-glass] .head,
 :root[data-glass] .screen.picker .topbar,
-:root[data-glass] .screen.settings .topbar {
+:root[data-glass] .screen.settings .settings-head {
   margin-left: calc(50% - 50vw);
   margin-right: calc(50% - 50vw);
 }
 
 /* Прежние поля (app.css, screens.css) плюс отступ до края окна. */
-:root[data-glass] .head { padding-left: calc(50vw - 50%); padding-right: calc(50vw - 50%); }
+:root[data-glass] .head,
+:root[data-glass] .screen.settings .settings-head {
+  padding-left: calc(50vw - 50%);
+  padding-right: calc(50vw - 50%);
+}
 
-:root[data-glass] .screen.picker .topbar,
-:root[data-glass] .screen.settings .topbar {
+:root[data-glass] .screen.picker .topbar {
   padding-left: calc(50vw - 50% + 4px);
   padding-right: calc(50vw - 50% + 4px);
 }
@@ -124,7 +127,8 @@
    двоих: два слоя рядом давали видимый шов. Его рисует подложка шапки, растянутая
    на высоту ряда; ряд лежит поверх неё. Шапка не въезжает прозрачностью: внутри
    такой анимации подложка видела бы только саму шапку. */
-:root[data-glass] .screen > .head { animation: none; }
+:root[data-glass] .screen > .head,
+:root[data-glass] .screen.settings > .settings-head { animation: none; }
 
 :root[data-glass] .head:has(~ .tabs.float) {
   -webkit-backdrop-filter: none;
@@ -178,7 +182,7 @@
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
   :root[data-glass] .head,
   :root[data-glass] .screen.picker .topbar,
-  :root[data-glass] .screen.settings .topbar,
+  :root[data-glass] .screen.settings .settings-head,
   :root[data-glass] .tabs.float,
   :root[data-glass] .bottom-bar { background: var(--glass-bar); }
   :root[data-glass] .week-strip { background: var(--glass-base); }
