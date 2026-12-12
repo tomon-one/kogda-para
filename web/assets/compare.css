@@ -31,6 +31,8 @@
   font-size: 10px;
   line-height: 1.2;
 }
+.compare-other { display: grid; align-content: center; min-width: 0; margin: 3px 4px 4px 0; }
+.compare-other-label { color: var(--muted); font-size: 11px; font-weight: 400; line-height: 1.2; margin-top: 2px; }
 .compare-select {
   display: flex;
   align-items: center;
@@ -38,7 +40,6 @@
   gap: 8px;
   min-width: 0;
   min-height: 44px;
-  margin: 3px 4px 3px 0;
   padding: 6px 8px;
   border: 0;
   border-radius: 10px;
@@ -53,6 +54,9 @@
   border: solid currentColor;
   border-width: 0 1px 1px 0;
   transform: translateY(-2px) rotate(45deg);
+}
+@media (max-width: 359px) {
+  .compare-select { padding-inline: 5px; gap: 5px; }
 }
 .compare-dialog { max-width: 360px; padding-bottom: 16px; }
 .compare-options { display: grid; gap: 6px; }
@@ -85,7 +89,7 @@
 .compare-cell { font-size: 14px; }
 .compare-meta { color: var(--muted); font-size: 12px; }
 .compare-cell-time { margin-bottom: 4px; }
-.compare-left { border-right: 1px solid var(--divider); }
+.compare-left { border-right: 1px solid var(--chip-border); }
 .compare-common,
 .compare-day-status { background: var(--surface-variant); }
 .compare-status { height: 40px; }
