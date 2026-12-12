@@ -1,7 +1,7 @@
 import { h, icon, dialog, closeDialog } from './dom.js';
 import { addDays, dayTitle, isDate, weekday, weekStart } from '../time.js';
 import { DAYS, currentLessonNumber, daysWithGaps, freeDay, isNeighbours, startsFreePair, stateDayText } from '../schedule.js';
-import { isCancelled, isOnline, onlineLabel, roomLabel } from '../format.js';
+import { dayCaption, isCancelled, isOnline, onlineLabel, roomLabel } from '../format.js';
 import { same } from '../group-merge.js';
 
 export function groupPicker(own, groups, selected, pick) {
@@ -92,12 +92,6 @@ export function comparisonCard(day, now, sources, subject, share, link) {
     : !sources.other ? 'Расписание не загружено' : status(day.d, day.right, right, sources.other, now);
   var leftBells = (day.left && day.left.bl) || sources.main.bells || {};
   var rightBells = (day.right && day.right.bl) || (sources.other && sources.other.bells) || leftBells;
-  var image = left.filter(function (entry) { return !isCancelled(entry); });
-  var target = sources.main;
-  if (!image.length) {
-    image = right.filter(function (entry) { return !isCancelled(entry); });
-    target = sources.other;
-  }
   var current = currentLessonNumber(leftBells, day.d, now);
   var rows = comparisonRows(left, right);
   var leftPractice = rows.length && !left.length && leftStatus === 'Практика';
@@ -123,12 +117,7 @@ export function comparisonCard(day, now, sources, subject, share, link) {
     }) : h('span', { class: 'compare-meta' }, empty));
   }
 
-  return h('section', { class: 'day compare-day' + (day.d === now.date ? ' today' : day.d < now.date ? ' past' : ''), 'data-day': day.d },
-    h('div', { class: 'day-title' }, h('div', { class: 'day-heading' },
-      h('h2', { class: 'day-name' }, dayTitle(day.d, now.date)),
-      image.length ? share(target.g, day.d, image, target === sources.other ? rightBells : leftBells,
-        target === sources.other ? sources.group.name : null) : null)),
-    h('table', { class: 'compare-table' }, h('colgroup', null, h('col', { class: 'compare-pair-col' }), h('col'), h('col')),
+  var table = h('table', { class: 'compare-table' }, h('colgroup', null, h('col', { class: 'compare-pair-col' }), h('col'), h('col')),
       h('tbody', null,
         leftNote || rightNote ? h('tr', null,
           !rows.length && leftNote === rightNote ? statusCell(leftNote, 'compare-day-status', 3) : [
@@ -140,7 +129,7 @@ export function comparisonCard(day, now, sources, subject, share, link) {
           var split = row.left.length && row.right.length && leftTime !== rightTime;
           var time = ((row.left.length ? leftBells : rightBells)[row.number] || [])[0];
           return h('tr', { class: row.number === current && row.left.some(function (l) { return !isCancelled(l); }) ? 'compare-now' : null },
-            h('th', { scope: 'row', class: 'compare-time' }, row.number,
+            h('th', { scope: 'row', class: 'compare-time' }, h('strong', null, row.number),
               !split && time ? h('span', { class: 'compare-meta' }, time) : null),
             row.common && !split ? cell([row.common], 'compare-common', '', row.number) : [
               leftPractice ? index === 0 ? statusCell(leftStatus, 'compare-left compare-practice', null, rows.length) : null
@@ -148,5 +137,138 @@ export function comparisonCard(day, now, sources, subject, share, link) {
               rightPractice ? index === 0 ? statusCell(rightStatus, 'compare-right compare-practice', null, rows.length) : null
                 : cell(row.right, 'compare-right', rightStatus ? '' : '—', row.number, split ? rightTime : ''),
             ]);
-        }))));
+        })));
+  var names = [sources.main.gn, sources.group.name];
+  var title = dayTitle(day.d);
+  return h('section', { class: 'day compare-day' + (day.d === now.date ? ' today' : day.d < now.date ? ' past' : ''), 'data-day': day.d },
+    h('div', { class: 'day-title' }, h('div', { class: 'day-heading' },
+      h('h2', { class: 'day-name' }, dayTitle(day.d, now.date)),
+      rows.length ? share(day.d, title, names, table, function () {
+        return [dayCaption(left, leftBells), dayCaption(right, rightBells)]
+          .map(function (caption, index) { return caption ? names[index] + '\n' + caption : ''; })
+          .filter(Boolean).join('\n\n');
+      }) : null)), table);
+}
+
+export function comparisonImage(title, names, table) {
+  return new Promise(function (resolve, reject) {
+    var canvas = document.createElement('canvas');
+    var ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Нет холста');
+    var widths = [120, 432, 432];
+    var positions = [48, 168, 600, 1032];
+    var occupied = [0, 0, 0];
+    var y = 116;
+    var rows = [];
+    var fg = '#f5f5f5';
+    var muted = '#a4a9af';
+
+    function wrap(text, width, font) {
+      ctx.font = font;
+      var lines = [];
+      var line = '';
+      text.trim().split(/\s+/).forEach(function (word) {
+        var joined = line ? line + ' ' + word : word;
+        if (ctx.measureText(joined).width <= width) {
+          line = joined;
+          return;
+        }
+        if (line) lines.push(line);
+        line = '';
+        Array.from(word).forEach(function (letter) {
+          if (line && ctx.measureText(line + letter).width > width) {
+            lines.push(line);
+            line = '';
+          }
+          line += letter;
+        });
+      });
+      if (line) lines.push(line);
+      return lines;
+    }
+
+    function linesFor(text, width, quiet, bold, strike) {
+      var font = (bold ? 'bold ' : '') + (quiet ? '25px' : '32px') + ' sans-serif';
+      return wrap(text, width - 28, font).map(function (line) {
+        return { text: line, font: font, color: quiet ? muted : fg, strike: strike };
+      });
+    }
+
+    function addRow(cells) {
+      var height = cells.reduce(function (max, cell) {
+        return cell.span === 1 ? Math.max(max, 22 + cell.lines.length * 38) : max;
+      }, 62);
+      rows.push({ cells: cells, top: y, height: height });
+      y += height;
+    }
+
+    addRow(['Пара'].concat(names).map(function (name, i) {
+      return { from: i, to: i + 1, span: 1, lines: linesFor(name, widths[i], i === 0, true, false) };
+    }));
+    Array.prototype.forEach.call(table.rows, function (row, index) {
+      var col = 0;
+      var cells = Array.prototype.map.call(row.cells, function (cell) {
+        while (occupied[col] > index) col++;
+        var from = col;
+        col += cell.colSpan;
+        for (var c = from; c < col; c++) occupied[c] = index + cell.rowSpan;
+        var width = positions[col] - positions[from];
+        var copy = cell.cloneNode(true);
+        Array.prototype.forEach.call(copy.querySelectorAll('.online-link'), function (link) {
+          link.parentNode.removeChild(link);
+        });
+        var nodes = copy.querySelectorAll('strong, .compare-lesson > div, .compare-meta');
+        var lines = nodes.length ? [] : linesFor(copy.textContent, width, cell.classList.contains('compare-meta'), false, false);
+        Array.prototype.forEach.call(nodes, function (node) {
+          lines = lines.concat(linesFor(node.textContent, width, node.classList.contains('compare-meta'),
+            node.tagName === 'STRONG', node.classList.contains('cancelled')));
+        });
+        return {
+          from: from, to: col, span: cell.rowSpan, lines: lines,
+          common: cell.classList.contains('compare-common') || cell.classList.contains('compare-day-status'),
+        };
+      });
+      addRow(cells);
+    });
+
+    canvas.width = 1080;
+    canvas.height = y + 100;
+    ctx.fillStyle = '#070707';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 42px sans-serif';
+    ctx.fillStyle = fg;
+    ctx.fillText(title, 48, 64, 984);
+    ctx.textAlign = 'center';
+    rows.forEach(function (row, index) {
+      row.cells.forEach(function (cell) {
+        var last = rows[index + cell.span - 1];
+        var height = last.top + last.height - row.top;
+        var x = positions[cell.from];
+        var width = positions[cell.to] - x;
+        ctx.fillStyle = cell.common || index === 0 ? '#202020' : '#151515';
+        ctx.fillRect(x, row.top, width, height);
+        ctx.strokeStyle = '#303030';
+        ctx.strokeRect(x + 0.5, row.top + 0.5, width, height);
+        cell.lines.forEach(function (line, i) {
+          var center = x + width / 2;
+          var baseline = row.top + (height - (cell.lines.length - 1) * 38) / 2 + i * 38;
+          ctx.font = line.font;
+          ctx.fillStyle = line.color;
+          ctx.fillText(line.text, center, baseline);
+          if (line.strike) {
+            var length = ctx.measureText(line.text).width;
+            ctx.fillRect(center - length / 2, baseline, length, 2);
+          }
+        });
+      });
+    });
+    ctx.font = '25px sans-serif';
+    ctx.fillStyle = muted;
+    ctx.fillText('kogda-para-nsk.ru', 540, y + 51);
+    canvas.toBlob(function (blob) {
+      if (blob) resolve(blob);
+      else reject(new Error('Не удалось собрать PNG'));
+    }, 'image/png');
+  });
 }

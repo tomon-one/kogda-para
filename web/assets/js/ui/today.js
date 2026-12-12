@@ -83,7 +83,7 @@ export function mainScreen(app) {
   var available = !route.kind && !teacherMode && main ? app.extras().filter(function (g) { return g.id !== main.g; }) : [];
   if (available.length) {
     var pref = store.get('comparison');
-    var selected = pref && pref.main === main.g ? pref.right : null;
+    var selected = pref ? pref.right : null;
     var group = available.find(function (g) { return g.id === selected; });
     if (selected !== '' && !group) group = available.find(function (g) { return !g.gone; }) || available[0];
     if (group) {
@@ -91,7 +91,7 @@ export function mainScreen(app) {
       comparison = { main: main, group: group, other: other, days: comparisonDays(main, other, app.now().date) };
     }
     picker = groupPicker(main.gn, available, group ? group.id : '', function (id) {
-      store.set('comparison', { main: main.g, right: id });
+      store.set('comparison', { right: id });
       app.render();
     });
   }

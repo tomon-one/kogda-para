@@ -4,7 +4,7 @@
 import { h, actionLink, snackbar, copyText, icon } from './dom.js';
 import * as store from '../store.js';
 import { dayTitle, capitalize, weekday } from '../time.js';
-import { comparisonCard } from './compare.js';
+import { comparisonCard, comparisonImage } from './compare.js';
 import { currentLessonNumber, dayBells, daySummary, daysWithGaps, freeDay, hasCredit, lessonTime, onlyAt, shortLabels, startsFreePair, stateDayText, subjectKey, unreadNotes, withoutCredit } from '../schedule.js';
 import {
   dayCaption, dayImageLink, isCancelled, isKnownWebinar, isOnline, isWebLink, kindName, linkEnd, linkHost, onlineLabel,
@@ -33,7 +33,7 @@ export function dayCards(schedule, now, before, beforeDay, comparison) {
       list.appendChild(h('div', { class: 'week-next' }, 'Следующая неделя'));
     }
     if (comparison) {
-      list.appendChild(comparisonCard(day, now, comparison, subjectText, dayImageButton, onlineLink));
+      list.appendChild(comparisonCard(day, now, comparison, subjectText, comparisonImageButton, onlineLink));
     } else {
       var freePairStart = startsFreePair(days, i, schedule.groupNames);
       list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], freePairStart, groupIds));
@@ -236,18 +236,32 @@ export function groupMark(label, own, name) {
  * ни о чём не говорит.
  */
 function dayImageButton(group, day, lessons, bells, name) {
-  var busy = false;
   var label = name ? 'Поделиться расписанием ' + name : 'Поделиться расписанием дня';
+  return imageButton(label, 'share-day-' + group + '-' + day, function () {
+    return sendDayImage(dayImageLink(group, day), day, dayCaption(lessons, bells));
+  });
+}
+
+function comparisonImageButton(day, title, names, table, caption) {
+  return imageButton('Поделиться расписанием двух групп', 'share-comparison-' + day, function () {
+    return comparisonImage(title, names, table).then(function (blob) {
+      return sendImage(blob, day, caption());
+    }).then(null, function () { snackbar('Картинка расписания не получилась'); });
+  });
+}
+
+function imageButton(label, key, send) {
+  var busy = false;
   var button = h('button', {
     type: 'button', class: 'icon-button day-image',
     'aria-label': label, title: label,
-    'data-key': 'share-day-' + group + '-' + day,
+    'data-key': key,
     onclick: function () {
       if (busy) return;
       busy = true;
       button.disabled = true;
       var done = function () { busy = false; button.disabled = false; };
-      sendDayImage(dayImageLink(group, day), day, dayCaption(lessons, bells)).then(done, done);
+      send().then(done, done);
     },
   }, icon('share'));
   return button;
@@ -264,25 +278,29 @@ function sendDayImage(url, day, caption) {
     if (!response.ok) throw new Error('ответ ' + status);
     return response.blob();
   }).then(function (blob) {
-    var name = 'raspisanie-' + day + '.png';
-    var file = typeof File === 'function' ? new File([blob], name, { type: 'image/png' }) : null;
-    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
-      return navigator.share({
-        files: [file], title: 'Расписание на ' + day.split('-').reverse().join('.'), text: caption || undefined,
-      }).then(null, function (error) {
-        // Передумали в «Поделиться» — это не сбой.
-        if (error && error.name === 'AbortError') return;
-        saveFile(blob, name);
-        snackbar('Картинка скачана — её можно отправить');
-      });
-    }
-    saveFile(blob, name);
-    snackbar('Картинка скачана — её можно отправить');
+    return sendImage(blob, day, caption);
   }).then(null, function () {
     if (status === 404) snackbar('Картинки за этот день нет');
     else if (status) snackbar('Картинка не получилась — сбой на сервере');
     else snackbar('Нет связи — картинка не скачалась');
   });
+}
+
+function sendImage(blob, day, caption) {
+  var name = 'raspisanie-' + day + '.png';
+  var file = typeof File === 'function' ? new File([blob], name, { type: 'image/png' }) : null;
+  if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+    return navigator.share({
+      files: [file], title: 'Расписание на ' + day.split('-').reverse().join('.'), text: caption || undefined,
+    }).then(null, function (error) {
+      // Передумали в «Поделиться» — это не сбой.
+      if (error && error.name === 'AbortError') return;
+      saveFile(blob, name);
+      snackbar('Картинка скачана — её можно отправить');
+    });
+  }
+  saveFile(blob, name);
+  snackbar('Картинка скачана — её можно отправить');
 }
 
 /** Файл в загрузки — из уже полученных байтов, без второго запроса. */
