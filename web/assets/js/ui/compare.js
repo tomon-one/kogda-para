@@ -1,6 +1,6 @@
 import { h, icon, dialog, closeDialog } from './dom.js';
 import { addDays, dayTitle, isDate, weekday, weekStart } from '../time.js';
-import { DAYS, currentLessonNumber, daysWithGaps, isNeighbours, stateDayText } from '../schedule.js';
+import { DAYS, currentLessonNumber, daysWithGaps, freeDay, isNeighbours, startsFreePair, stateDayText } from '../schedule.js';
 import { isCancelled, isOnline, onlineLabel, roomLabel } from '../format.js';
 import { same } from '../group-merge.js';
 
@@ -24,7 +24,7 @@ export function groupPicker(own, groups, selected, pick) {
   }, h('span', null, label), h('span', { class: 'compare-arrow', 'aria-hidden': 'true' }));
   return h('div', { class: 'compare-picker' },
     h('span', { class: 'compare-pair-label' }, 'Пара'),
-    h('div', { class: 'compare-own' }, h('span', { class: 'compare-meta' }, 'Моя группа'), h('span', null, own)),
+    h('div', { class: 'compare-own' }, h('span', null, own), h('span', { class: 'compare-own-badge' }, 'Моя группа')),
     button);
 }
 
@@ -70,19 +70,26 @@ function lessons(schedule, day) {
   }) : [];
 }
 
-function status(date, day, entries) {
+function status(date, day, entries, schedule, now) {
   if (!day) return weekday(date) === 6 ? 'Выходной' : 'Ещё не опубликовано';
   if (day.un === 'missing') return 'Не прочитан';
   if (day.un === 'kept') return 'Не прочитан, показано прежнее';
-  return stateDayText(day.st) || (day.absent ? 'Выходной' : entries.length ? '' : 'Пар нет');
+  var state = stateDayText(day.st);
+  if (state) return state;
+  if (day.absent || !entries.length) {
+    var days = schedule.days || [];
+    var index = days.findIndex(function (entry) { return entry.d === date; });
+    return freeDay(day, false, index >= 0 && startsFreePair(days, index), now);
+  }
+  return '';
 }
 
 export function comparisonCard(day, now, sources, subject, share, link) {
   var left = lessons(sources.main, day.left);
   var right = lessons(sources.other, day.right);
-  var leftStatus = status(day.d, day.left, left);
+  var leftStatus = status(day.d, day.left, left, sources.main, now);
   var rightStatus = sources.group.gone ? 'Группы нет в таблице'
-    : !sources.other ? 'Расписание не загружено' : status(day.d, day.right, right);
+    : !sources.other ? 'Расписание не загружено' : status(day.d, day.right, right, sources.other, now);
   var leftBells = (day.left && day.left.bl) || sources.main.bells || {};
   var rightBells = (day.right && day.right.bl) || (sources.other && sources.other.bells) || leftBells;
   var image = left.filter(function (entry) { return !isCancelled(entry); });

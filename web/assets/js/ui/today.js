@@ -11,6 +11,7 @@ import { sheetLink } from '../format.js';
 import { STATUS_UNREACHABLE, STATUS_EDITING, extraSchedule, openingDate } from '../repo.js';
 import { teacherNow } from '../schedule.js';
 import { SECTIONS, isSection, tabOrder } from '../state.js';
+import * as store from '../store.js';
 
 var CHANNEL_URL = 'https://t.me/kogda_para_news';
 
@@ -81,7 +82,7 @@ export function mainScreen(app) {
   var main = app.saved();
   var available = !route.kind && !teacherMode && main ? app.extras().filter(function (g) { return g.id !== main.g; }) : [];
   if (available.length) {
-    var pref = app.state.comparison;
+    var pref = store.get('comparison');
     var selected = pref && pref.main === main.g ? pref.right : null;
     var group = available.find(function (g) { return g.id === selected; });
     if (selected !== '' && !group) group = available.find(function (g) { return !g.gone; }) || available[0];
@@ -90,7 +91,7 @@ export function mainScreen(app) {
       comparison = { main: main, group: group, other: other, days: comparisonDays(main, other, app.now().date) };
     }
     picker = groupPicker(main.gn, available, group ? group.id : '', function (id) {
-      app.state.comparison = { main: main.g, right: id };
+      store.set('comparison', { main: main.g, right: id });
       app.render();
     });
   }
