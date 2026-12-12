@@ -116,7 +116,7 @@ function setBackground(hidden) {
 // Тё…»); как FIT в Controls.kt. Тесно и в 10 px (текст
 // 200 % на узком экране) — кнопка в две строки, переключатель — столбиком,
 // у вкладки — узкие поля.
-var FIT = '.action, .segment, .primary-button, .text-button, .tab-label, .rooms .chip';
+var FIT = '.action:not(.natural-action), .segment, .primary-button, .text-button, .tab-label, .rooms .chip';
 var FIT_MIN_PX = 10;
 
 export function fitLabels(container) {

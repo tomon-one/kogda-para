@@ -16,7 +16,7 @@ import {
  * вставить перед днём `beforeDay` (плашки сбоя — рядом с сегодняшним днём,
  * куда страница и прокручивается).
  */
-export function dayCards(schedule, now, before, beforeDay, byName, comparison) {
+export function dayCards(schedule, now, before, beforeDay, comparison) {
   var days = comparison ? comparison.days : daysWithGaps(schedule);
   var teacher = schedule.kind === 'teacher';
   // Картинка — дня группы: у преподавателя день собран из чужих групп.
@@ -36,7 +36,7 @@ export function dayCards(schedule, now, before, beforeDay, byName, comparison) {
       list.appendChild(comparisonCard(day, now, comparison, subjectText, dayImageButton, onlineLink));
     } else {
       var freePairStart = startsFreePair(days, i, schedule.groupNames);
-      list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], byName !== false, freePairStart, groupIds));
+      list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], freePairStart, groupIds));
     }
   });
   // Если сохранённое окно целиком в прошлом, предупреждение должно быть на виду.
@@ -69,7 +69,7 @@ export function holidayNote(date) {
   return day >= '01-01' && day <= '01-08' ? '🎄 С Новым годом!' : null;
 }
 
-function dayCard(day, bells, now, teacher, groups, byName, freePairStart, groupIds) {
+function dayCard(day, bells, now, teacher, groups, freePairStart, groupIds) {
   var isToday = day.d === now.date;
   var past = day.d < now.date;
   var current = isToday ? currentLessonNumber(bells, day.d, now) : null;
@@ -118,7 +118,7 @@ function dayCard(day, bells, now, teacher, groups, byName, freePairStart, groupI
     var foreign = isForeign(lesson, groups);
     // С порядком: у одного номера бывают две пары — подгруппы в разных кабинетах.
     var key = day.d + ':' + lesson.n + ':' + (lesson.gr || (lesson.slots || []).join('-')) + ':' + index;
-    card.appendChild(lessonRow(lesson, bells, lesson.n === current && !isCancelled(lesson) && !foreign, key, groups, byName, allForeign && !isCancelled(lesson)));
+    card.appendChild(lessonRow(lesson, bells, lesson.n === current && !isCancelled(lesson) && !foreign, key, groups, allForeign && !isCancelled(lesson)));
   });
   // Считаются только свои пары.
   var own = groups.length ? lessons.filter(function (l) { return !isForeign(l, groups); }) : lessons;
@@ -163,7 +163,7 @@ function isForeign(lesson, groups) {
   return groups.length > 0 && (lesson.slots || []).indexOf(0) < 0;
 }
 
-function lessonRow(lesson, bells, isNow, key, groups, byName, saidAbove) {
+function lessonRow(lesson, bells, isNow, key, groups, saidAbove) {
   // Пара только у других выбранных групп: её видно сразу, а не только по
   // значкам — серый фон, приглушённый текст и подпись.
   var foreign = isForeign(lesson, groups);
@@ -198,7 +198,7 @@ function lessonRow(lesson, bells, isNow, key, groups, byName, saidAbove) {
       h('div', { class: 'pair' }, lesson.n + ' пара'),
       time ? timeBlock(time) : null,
       isNow ? nowLabel() : null,
-      groups.length ? groupMarks(lesson.slots || [], groups, byName) : null),
+      groups.length ? groupMarks(lesson.slots || [], groups) : null),
     body);
 }
 
@@ -212,13 +212,12 @@ function whoLines(who, kind) {
 /**
  * Значки групп под временем (GroupMarks в GroupMarks.kt) — только тех, у кого
  * пара есть (пустые рамки путают): своя — закрашенным, другие — бледным.
- * Подпись — название (shortLabels) или номер: место в настройках, 1 — своя.
- * Номера — по три в ряд, названия — сколько влезет.
+ * Подпись — короткое название группы (shortLabels).
  */
-function groupMarks(slots, groups, byName) {
+function groupMarks(slots, groups) {
   var whose = slots.slice().sort().map(function (i) { return groups[i]; }).filter(Boolean);
-  var labels = byName ? shortLabels(groups) : groups.map(function (g, i) { return String(i + 1); });
-  var box = h('div', { class: 'marks' + (byName ? ' names' : ''), role: 'img', 'aria-label': 'Пара у групп: ' + whose.join(', ') });
+  var labels = shortLabels(groups);
+  var box = h('div', { class: 'marks names', role: 'img', 'aria-label': 'Пара у групп: ' + whose.join(', ') });
   labels.forEach(function (label, i) {
     if (slots.indexOf(i) >= 0) box.appendChild(groupMark(label, i === 0, groups[i]));
   });

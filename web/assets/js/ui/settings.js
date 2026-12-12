@@ -179,12 +179,8 @@ export function settingsScreen(app) {
   var teacherMode = app.isTeacher();
   var own = app.chosen();
   var extras = app.extras();
-  var byName = app.groupsByName();
-  // С другими группами у каждой — её значок, как под временем пар: номер или
-  // короткое название.
   var marks = teacherMode || !extras.length ? null
-    : byName ? shortLabels([own ? own.name : ''].concat(extras.map(function (g) { return g.name; })))
-      : extras.concat([null]).map(function (g, i) { return String(i + 1); });
+    : shortLabels([own ? own.name : ''].concat(extras.map(function (g) { return g.name; })));
 
   var subs = !teacherMode && own ? subgroupsOf(own.name, app.state.groups || []) : [];
   function groupRow(text, mark, caption, ownMarked, action) {
@@ -233,15 +229,6 @@ export function settingsScreen(app) {
     }
     if (!extras.length) {
       group.push(h('p', { class: 'muted small' }, 'Пары других групп можно видеть в расписании рядом со своими.'));
-    } else {
-      // Названия или номера под временем пар.
-      group.push(h('div', { class: 'setting-sub' }, 'Подписи у пар'));
-      group.push(segmented([['Названия', 'names'], ['Номера', 'numbers']], byName ? 'names' : 'numbers',
-        function (value) { app.setGroupsByName(value === 'names'); }));
-      // Что значат значки — здесь, где их выбирают.
-      group.push(h('p', { class: 'muted small' },
-        'Под часами пары — группы, у которых она есть: ваша закрашена, остальные более бледные. ' +
-        'Пары, которых у вашей группы нет, — на сером фоне.'));
     }
   }
 
@@ -274,16 +261,7 @@ export function settingsScreen(app) {
   ];
 
   var tabs = {
-    schedule: h('div', null,
-      section(teacherMode ? 'Преподаватель' : 'Группы и подгруппы', group),
-      section('Названия предметов', [
-        switchLine('Короткие названия предметов', app.shortSubjects(), app.setShortSubjects,
-          'Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы алгоритмизации ' +
-          'и программирования».'),
-        app.shortSubjects() || Object.keys(app.subjectShorts()).length ? [
-          actionButton('Таблица сокращений', function () { openSubjects(app); }, null, 'subject-table'),
-        ] : null,
-      ]),
+    schedule: h('div', { class: 'schedule-settings' },
       section('Исходная таблица', [
         // Дня нет в ответе (воскресенье, каникулы) — ссылка ведёт на ближайший
         // следующий; у преподавателя — колонка группы первой пары, без пар —
@@ -291,8 +269,17 @@ export function settingsScreen(app) {
         h('p', null, 'Ваше устройство обращается к серверу каждый час и при каждом открытии, ' +
           'забирая разобранные данные таблицы. Также можно открыть таблицу на своей группе и ' +
           'текущем дне кнопкой ниже.'),
-        link ? actionLink('Открыть таблицу колледжа', link)
-          : actionButton('Открыть таблицу колледжа', function () { snackbar('Адрес таблицы ещё не получен от сервера'); }),
+        link ? actionLink('Открыть таблицу колледжа', link, 'natural-action')
+          : actionButton('Открыть таблицу колледжа', function () { snackbar('Адрес таблицы ещё не получен от сервера'); }, 'natural-action'),
+      ]),
+      section(teacherMode ? 'Преподаватель' : 'Группы и подгруппы', group),
+      section('Названия предметов', [
+        switchLine('Короткие названия предметов', app.shortSubjects(), app.setShortSubjects,
+          'Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы алгоритмизации ' +
+          'и программирования».'),
+        app.shortSubjects() || Object.keys(app.subjectShorts()).length ? [
+          actionButton('Таблица сокращений', function () { openSubjects(app); }, 'natural-action', 'subject-table'),
+        ] : null,
       ])),
     notifications: h('div', null, own ? notifications(app, teacherMode)
       : section('Уведомления', h('p', null, 'Сначала выберите группу или себя в расписании.'))),

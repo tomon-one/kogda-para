@@ -1,41 +1,97 @@
-.compare-picker,
-.compare-row {
+.compare-picker {
   display: grid;
   grid-template-columns: 48px repeat(2, minmax(0, 1fr));
-  align-items: center;
+  align-items: stretch;
+  border-top: 1px solid var(--divider);
   text-align: center;
+  font-size: 13px;
+  font-weight: 600;
 }
 .week-strip.with-comparison { flex-direction: column; max-width: none; }
-.compare-picker { font-size: 13px; font-weight: 600; }
-.compare-picker > span { padding: 4px; overflow-wrap: anywhere; }
+.with-comparison .compare-picker { margin: 4px -4px -4px; }
+.compare-pair-label,
+.compare-own { display: grid; align-content: center; padding: 4px; overflow-wrap: anywhere; }
+.compare-pair-label { color: var(--muted); }
+.compare-own {
+  border-inline: 1px solid var(--divider);
+  background: var(--mark-bg);
+}
+.compare-own .compare-meta { font-size: 11px; }
 .compare-select {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   width: 100%;
   min-width: 0;
   min-height: 44px;
-  padding: 4px 8px;
+  padding: 6px 8px;
   border: 0;
-  border-radius: 10px;
   background: var(--surface-variant);
   color: var(--primary);
   font: inherit;
-}
-.compare-day { overflow: hidden; }
-.compare-row { border-top: 1px solid var(--divider); align-items: stretch; }
-.compare-row.compare-now { background: var(--mark-bg); }
-.compare-cell, .compare-time {
-  display: grid;
-  align-content: center;
-  min-width: 0;
-  min-height: 44px;
-  gap: 4px;
-  padding: 5px 4px;
   overflow-wrap: anywhere;
 }
+.compare-arrow {
+  flex: 0 0 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.compare-dialog { max-width: 360px; padding-bottom: 16px; }
+.compare-options { display: grid; gap: 6px; }
+.compare-option.action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  min-height: 44px;
+  height: auto;
+  margin: 0;
+  line-height: 1.3;
+  white-space: normal;
+  text-align: start;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.compare-option small { display: block; color: var(--muted); }
+.compare-option.action[aria-pressed="true"] { background: var(--mark-bg); color: var(--primary); }
+.compare-option:last-child { margin-top: 6px; }
+.compare-day { overflow: hidden; }
+.compare-table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: center; }
+.compare-pair-col { width: 48px; }
+.compare-table td,
+.compare-table th { border-top: 1px solid var(--divider); padding: 6px 4px; overflow-wrap: anywhere; }
+.compare-table tr.compare-now { background: var(--mark-bg); }
+.compare-time { height: 44px; }
+.compare-time span { display: block; margin-top: 3px; font-weight: 400; }
 .compare-cell { font-size: 14px; }
 .compare-meta { color: var(--muted); font-size: 12px; }
-.compare-row > .compare-meta { font-size: 12px; }
-.compare-row.compare-meta .compare-cell { font-size: inherit; }
+.compare-cell-time { margin-bottom: 4px; }
 .compare-left { border-right: 1px solid var(--divider); }
-.compare-common { grid-column: span 2; background: var(--surface-variant); }
+.compare-common,
+.compare-practice,
+.compare-day-status { background: var(--surface-variant); }
+.compare-status { height: 40px; }
+.compare-lesson + .compare-lesson { margin-top: 6px; }
 .compare-lesson .cancelled { text-decoration: line-through; }
 .compare-lesson .action { width: auto; max-width: 100%; }
+.compare-lesson .link-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+.compare-lesson .link-button,
+.compare-lesson .action.link-button { margin: 0; padding: 0 6px; }
+.compact .compare-table td,
+.compact .compare-table th { padding-block: 4px; }
+.compact .compare-time,
+.compact .compare-status { height: 34px; }
+.compact .compare-cell { font-size: 13px; }
+.compact .compare-time span { margin-top: 0; }
+.compact .compare-lesson .link-buttons { margin-top: 2px; }
+.compact .compare-lesson .link-button,
+.compact .compare-lesson .action.link-button { padding-inline: 4px; }

@@ -43,12 +43,6 @@ Object.assign(app, {
   scrollTarget: function () { return repo.openingDate(); },
   togglePin: function (kind, id) { repo.togglePin(kind, id); },
   theme: function () { return store.get('theme') || 'system'; },
-  /** Подписи выбранных групп у пар: названиями (по умолчанию) или номерами. */
-  groupsByName: function () { return store.get('groupLabels') !== 'numbers'; },
-  setGroupsByName: function (byName) {
-    store.set('groupLabels', byName ? 'names' : 'numbers');
-    render();
-  },
   /** Короткие названия предметов; по умолчанию полные. */
   shortSubjects: function () { return store.get('shortSubjects') === true; },
   setShortSubjects: function (on) {

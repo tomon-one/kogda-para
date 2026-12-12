@@ -427,7 +427,7 @@ function ownView(app, content, comparison) {
     content.appendChild(missing);
   } else {
     // Вместе с парами остальных выбранных групп — только на экране.
-    content.appendChild(dayCards(app.shown() || schedule, app.now(), platesEl, app.scrollTarget(), app.groupsByName(), comparison));
+    content.appendChild(dayCards(app.shown() || schedule, app.now(), platesEl, app.scrollTarget(), comparison));
   }
   var bar = installBar(app);
   if (bar) content.appendChild(bar);

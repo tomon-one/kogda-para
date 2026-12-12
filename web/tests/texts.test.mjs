@@ -30,7 +30,7 @@ test('оформление: описания «Стекла», компактн�
   assert.ok(settings.includes('app.shortSubjects() || Object.keys(app.subjectShorts()).length ? ['));
 });
 
-test('настройки: группы и исходная таблица находятся во вкладке «Расписание»', () => {
+test('настройки: во вкладке «Расписание» исходная таблица стоит перед группами', () => {
   const settings = source('assets/js/ui/settings.js');
   assert.ok(settings.includes("'Группы и подгруппы'"));
   assert.ok(!settings.includes("'Моя группа'"));
@@ -39,7 +39,8 @@ test('настройки: группы и исходная таблица нах
   assert.ok(data >= 0 && groups >= 0);
   const page = settings.indexOf("schedule: h('div'");
   const next = settings.indexOf("notifications: h('div'");
-  assert.ok(page < groups && groups < data && data < next);
+  assert.ok(page < data && data < groups && groups < next);
+  assert.ok(!settings.includes('Подписи у пар'));
   // У кнопки с карандашом есть подпись для чтеца.
   assert.ok(settings.includes("'Сменить основную группу'"));
   // Раздел про таблицу — одна фраза и кнопка; прежних абзацев в нём нет.
