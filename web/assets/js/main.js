@@ -57,6 +57,7 @@ Object.assign(app, {
   },
   /** Свои короткие названия: полное → как человек хочет видеть. */
   subjectShorts: function () { return store.get('subjectShorts') || {}; },
+  subjectCatalog: repo.subjectCatalog,
   setSubjectShorts: function (changes) {
     var map = Object.assign(Object.create(null), store.get('subjectShorts') || {});
     Object.keys(changes).forEach(function (full) {

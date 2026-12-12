@@ -157,9 +157,10 @@
 }
 .subject-input:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 
-/* Кнопка сохранения внизу таблицы: пока правок нет — не нажимается и бледная. */
-.subject-table .action { width: 100%; margin-top: 12px; }
-.subject-table .action[hidden] { display: none; }
+.subjects-dialog { display: flex; flex-direction: column; overflow: hidden; }
+.subjects-dialog .dialog-body { min-height: 0; overflow: auto; }
+.subjects-dialog .dialog-buttons button[hidden] { display: none; }
+.subject-filter { width: 100%; margin-bottom: 8px; }
 
 .day-empty {
   padding: 0 16px 14px;
@@ -253,15 +254,75 @@
 .lesson.foreign { background: var(--foreign-bg); }
 .lesson.foreign .time-start, .lesson.foreign .subject { color: var(--muted); }
 
-.group-name { display: flex; align-items: center; min-width: 0; }
-/* Название — одной строкой с многоточием: добавленная группа с длинным
-   названием не переносит строку и не дёргает вёрстку. */
-.group-name-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Значок — в слоте одной ширины: название начинается там же, есть значок или
-   нет. Длинное название в значке — многоточием: целиком оно и так рядом. */
-.group-name .mark-slot { flex: none; width: 34px; margin-right: 10px; }
-.group-name .mark-slot .mark { margin: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.group-setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+}
+.group-setting-row + .group-setting-row { border-top: 1px solid var(--divider); }
+.group-setting-row.teacher { grid-template-columns: minmax(0, 1fr) 120px; }
+.group-setting-name {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(40%);
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  min-width: 0;
+}
+.group-name-line { min-width: 0; }
+.group-name-text { min-width: 0; overflow-wrap: anywhere; }
+.group-setting-row .mark {
+  margin: 0;
+  justify-self: end;
+  height: auto;
+  min-height: 18px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.group-setting-row .group-action { width: 48px; height: 48px; color: var(--primary); }
+.group-setting-row .group-action[data-key^="remove:"] { color: var(--muted); }
+.group-setting-row .action { width: 100%; margin: 0; padding: 0 6px; }
+.group-add {
+  width: 100%;
+  padding: 0;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+.group-add .icon { display: grid; justify-items: center; color: var(--primary); }
 .setting-sub { margin: 12px 0 6px; }
+.appearance-options { margin-top: 8px; }
+.appearance-options .switch-row { padding: 8px 0; }
+.appearance-options .switch-hint { line-height: 1.45; }
+.about-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+.about-actions .action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  height: auto;
+  margin: 0;
+  padding: 6px 8px;
+  line-height: 1.25;
+  white-space: normal;
+}
+.about-actions .icon svg { width: 16px; height: 16px; }
+.about-details { margin-top: 8px; }
+.about-details summary { padding: 10px 0; cursor: pointer; }
+.about-details .action:last-child { grid-column: 1 / -1; }
 .setting-actions { margin-top: 10px; }
 .setting-actions .action { margin: 0; }
 

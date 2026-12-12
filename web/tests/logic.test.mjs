@@ -15,7 +15,7 @@ import {
   bellsOn, cleanSchedule, combineGroups, currentLessonNumber, dayBells, dayIndex, daySummary, openingDay, daysWithGaps, freeDay, freeOwnDay,
   startsFreePair, stateDayText, stateWord, teacherNow,
   lessonTime, ownOnly,
-  hasCredit, onlyAt, rememberSubjects, shortLabels, subgroupsOf, subjectRows, unreadNotes, windowMark, withoutCredit,
+  hasCredit, onlyAt, rememberSubjects, shortLabels, subgroupsOf, subjectCatalogRows, subjectRows, unreadNotes, windowMark, withoutCredit,
 } from '../assets/js/schedule.js';
 import { letterOf, lettered, matchesQuery } from '../assets/js/search.js';
 
@@ -269,6 +269,23 @@ test('зачёт отдельно, прошлый предмет и сохран
   assert.equal(hasCredit(marked), true);
   assert.equal(withoutCredit(marked.s), 'История');
   assert.equal(hasCredit({ s: 'Подготовка к зачёту' }), false);
+});
+
+test('предмет берётся из основной группы, удалённая группа не попадает в старые записи', () => {
+  const sources = [{ id: 'group:main' }, { id: 'group:extra' }];
+  const history = {
+    'group:main': { Английский: null },
+    'group:extra': { 'английский ЗАЧЕТ': 'англ.', География: null },
+  };
+  const legacy = { 'Административное право': null, География: 'Гео' };
+  const rows = subjectCatalogRows(sources, history, legacy, {}).map(({ s, source, sn }) => [s, source, sn]);
+  assert.deepEqual(rows, [
+    ['Административное право', null, null],
+    ['Английский', 'group:main', null],
+    ['География', 'group:extra', null],
+  ]);
+  assert.deepEqual(subjectCatalogRows(sources.slice(0, 1), history, legacy, {}).map(row => row.s),
+    ['Административное право', 'Английский']);
 });
 
 test('воскресенье внутри снимка — снимок свежий, за его краем — нет', () => {
@@ -556,14 +573,15 @@ test('поздравление только в праздник', async () => {
   assert.equal(holidayNote('2027-01-09'), null);
 });
 
-test('«Следующая неделя» — только на стыке вс → пн', async () => {
+test('«Следующая неделя» — перед понедельником, кроме первого дня списка', async () => {
   const { startsNextWeek } = await import('../assets/js/ui/days.js');
   // Воскресенье → понедельник.
   assert.equal(startsNextWeek('2026-11-15', '2026-11-16'), true);
   // Суббота → воскресенье — та же неделя.
   assert.equal(startsNextWeek('2026-11-14', '2026-11-15'), false);
-  // Пропуск в данных — это не стык: строка не появляется.
-  assert.equal(startsNextWeek('2026-11-13', '2026-11-16'), false);
+  // В расписании практики воскресенья может не быть.
+  assert.equal(startsNextWeek('2026-12-12', '2026-12-14'), true);
+  assert.equal(startsNextWeek(null, '2026-12-14'), false);
   // Соседние дни посреди недели.
   assert.equal(startsNextWeek('2026-11-16', '2026-11-17'), false);
   assert.equal(startsNextWeek('2026-11-16', '2026-11-16'), false);
@@ -636,4 +654,22 @@ test('установка: кнопка, подсказка на айфоне и�
   assert.equal(installKind(false, false, true), 'ios');
   // Ни установки, ни айфона — строки нет.
   assert.equal(installKind(false, false, false), null);
+});
+
+test('сравнение показывает дни обеих групп и совмещает только одинаковые пары', async () => {
+  const { comparisonDays, comparisonRows } = await import('../assets/js/ui/compare.js');
+  const first = { n: 1, s: 'Рисунок', r: '312' };
+  const main = { days: [{ d: '2026-12-14', l: [first] }] };
+  const other = { days: [
+    { d: '2026-12-14', st: 'practice' },
+    { d: '2026-12-15', un: 'missing' },
+  ] };
+  const days = comparisonDays(main, other, '2026-12-14');
+  assert.deepEqual(days.map(day => day.d), ['2026-12-14', '2026-12-15']);
+  assert.equal(days[0].right.st, 'practice');
+  assert.equal(days[1].left, undefined);
+  assert.equal(comparisonRows([first], [first])[0].common, first);
+  assert.equal(comparisonRows([first], [{ ...first, r: '201' }])[0].common, null);
+  assert.equal(comparisonRows([first], [first, { ...first, r: '201' }])[0].common, null);
+  assert.deepEqual(comparisonRows([first], [{ ...first, n: 7 }]).map(row => row.number), [1, 7]);
 });

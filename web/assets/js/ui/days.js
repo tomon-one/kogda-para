@@ -3,7 +3,8 @@
 
 import { h, actionLink, snackbar, copyText, icon } from './dom.js';
 import * as store from '../store.js';
-import { dayTitle, capitalize, weekday, addDays } from '../time.js';
+import { dayTitle, capitalize, weekday } from '../time.js';
+import { comparisonCard } from './compare.js';
 import { currentLessonNumber, dayBells, daySummary, daysWithGaps, freeDay, hasCredit, lessonTime, onlyAt, shortLabels, startsFreePair, stateDayText, subjectKey, unreadNotes, withoutCredit } from '../schedule.js';
 import {
   dayCaption, dayImageLink, isCancelled, isKnownWebinar, isOnline, isWebLink, kindName, linkEnd, linkHost, onlineLabel,
@@ -15,8 +16,8 @@ import {
  * вставить перед днём `beforeDay` (плашки сбоя — рядом с сегодняшним днём,
  * куда страница и прокручивается).
  */
-export function dayCards(schedule, now, before, beforeDay, byName) {
-  var days = daysWithGaps(schedule);
+export function dayCards(schedule, now, before, beforeDay, byName, comparison) {
+  var days = comparison ? comparison.days : daysWithGaps(schedule);
   var teacher = schedule.kind === 'teacher';
   // Картинка — дня группы: у преподавателя день собран из чужих групп.
   var groupIds = teacher ? [] : schedule.groupIds || [schedule.g];
@@ -27,24 +28,25 @@ export function dayCards(schedule, now, before, beforeDay, byName) {
       list.appendChild(before);
       placed = true;
     }
-    var freePairStart = startsFreePair(days, i, schedule.groupNames);
     // Новая неделя — тонкой строкой, а не ещё одной карточкой.
-    if (i > 0 && startsNextWeek(days[i - 1].d, day.d)) {
+    if (startsNextWeek(i > 0 ? days[i - 1].d : null, day.d)) {
       list.appendChild(h('div', { class: 'week-next' }, 'Следующая неделя'));
     }
-    list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], byName !== false, freePairStart, groupIds));
+    if (comparison) {
+      list.appendChild(comparisonCard(day, now, comparison, subjectText, dayImageButton, onlineLink));
+    } else {
+      var freePairStart = startsFreePair(days, i, schedule.groupNames);
+      list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], byName !== false, freePairStart, groupIds));
+    }
   });
   // Если сохранённое окно целиком в прошлом, предупреждение должно быть на виду.
   if (before && !placed) list.insertBefore(before, list.firstChild);
   return list;
 }
 
-/**
- * Перед днём `date` — строка «Следующая неделя»: стык воскресенья и
- * понедельника. По датам, а не по месту в списке: дни бывают с пропусками.
- */
+/** Перед понедельником, если в списке уже был более ранний день. */
 export function startsNextWeek(prev, date) {
-  return weekday(prev) === 6 && date === addDays(prev, 1);
+  return prev != null && date > prev && weekday(date) === 0;
 }
 
 /** Строка карточки «Сегодня» 2 апреля (как в `DayList.kt`). */
