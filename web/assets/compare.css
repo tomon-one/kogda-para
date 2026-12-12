@@ -88,16 +88,6 @@
 .compare-left { border-right: 1px solid var(--divider); }
 .compare-common,
 .compare-day-status { background: var(--surface-variant); }
-.compare-practice-label { white-space: normal; overflow-wrap: anywhere; }
-.compare-table .compare-single { padding-inline: 12px; text-align: start; }
-.compare-single .compare-lesson {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
-}
-.compare-single .compare-lesson-text { flex: 1 1 144px; min-width: 0; }
-.compare-single .online-link { max-width: 100%; }
 .compare-status { height: 40px; }
 .compare-lesson + .compare-lesson { margin-top: 6px; }
 .compare-lesson .cancelled { text-decoration: line-through; }
@@ -117,7 +107,5 @@
 .compact .compare-cell { font-size: 13px; }
 .compact .compare-time span { margin-top: 0; }
 .compact .compare-lesson .link-buttons { margin-top: 2px; }
-.compare-single .link-buttons,
-.compact .compare-single .link-buttons { justify-content: flex-start; margin-top: 0; }
 .compact .compare-lesson .link-button,
 .compact .compare-lesson .action.link-button { padding-inline: 4px; }
