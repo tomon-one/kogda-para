@@ -86,6 +86,17 @@ def gone_message(sub: dict) -> dict:
                    {"who": who}, query="?" + urlencode({"gone": 1, "who": who}))
 
 
+def extras_gone_message(sub: dict, names: list[str]) -> dict:
+    labels = ", ".join(name[:64] for name in names)
+    if len(names) == 1:
+        title = f"Группы {labels} сейчас нет в таблице"
+        body = "Если группу переименовали, выберите её заново в настройках."
+    else:
+        title = f"Групп {labels} сейчас нет в таблице"
+        body = "Если группы переименовали, выберите их заново в настройках."
+    return message(sub, "extras-gone", title, body)
+
+
 def site_url(sub: dict) -> str:
     return f"https://{settings.domain}/" + ("tested/" if sub.get("site") == "tested" else "")
 
