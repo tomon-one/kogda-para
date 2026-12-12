@@ -39,6 +39,8 @@
   .week-enter { animation: week-enter 0.3s var(--ease) both; }
   .week-leave { animation: week-leave 0.3s var(--ease) both; }
   .switch::after { transition: transform 0.15s; }
+  .settings-pane-forward { animation: enter-forward 0.22s var(--ease) both; }
+  .settings-pane-back { animation: enter-back 0.22s var(--ease) both; }
 
   .screen.enter-forward > :not(.bottom-bar) {
     animation: enter-forward 0.26s var(--ease) both;

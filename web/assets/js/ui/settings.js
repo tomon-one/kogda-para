@@ -315,17 +315,25 @@ export function settingsScreen(app) {
   };
   var selected = get('settingsTab');
   if (!Object.prototype.hasOwnProperty.call(tabs, selected)) selected = 'schedule';
+  var order = Object.keys(tabs);
   function showTab(tab) {
-    Object.keys(tabs).forEach(function (name) { tabs[name].hidden = name !== tab; });
+    order.forEach(function (name) {
+      tabs[name].hidden = name !== tab;
+      tabs[name].classList.remove('settings-pane-forward', 'settings-pane-back');
+    });
   }
   showTab(selected);
   var navigation = segmented([
     ['Расписание', 'schedule'], ['Уведомления', 'notifications'], ['Сайт', 'site'],
   ], selected, function (tab) {
+    if (tab === selected) return;
+    var forward = order.indexOf(tab) > order.indexOf(selected);
+    selected = tab;
     set('settingsTab', tab);
     showTab(tab);
     fitLabels(tabs[tab]);
     window.scrollTo(0, 0);
+    tabs[tab].classList.add(forward ? 'settings-pane-forward' : 'settings-pane-back');
   });
   navigation.setAttribute('aria-label', 'Разделы настроек');
   return h('div', { class: 'screen settings' },
