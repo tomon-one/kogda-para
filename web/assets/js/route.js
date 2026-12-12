@@ -5,13 +5,14 @@ import * as store from './store.js';
 import { closeDialog } from './ui/dom.js';
 import { MAX_GROUPS } from './schedule.js';
 import { state, nav, app, OPENING, isSection, tabOrder } from './state.js';
-import { render } from './render.js';
+import { render, scrollAnchor } from './render.js';
 import { topDay } from './ui/week.js';
 import { emptyList, loadLists, loadOther } from './data.js';
 
 /** Адрес, присланный человеку без своего выбора: открыть его после выбора. */
 var pendingRoute = null;
 var returningHome = false;
+var ownScroll = null;
 
 /**
  * Сколько шагов сайта над первым в истории вкладки — в history.state, а не в
@@ -112,6 +113,11 @@ export function onRoute() {
   var isOwn = route.screen === 'main' && !route.kind;
   var enteredList = route.screen === 'main' && (route.kind !== app.route.kind || route.id !== app.route.id);
   var oldRoute = app.route;
+  var ownKey = chosen ? repo.isTeacher() + '/' + chosen.id : null;
+  if (wasOwn && !isOwn) {
+    var y = window.pageYOffset;
+    ownScroll = { key: ownKey, anchor: y > 0 ? scrollAnchor() : null, y: y };
+  }
   if (oldRoute.id && (route.kind !== oldRoute.kind || route.id !== oldRoute.id)) {
     state.openedTop[oldRoute.kind + '/' + oldRoute.id] = topDay();
   }
@@ -133,7 +139,12 @@ export function onRoute() {
   // Дни всплывают после выбора группы; при переходах внутри экрана хватает сдвига.
   nav.appear = nav.depth != null && nav.depth < 2 && depth >= 2;
   nav.depth = depth;
-  if ((isOwn && !wasOwn) || (route.id && enteredList)) state.wanted = route.id || state.wanted === OPENING ? OPENING : repo.openingDate();
+  if (isOwn && !wasOwn && !state.wanted) {
+    if (ownScroll && ownScroll.key === ownKey) nav.returnTo = ownScroll;
+    else state.wanted = repo.openingDate();
+  } else if (route.id && enteredList) {
+    state.wanted = OPENING;
+  }
   // Возврат на вкладку — к пролистанному дню открытого на ней.
   if (route.id && enteredList && state.restoreTop) state.wanted = state.restoreTop;
   if (route.id) state.restoreTop = null;

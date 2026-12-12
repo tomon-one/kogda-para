@@ -137,6 +137,8 @@
   .list-row, .role-row, .pin-open, .tab, .text-link {
     transition: background-color 0.15s, opacity 0.15s, transform 0.12s;
   }
+  /* Скрытые кнопки должны сразу брать текущий цвет при раскрытии. */
+  .about-details .action { transition-property: opacity, transform; }
 
   .action:active, .text-button:active, .icon-button:active, .primary-button:active,
   .link-button:active, .segment:active, .pin-star:active, .tile:active {

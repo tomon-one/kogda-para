@@ -147,7 +147,10 @@ function renderScreen(navigated) {
   }
 
   if (!scrollToWanted()) {
-    if (anchor) restoreAnchor(anchor);
+    if (nav.returnTo) {
+      forgetPick();
+      if (!nav.returnTo.anchor || !restoreAnchor(nav.returnTo.anchor)) window.scrollTo(0, nav.returnTo.y);
+    } else if (anchor) restoreAnchor(anchor);
     else if (navigated) window.scrollTo(0, 0);
     else window.scrollTo(0, scrollY);
     if (!navigated) {
@@ -155,6 +158,7 @@ function renderScreen(navigated) {
       else keepList(platesHigh, scrollY);
     }
   }
+  nav.returnTo = null;
 }
 
 function plateTitles() {
@@ -227,7 +231,7 @@ function stuck(head) {
  * перестройки остаться там же. От низа шапки, а не от края окна: шапка между
  * перестройками растёт (загорелся ряд «Пересдачи»), и карточка уехала бы под неё.
  */
-function scrollAnchor() {
+export function scrollAnchor() {
   var top = headHeight();
   var cards = root.querySelectorAll('[data-day]');
   for (var i = 0; i < cards.length; i++) {
@@ -239,8 +243,9 @@ function scrollAnchor() {
 
 function restoreAnchor(anchor) {
   var card = root.querySelector('[data-day="' + anchor.day + '"]');
-  if (!card) return;
+  if (!card) return false;
   window.scrollBy(0, card.getBoundingClientRect().top - headHeight() - anchor.offset);
+  return true;
 }
 
 /**
