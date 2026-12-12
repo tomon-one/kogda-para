@@ -309,6 +309,16 @@
 .segmented.fit-stack { flex-direction: column; height: auto; }
 .segmented.fit-stack .segment { flex: none; width: 100%; }
 
+.settings .segmented { height: auto; min-height: 44px; }
+.settings .segment {
+  height: auto;
+  min-height: 38px;
+  padding: 3px 4px;
+  line-height: 1.15;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .signature { margin-top: 12px; font-size: 13px; color: var(--muted); }
 .signature + .signature { margin-top: 2px; }
 

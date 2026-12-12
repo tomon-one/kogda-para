@@ -2,9 +2,8 @@
   «Vice» — временная тема: закат из фиолетового, пурпурного, розового и
   персикового. Включена — у <html> атрибут data-vice (boot.js, site.js).
   Действует до 1 января 2027 по часам колледжа; после этого флаг в хранилище
-  остаётся, но тема не применяется. Со «Стеклом» несовместима: при Vice
-  data-glass не ставится, а флаг glass не трогается — выключили Vice, стекло
-  вернулось. --online и --online-bg не переопределяются: зелёный значит
+  остаётся, но тема не применяется. Выбор Vice выключает «Стекло» и наоборот.
+  --online и --online-bg не переопределяются: зелёный значит
   «онлайн», а не часть палитры.
 */
 
@@ -115,9 +114,9 @@
 .vice-toggle {
   display: flex;
   align-items: center;
-  margin-top: 12px;
-  padding: 10px;
-  border-radius: 14px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
   background: var(--surface-variant);
   cursor: pointer;
 }
@@ -127,16 +126,16 @@
   flex: none;
   order: 1;
   position: relative;
-  width: 64px;
-  height: 64px;
-  border-radius: 12px;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
   background: linear-gradient(135deg, #361365, #b42eb4, #e15f97, #ee8b70);
 }
 
 .vice-check {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  top: 3px;
+  right: 3px;
   width: 20px;
   height: 20px;
   border-radius: 50%;

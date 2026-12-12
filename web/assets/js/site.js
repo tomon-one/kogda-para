@@ -12,13 +12,16 @@ export function applyTheme() {
   var theme = app.theme();
   if (theme === 'system') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.setAttribute('data-theme', theme);
-  // «Vice» и «Стекло» несовместимы: при включённой «Vice» стекло не ставится,
-  // но флаг glass в хранилище остаётся и вернётся, когда «Vice» выключат.
   var vice = viceActive(app.vice(), collegeNow());
+  var glass = !vice && app.glass();
   if (vice) document.documentElement.setAttribute('data-vice', '');
   else document.documentElement.removeAttribute('data-vice');
-  if (!vice && app.glass()) document.documentElement.setAttribute('data-glass', '');
+  if (glass) document.documentElement.setAttribute('data-glass', '');
   else document.documentElement.removeAttribute('data-glass');
+  var viceSwitch = document.querySelector('[data-key="theme-vice"]');
+  var glassSwitch = document.querySelector('[data-key="theme-glass"]');
+  if (viceSwitch) viceSwitch.checked = vice;
+  if (glassSwitch) glassSwitch.checked = glass;
   // Полоса браузера и строка состояния — в цвет выбранной темы, а не системной:
   // у двух тегов свои media, при ручной теме оба — её.
   var metas = document.querySelectorAll('meta[name="theme-color"]');
@@ -26,6 +29,21 @@ export function applyTheme() {
     var own = /dark/.test(metas[i].getAttribute('media') || '') ? 'dark' : 'light';
     metas[i].setAttribute('content', THEME_COLOR[theme === 'system' ? own : theme]);
   }
+}
+
+var themeTransition = null;
+
+export function changeTheme() {
+  if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    applyTheme();
+    return;
+  }
+  if (themeTransition) themeTransition.skipTransition();
+  var transition = document.startViewTransition(applyTheme);
+  themeTransition = transition;
+  function finish() { if (themeTransition === transition) themeTransition = null; }
+  transition.ready.catch(function () { /* быстрый повтор может прервать переход */ });
+  transition.finished.then(finish, finish);
 }
 
 /** Компактный вид: включает сам на экране уже 360 px, выбор человека — сильнее. */

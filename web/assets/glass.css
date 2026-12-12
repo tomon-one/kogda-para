@@ -1,5 +1,5 @@
 /*
-  «Стекло» (beta, выключатель в настройках) — как у приложения (Theme.kt,
+  «Стекло» (выключатель в настройках) — как у приложения (Theme.kt,
   GlassDarkScheme): красный свет за страницей, полупрозрачные карточки,
   матовые шапка, имя и полоска дней — сквозь них размыто видно, что проезжает.
   Включено — у <html> атрибут data-glass (boot.js, site.js). Без
@@ -193,9 +193,9 @@
 .glass-toggle {
   display: flex;
   align-items: center;
-  margin-top: 12px;
-  padding: 10px;
-  border-radius: var(--radius);
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
   background: var(--surface-variant);
   cursor: pointer;
 }
@@ -204,9 +204,9 @@
 .glass-preview {
   flex: none;
   position: relative;
-  width: 56px;
-  height: 64px;
-  border-radius: 10px;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
   overflow: hidden;
   background:
     radial-gradient(circle 70px at 55% -4%, rgba(214, 4, 3, 0.42), rgba(214, 4, 3, 0.12) 50%, transparent 100%),
@@ -217,14 +217,14 @@
   position: absolute;
   left: 6px;
   right: 6px;
-  height: 14px;
-  border-radius: 4px;
+  height: 6px;
+  border-radius: 2px;
   background: rgba(255, 255, 255, 0.1);
 }
 
-.glass-preview i:nth-child(1) { top: 10px; height: 10px; }
-.glass-preview i:nth-child(2) { top: 26px; }
-.glass-preview i:nth-child(3) { top: 44px; }
+.glass-preview i:nth-child(1) { top: 6px; }
+.glass-preview i:nth-child(2) { top: 15px; }
+.glass-preview i:nth-child(3) { top: 24px; }
 
 .glass-text { flex: 1 1 auto; min-width: 0; padding: 0 8px 0 12px; }
 .glass-name { display: block; font-weight: 600; }

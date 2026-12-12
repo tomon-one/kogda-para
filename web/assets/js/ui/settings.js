@@ -3,7 +3,7 @@
 // подгруппы», «Оформление», «Уведомления», «О сайте». Раздел уведомлений —
 // notifications.js.
 
-import { h, icon, actionButton, actionLink, externalLink, snackbar, standalone, isIos, isAndroid, dialog, closeDialog, copyText, section } from './dom.js';
+import { h, icon, actionButton, actionLink, externalLink, snackbar, standalone, isIos, isAndroid, dialog, closeDialog, copyText, section, fitLabels } from './dom.js';
 import { sheetLink } from '../format.js';
 import { MAX_GROUPS, shortLabels, subgroupsOf, withoutCredit } from '../schedule.js';
 import { groupMark } from './days.js';
@@ -17,8 +17,8 @@ import { capitalize, viceActive, viceAvailable } from '../time.js';
  * пояснение и выключатель; нажимается целиком.
  */
 function glassToggle(app) {
-  var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': 'Стекло' });
-  input.checked = app.glass();
+  var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': 'Стекло', 'data-key': 'theme-glass' });
+  input.checked = app.glass() && !viceActive(app.vice(), app.now());
   input.addEventListener('change', function () { app.setGlass(input.checked); });
   return h('label', { class: 'glass-toggle' },
     h('span', { class: 'glass-preview', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
@@ -36,7 +36,7 @@ function glassToggle(app) {
 function viceToggle(app) {
   var now = app.now();
   if (!viceAvailable(now)) return null;
-  var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': 'Vice' });
+  var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': 'Vice', 'data-key': 'theme-vice' });
   input.checked = viceActive(app.vice(), now);
   input.addEventListener('change', function () { app.setVice(input.checked); });
   return h('label', { class: 'vice-toggle' },
@@ -286,10 +286,8 @@ export function settingsScreen(app) {
     site: h('div', null,
       section('Оформление', [
         segmented([['Системная', 'system'], ['Тёмная', 'dark'], ['Светлая', 'light']], app.theme(), app.setTheme),
-        // «Vice» и «Стекло» вместе не работают: при включённой «Vice» плашки
-        // стекла нет, а его флаг в хранилище не трогается.
         viceToggle(app),
-        viceActive(app.vice(), app.now()) ? null : glassToggle(app),
+        glassToggle(app),
         h('div', { class: 'appearance-options' },
           switchLine('Компактный вид', app.compact(), app.setCompact,
             'Тесные карточки: время и место с преподавателем в одну строку. ' +
@@ -325,6 +323,7 @@ export function settingsScreen(app) {
   ], selected, function (tab) {
     app.state.settingsTab = tab;
     showTab(tab);
+    fitLabels(tabs[tab]);
     window.scrollTo(0, 0);
   });
   navigation.setAttribute('aria-label', 'Разделы настроек');

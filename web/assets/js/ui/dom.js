@@ -129,6 +129,7 @@ export function fitLabels(container) {
   }
   for (i = 0; i < nodes.length; i++) {
     var el = nodes[i];
+    if (!el.getClientRects().length || el.closest('.settings .segmented, .about-actions')) continue;
     if (shrink(el)) continue;
     var row = el.classList.contains('segment') ? el.parentNode : null;
     if (row && !row.classList.contains('fit-stack')) {

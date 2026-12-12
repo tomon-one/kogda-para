@@ -14,7 +14,7 @@ import { render, focusKey, measureHead } from './render.js';
 import { parseRoute, go, back, home, onRoute, stepsNow, routeNeedsLists } from './route.js';
 import { emptyList, loadLists, loadRetakes, loadRooms, refresh } from './data.js';
 import { mixedBuild } from './version.js';
-import { applyCompact, applyTheme, closeReminders, closeStaleChanges, checkWorkerUpdate, compactView, countOpen, countReturn, registerWorker, testNotice, workerUpdated } from './site.js';
+import { applyCompact, applyTheme, changeTheme, closeReminders, closeStaleChanges, checkWorkerUpdate, compactView, countOpen, countReturn, registerWorker, testNotice, workerUpdated } from './site.js';
 
 var installEvent = null;
 var reportPending = false;
@@ -61,9 +61,9 @@ Object.assign(app, {
     store.set('subjectShorts', map);
   },
   setTheme: function (theme) {
+    if (app.theme() === theme) return;
     store.set('theme', theme);
-    // Без перестройки экрана: цвета меняются сразу.
-    applyTheme();
+    changeTheme();
   },
   /** Тесные карточки: время одной строкой. Сам — на узком экране. */
   compact: compactView,
@@ -71,19 +71,19 @@ Object.assign(app, {
     store.set('compact', on);
     applyCompact();
   },
-  /** «Стекло» (beta): свет за страницей и матовые полосы (glass.css). */
+  /** «Стекло»: свет за страницей и матовые полосы (glass.css). */
   glass: function () { return store.get('glass') === true; },
   setGlass: function (on) {
     store.set('glass', on);
-    applyTheme();
+    if (on) store.set('vice', false);
+    changeTheme();
   },
   /** «Vice»: закат вместо обычных цветов (vice.css), до 1 января 2027. */
   vice: function () { return store.get('vice') === true; },
   setVice: function (on) {
     store.set('vice', on);
-    applyTheme();
-    // Плашка «Стекла» при включённой «Vice» не показывается — перестроить настройки.
-    render();
+    if (on) store.set('glass', false);
+    changeTheme();
   },
   installPrompt: function () { return installEvent; },
   install: function () {
@@ -270,7 +270,7 @@ function tick() {
     // Новые сутки — снова к сегодняшнему дню и за свежим окном.
     lastDate = date;
     state.wanted = date;
-    // «Vice» истекает по часам колледжа: снять её (и вернуть «Стекло») на месте.
+    // «Vice» истекает по часам колледжа.
     applyTheme();
     refresh(false, false);
     closeStaleChanges(date);

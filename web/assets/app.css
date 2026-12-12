@@ -225,7 +225,7 @@ p a, .point a { text-decoration: underline; }
 .settings-head { background: var(--bg); }
 .screen.picker .topbar,
 .settings-head .topbar { padding-left: 4px; }
-.settings-tabs { padding-bottom: 4px; }
+.settings-head .settings-tabs { padding-bottom: 4px; }
 
 .title-block { flex: 1; min-width: 0; }
 
