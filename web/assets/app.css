@@ -458,10 +458,14 @@ p a, .point a { text-decoration: underline; }
   background: var(--bg);
 }
 
-@media (min-width: 680px) {
+@media (min-width: 641px) {
   :root:not([data-glass]) .head,
   :root:not([data-glass]) .settings-head {
     border-radius: 0 0 18px 18px;
+  }
+  .head > .topbar,
+  .settings-head > .topbar {
+    background: transparent;
   }
   :root:not([data-glass]) .screen:not(.row-hidden) > .head:has(~ .tabs.float) {
     border-radius: 0;
