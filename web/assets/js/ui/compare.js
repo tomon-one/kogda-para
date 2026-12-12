@@ -25,8 +25,7 @@ export function groupPicker(own, groups, selected, pick) {
   return h('div', { class: 'compare-picker' },
     h('span', { class: 'compare-pair-label' }, 'Пара'),
     h('div', { class: 'compare-own' }, h('span', null, own), h('span', { class: 'compare-own-badge' }, 'Моя группа')),
-    h('div', { class: 'compare-other' }, button,
-      current ? h('span', { class: 'compare-other-label' }, 'Другая группа') : null));
+    button);
 }
 
 export function comparisonDays(main, other, today) {
