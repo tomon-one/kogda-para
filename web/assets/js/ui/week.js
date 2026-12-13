@@ -68,7 +68,6 @@ export function weekStrip(day, today) {
   var start = picked || (shown && shown.getAttribute('data-date')) || day;
   fill(strip, weekStart(start));
   mark(strip, start);
-  // Экран перестроен и прокручен — выделить день, который на самом деле наверху.
   window.requestAnimationFrame(function () { mark(strip, picked || topDay() || day); });
   swipeWeeks(strip);
   return strip;
@@ -99,7 +98,6 @@ function fill(strip, monday) {
   var forward = monday > strip.__monday;
   strip.__monday = monday;
   var days = h('div', { class: 'week-days' });
-  // Выделение — одна плашка, она переезжает от дня к дню (motion.css).
   days.appendChild(h('span', { class: 'week-pill', 'aria-hidden': 'true' }));
   NAMES.forEach(function (name, i) {
     var date = addDays(monday, i);
@@ -136,7 +134,6 @@ function fill(strip, monday) {
   frame.appendChild(days);
 }
 
-/** Выделить день; он из другой недели — сначала перерисовать полоску на неё. */
 export function mark(strip, day) {
   if (!strip || !day) return;
   var monday = weekStart(day);
@@ -201,7 +198,6 @@ window.addEventListener('touchstart', release, { passive: true });
 window.addEventListener('wheel', release, { passive: true });
 window.addEventListener('keydown', release);
 
-// Листают — выделение идёт за днём, который наверху.
 var pending = false;
 window.addEventListener('scroll', function () {
   // Сам повёл страницу от низа — нажатый день больше не держит.
@@ -215,10 +211,6 @@ window.addEventListener('scroll', function () {
   });
 }, { passive: true });
 
-/**
- * Низ того, что прилипает сверху: шапка и под ней полоска с полями. Считается
- * как у прилипшей, даже пока страница в самом верху и полоска ниже.
- */
 /**
  * Сколько сверху закрыто: шапка (прилипает — с её высотой), ряд разделов, полоска дней
  * и её прилипающий отступ. Одно правило на прокрутку к дню (здесь) и на перестройку

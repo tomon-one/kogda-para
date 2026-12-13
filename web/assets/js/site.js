@@ -3,6 +3,7 @@
 import * as store from './store.js';
 import { collegeNow, viceActive } from './time.js';
 import { h, closeDialog, dialog, externalLink, compactOn } from './ui/dom.js';
+import { ownRegistration } from './push.js';
 import { build } from './version.js';
 import { app } from './state.js';
 
@@ -12,13 +13,16 @@ export function applyTheme() {
   var theme = app.theme();
   if (theme === 'system') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.setAttribute('data-theme', theme);
-  // «Vice» и «Стекло» несовместимы: при включённой «Vice» стекло не ставится,
-  // но флаг glass в хранилище остаётся и вернётся, когда «Vice» выключат.
   var vice = viceActive(app.vice(), collegeNow());
+  var glass = !vice && app.glass();
   if (vice) document.documentElement.setAttribute('data-vice', '');
   else document.documentElement.removeAttribute('data-vice');
-  if (!vice && app.glass()) document.documentElement.setAttribute('data-glass', '');
+  if (glass) document.documentElement.setAttribute('data-glass', '');
   else document.documentElement.removeAttribute('data-glass');
+  var viceSwitch = document.querySelector('[data-key="theme-vice"]');
+  var glassSwitch = document.querySelector('[data-key="theme-glass"]');
+  if (viceSwitch) viceSwitch.checked = vice;
+  if (glassSwitch) glassSwitch.checked = glass;
   // Полоса браузера и строка состояния — в цвет выбранной темы, а не системной:
   // у двух тегов свои media, при ручной теме оба — её.
   var metas = document.querySelectorAll('meta[name="theme-color"]');
@@ -26,6 +30,21 @@ export function applyTheme() {
     var own = /dark/.test(metas[i].getAttribute('media') || '') ? 'dark' : 'light';
     metas[i].setAttribute('content', THEME_COLOR[theme === 'system' ? own : theme]);
   }
+}
+
+var themeTransition = null;
+
+export function changeTheme() {
+  if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    applyTheme();
+    return;
+  }
+  if (themeTransition) themeTransition.skipTransition();
+  var transition = document.startViewTransition(applyTheme);
+  themeTransition = transition;
+  function finish() { if (themeTransition === transition) themeTransition = null; }
+  transition.ready.catch(function () { /* быстрый повтор может прервать переход */ });
+  transition.finished.then(finish, finish);
 }
 
 /** Компактный вид: включает сам на экране уже 360 px, выбор человека — сильнее. */
@@ -36,8 +55,7 @@ export function compactView() {
 
 /** Класс на html — его читают правила days.css. */
 export function applyCompact() {
-  if (compactView()) document.documentElement.classList.add('compact');
-  else document.documentElement.classList.remove('compact');
+  document.documentElement.classList.toggle('compact', compactView());
 }
 
 /** Окно «Тестовый режим» — только на /tested/, проверочной копии сайта. */
@@ -84,7 +102,7 @@ var workerCheckedAt = 0;
 export function checkWorkerUpdate() {
   if (!('serviceWorker' in navigator) || Date.now() - workerCheckedAt < 30 * 60 * 1000) return;
   workerCheckedAt = Date.now();
-  navigator.serviceWorker.getRegistration().then(function (registration) {
+  ownRegistration().then(function (registration) {
     if (registration) registration.update().then(null, function () { /* без сети — в другой раз */ });
   }, function () { /* нет — и не надо */ });
 }
@@ -94,9 +112,9 @@ export function registerWorker() {
   // В разработке кэш мешает: воркер, оставшийся от проверки сборки на том же
   // адресе, снять.
   if (build() === 'разработка') {
-    navigator.serviceWorker.getRegistrations().then(function (all) {
-      all.forEach(function (r) { r.unregister(); });
-    }, function () { /* нет — и не надо */ });
+    ownRegistration().then(function (registration) {
+      if (registration) return registration.unregister();
+    }).catch(function () { /* нет — и не надо */ });
     return;
   }
   // Сменился воркер при уже работавшем — вышла новая сборка; первый — нет.
@@ -132,30 +150,23 @@ export function registerWorker() {
   else window.addEventListener('load', start);
 }
 
-/**
- * «Расписание изменилось» о прошедших днях — прочь (приложение снимает его в
- * полночь): у воркера своих часов нет, страница открыта — напоминает она.
- */
-export function closeStaleChanges(today) {
+function closeNotifications(tag, matches) {
   if (!('serviceWorker' in navigator)) return;
-  navigator.serviceWorker.getRegistration().then(function (registration) {
-    if (!registration || !registration.getNotifications) return null;
-    return registration.getNotifications({ tag: 'changes' }).then(function (open) {
-      open.forEach(function (n) {
-        var lines = (n.data && n.data.lines) || [];
-        if (lines.length && lines.every(function (l) { return l[0] && l[0] < today; })) n.close();
-      });
+  return ownRegistration().then(function (registration) {
+    if (!registration || !registration.getNotifications) return;
+    return registration.getNotifications({ tag: tag }).then(function (open) {
+      open.forEach(function (n) { if (!matches || matches(n)) n.close(); });
     });
-  }).then(null, function () { /* нечего закрывать */ });
+  }).catch(function () { /* нечего закрывать */ });
 }
 
-/** Сменили свою группу — напоминание о паре прежней больше не про человека. */
+export function closeStaleChanges(today) {
+  return closeNotifications('changes', function (n) {
+    var lines = (n.data && n.data.lines) || [];
+    return lines.length && lines.every(function (l) { return l[0] && l[0] < today; });
+  });
+}
+
 export function closeReminders() {
-  if (!('serviceWorker' in navigator)) return;
-  navigator.serviceWorker.getRegistration().then(function (registration) {
-    if (!registration || !registration.getNotifications) return null;
-    return registration.getNotifications({ tag: 'lesson' }).then(function (open) {
-      open.forEach(function (n) { n.close(); });
-    });
-  }).then(null, function () { /* нечего закрывать */ });
+  return closeNotifications('lesson');
 }

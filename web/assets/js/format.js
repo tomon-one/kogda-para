@@ -137,8 +137,13 @@ export function shiftColumn(letters, by) {
  * из четырёх колонок и все строки дня, по две на пару.
  */
 export function sheetLink(schedule, day, fallback) {
+  function isSheet(address) {
+    var url = parseUrl(address);
+    return url && url.scheme === 'https' && url.host === 'docs.google.com' &&
+      url.path.indexOf('/spreadsheets/d/') === 0;
+  }
   var base = schedule && schedule.src_url;
-  if (!base) return fallback || null;
+  if (!isSheet(base)) return isSheet(fallback) ? fallback : null;
   var days = schedule.days || [];
   var found = null;
   if (day) {

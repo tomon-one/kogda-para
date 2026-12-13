@@ -1,47 +1,34 @@
-// Настройки (SettingsScreen.kt) — без того, чего у сайта нет: виджетов, работы
-// в фоне и обновления приложения. Разделы: «Исходная таблица», «Группы и
-// подгруппы», «Оформление», «Уведомления», «О сайте». Раздел уведомлений —
-// notifications.js.
-
-import { h, icon, actionButton, actionLink, externalLink, snackbar, standalone, isIos, isAndroid, dialog, closeDialog, copyText, section } from './dom.js';
+import { h, icon, actionButton, actionLink, snackbar, standalone, isIos, isAndroid, dialog, disclosure, closeDialog, copyText, section, fitLabels } from './dom.js';
 import { sheetLink } from '../format.js';
 import { MAX_GROUPS, shortLabels, subgroupsOf, withoutCredit } from '../schedule.js';
 import { groupMark } from './days.js';
 import { notifications } from './notifications.js';
 import { VERSION, build } from '../version.js';
-import { CHANNEL } from '../store.js';
+import { CHANNEL, get, set } from '../store.js';
 import { capitalize, viceActive, viceAvailable } from '../time.js';
 
-/**
- * Плашка «Стекла»: превью темы, название,
- * пояснение и выключатель; нажимается целиком.
- */
 function glassToggle(app) {
-  var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': 'Стекло' });
-  input.checked = app.glass();
+  var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': 'Стекло', 'data-key': 'theme-glass' });
+  input.checked = app.glass() && !viceActive(app.vice(), app.now());
   input.addEventListener('change', function () { app.setGlass(input.checked); });
   return h('label', { class: 'glass-toggle' },
-    h('span', { class: 'glass-preview', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
+    input,
+    h('span', { class: 'glass-preview', 'aria-hidden': 'true' }, h('i'), h('i'), h('i'), icon('check', 'theme-check')),
     h('span', { class: 'glass-text' },
       h('span', { class: 'glass-name' }, 'Стекло'),
       h('span', { class: 'glass-note' },
-        'Почти как Liquid Glass на iPhone.')),
-    input);
+        'Почти как Liquid Glass на iPhone.')));
 }
 
-/**
- * Плашка «Vice»: квадрат заката с галочкой, название с меткой срока и
- * пояснение; нажимается целиком. После срока плашки нет.
- */
 function viceToggle(app) {
   var now = app.now();
   if (!viceAvailable(now)) return null;
-  var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': 'Vice' });
+  var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': 'Vice', 'data-key': 'theme-vice' });
   input.checked = viceActive(app.vice(), now);
   input.addEventListener('change', function () { app.setVice(input.checked); });
   return h('label', { class: 'vice-toggle' },
     input,
-    h('span', { class: 'vice-preview', 'aria-hidden': 'true' }, h('span', { class: 'vice-check' })),
+    h('span', { class: 'vice-preview', 'aria-hidden': 'true' }, icon('check', 'theme-check')),
     h('span', { class: 'vice-text' },
       h('span', { class: 'vice-name' }, 'Vice', h('span', { class: 'badge' }, 'до 1 января')),
       h('span', { class: 'vice-note' },
@@ -50,10 +37,21 @@ function viceToggle(app) {
 
 function segmented(options, selected, onPick) {
   var group = h('div', { class: 'segmented', role: 'radiogroup' });
+  group.addEventListener('keydown', function (event) {
+    var step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+    if (!step) return;
+    var buttons = Array.prototype.slice.call(group.querySelectorAll('.segment'));
+    var index = buttons.indexOf(event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    var next = buttons[(index + step + buttons.length) % buttons.length];
+    next.focus();
+    next.click();
+  });
   options.forEach(function (o) {
     var on = o[1] === selected;
     group.appendChild(h('button', {
-      type: 'button', role: 'radio', 'aria-checked': on ? 'true' : 'false',
+      type: 'button', role: 'radio', 'aria-checked': on ? 'true' : 'false', tabindex: on ? '0' : '-1',
       class: 'segment' + (on ? ' on' : ''),
       onclick: function (e) {
         var buttons = group.querySelectorAll('.segment');
@@ -61,6 +59,7 @@ function segmented(options, selected, onPick) {
           var mine = buttons[i] === e.currentTarget;
           buttons[i].classList.toggle('on', mine);
           buttons[i].setAttribute('aria-checked', mine ? 'true' : 'false');
+          buttons[i].tabIndex = mine ? 0 : -1;
         }
         onPick(o[1]);
       },
@@ -89,7 +88,6 @@ function share() {
   ), [], { close: true, cls: 'share-dialog' });
 }
 
-/** Выключатель строкой: тот же вид, что у «Стекла», но без картинки. */
 function switchLine(label, on, onchange, hint) {
   var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': label });
   input.checked = on;
@@ -123,8 +121,9 @@ function openSubjects(app) {
   }
   function showRows() {
     var visible = items.filter(function (item) {
-      return filter === 'all' ? item.source !== null : (item.source || 'unknown') === filter;
+      return filter === 'all' || (item.source || 'unknown') === filter;
     });
+    card.classList.toggle('has-rows', visible.length > 0);
     list.textContent = '';
     if (!visible.length) list.appendChild(h('p', { class: 'muted small' }, 'В этом списке пока нет предметов.'));
     visible.forEach(function (item) {
@@ -175,16 +174,12 @@ function openSubjects(app) {
   updateSave();
 }
 
-export function settingsScreen(app) {
+function scheduleSettings(app) {
   var teacherMode = app.isTeacher();
   var own = app.chosen();
   var extras = app.extras();
-  var byName = app.groupsByName();
-  // С другими группами у каждой — её значок, как под временем пар: номер или
-  // короткое название.
   var marks = teacherMode || !extras.length ? null
-    : byName ? shortLabels([own ? own.name : ''].concat(extras.map(function (g) { return g.name; })))
-      : extras.concat([null]).map(function (g, i) { return String(i + 1); });
+    : shortLabels([own ? own.name : ''].concat(extras.map(function (g) { return g.name; })));
 
   var subs = !teacherMode && own ? subgroupsOf(own.name, app.state.groups || []) : [];
   function groupRow(text, mark, caption, ownMarked, action) {
@@ -233,27 +228,37 @@ export function settingsScreen(app) {
     }
     if (!extras.length) {
       group.push(h('p', { class: 'muted small' }, 'Пары других групп можно видеть в расписании рядом со своими.'));
-    } else {
-      // Названия или номера под временем пар.
-      group.push(h('div', { class: 'setting-sub' }, 'Подписи у пар'));
-      group.push(segmented([['Названия', 'names'], ['Номера', 'numbers']], byName ? 'names' : 'numbers',
-        function (value) { app.setGroupsByName(value === 'names'); }));
-      // Что значат значки — здесь, где их выбирают.
-      group.push(h('p', { class: 'muted small' },
-        'Под часами пары — группы, у которых она есть: ваша закрашена, остальные более бледные. ' +
-        'Пары, которых у вашей группы нет, — на сером фоне.'));
     }
   }
 
   var link = sheetLink(app.saved(), app.now().date, app.server().src_url);
+  return h('div', { class: 'schedule-settings' },
+    section('Исходная таблица', [
+      // Дня нет в ответе (воскресенье, каникулы) — ссылка ведёт на ближайший
+      // следующий; у преподавателя — колонка группы первой пары, без пар —
+      // только строка дня (sheetLink).
+      h('p', null, 'Ваше устройство обращается к серверу каждый час и при каждом открытии, ' +
+        'забирая разобранные данные таблицы. Также можно открыть таблицу на своей группе и ' +
+        'текущем дне кнопкой ниже.'),
+      link ? actionLink('Открыть таблицу колледжа', link, 'natural-action')
+        : actionButton('Открыть таблицу колледжа', function () { snackbar('Адрес таблицы ещё не получен от сервера'); }, 'natural-action'),
+    ]),
+    section(teacherMode ? 'Преподаватель' : 'Группы и подгруппы', group),
+    section('Названия предметов', [
+      switchLine('Короткие названия предметов', app.shortSubjects(), app.setShortSubjects,
+        'Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы алгоритмизации ' +
+        'и программирования».'),
+      app.shortSubjects() || Object.keys(app.subjectShorts()).length ? [
+        actionButton('Таблица сокращений', function () { openSubjects(app); }, 'natural-action', 'subject-table'),
+      ] : null,
+    ]));
+}
+
+function siteSettings(app) {
   var install = app.installPrompt();
   var ios = isIos();
   var android = !ios && isAndroid();
 
-  // Своё у сайта и о сайте — в последней карточке: значок и сборка для Android.
-  // Только во вкладке браузера: открытому значком он ни к чему. Есть кнопка
-  // браузера — она вместо шагов; шаги — для этого телефона, а на компьютере без
-  // кнопки раздела нет.
   var installBlock = standalone() || (!install && !ios && !android) ? null : [
     h('div', { class: 'setting-sub' }, 'Значок на экране'),
     h('p', null, 'Сайт можно открыть значком с домашнего экрана, как приложение.'),
@@ -264,7 +269,6 @@ export function settingsScreen(app) {
       'адреса → «На экран „Домой“»; «Открыть как веб-приложение» не выключайте.') : null,
     !install && android ? h('p', null, 'Меню браузера → «Добавить на главный экран».') : null,
   ];
-  // На айфоне его не поставить.
   var androidBlock = ios ? null : [
     h('div', { class: 'setting-sub' }, 'Приложение для Android'),
     h('p', null, 'Виджеты на домашнем экране, напоминания о парах и уведомления об отменах и заменах.'),
@@ -273,72 +277,77 @@ export function settingsScreen(app) {
       actionLink('Как поставить', REPO + '/blob/master/docs/install.md')),
   ];
 
-  var tabs = {
-    schedule: h('div', null,
-      section(teacherMode ? 'Преподаватель' : 'Группы и подгруппы', group),
-      section('Названия предметов', [
-        switchLine('Короткие названия предметов', app.shortSubjects(), app.setShortSubjects,
-          'Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы алгоритмизации ' +
-          'и программирования».'),
-        app.shortSubjects() || Object.keys(app.subjectShorts()).length ? [
-          actionButton('Таблица сокращений', function () { openSubjects(app); }, null, 'subject-table'),
-        ] : null,
-      ]),
-      section('Исходная таблица', [
-        // Дня нет в ответе (воскресенье, каникулы) — ссылка ведёт на ближайший
-        // следующий; у преподавателя — колонка группы первой пары, без пар —
-        // только строка дня (sheetLink).
-        h('p', null, 'Ваше устройство обращается к серверу каждый час и при каждом открытии, ' +
-          'забирая разобранные данные таблицы. Также можно открыть таблицу на своей группе и ' +
-          'текущем дне кнопкой ниже.'),
-        link ? actionLink('Открыть таблицу колледжа', link)
-          : actionButton('Открыть таблицу колледжа', function () { snackbar('Адрес таблицы ещё не получен от сервера'); }),
-      ])),
-    notifications: h('div', null, own ? notifications(app, teacherMode)
-      : section('Уведомления', h('p', null, 'Сначала выберите группу или себя в расписании.'))),
-    site: h('div', null,
-      section('Оформление', [
-        segmented([['Системная', 'system'], ['Тёмная', 'dark'], ['Светлая', 'light']], app.theme(), app.setTheme),
-        // «Vice» и «Стекло» вместе не работают: при включённой «Vice» плашки
-        // стекла нет, а его флаг в хранилище не трогается.
-        viceToggle(app),
-        viceActive(app.vice(), app.now()) ? null : glassToggle(app),
-        h('div', { class: 'appearance-options' },
-          switchLine('Компактный вид', app.compact(), app.setCompact,
-            'Тесные карточки: время и место с преподавателем в одну строку. ' +
-            'Включается сам, если экран у́же 360 px.')),
-      ]),
-      section('О сайте', [
-        h('p', null, 'Неофициальный сайт для студентов и преподавателей НГОК.'),
-        installBlock,
-        androidBlock,
-        h('div', { class: 'about-actions' },
-          actionLink('Новости в Telegram', 'https://t.me/kogda_para_news'),
-          actionLink('Новости во ВКонтакте', 'https://vk.com/kogda_para_nsk'),
-          actionLink('Написать автору', 'https://t.me/toomonn'),
-          actionButton([icon('share'), 'Поделиться'], share, null, 'share')),
-        h('details', { class: 'about-details' },
-          h('summary', null, 'Код и диагностика'),
+  return h('div', null,
+    section('Оформление', [
+      segmented([['Системная', 'system'], ['Тёмная', 'dark'], ['Светлая', 'light']], app.theme(), app.setTheme),
+      viceToggle(app),
+      glassToggle(app),
+      h('div', { class: 'appearance-options' },
+        switchLine('Компактный вид', app.compact(), app.setCompact,
+          'Тесные карточки: время и место с преподавателем в одну строку. ' +
+          'Включается сам, если экран у́же 360 px.')),
+    ]),
+    section('О сайте', [
+      h('p', null, 'Неофициальный сайт для студентов и преподавателей НГОК.'),
+      installBlock,
+      androidBlock,
+      h('div', { class: 'about-actions' },
+        actionLink('Новости в Telegram', 'https://t.me/kogda_para_news'),
+        actionLink('Новости во ВКонтакте', 'https://vk.com/kogda_para_nsk'),
+        actionLink('Написать автору', 'https://t.me/toomonn'),
+        actionButton([icon('share'), 'Поделиться'], share, null, 'share')),
+      h('div', { class: 'about-details' },
+        disclosure('Код и диагностика', 'site-diagnostics',
           h('div', { class: 'about-actions' },
             actionLink('Исходный код', REPO),
             actionLink('GitHub автора', 'https://github.com/tomon-one'),
-            actionButton('Сведения для отчёта', app.showReport, null, 'report'))),
-        h('p', { class: 'muted small' }, 'Версия ' + VERSION + (CHANNEL === 'tested' ? ' tested' : '') + ', сборка ' + build()),
-        h('p', { class: 'signature' }, 'Создано Tomon'),
-        h('p', { class: 'signature' }, 'Собрано задолго до рассвета'),
-      ])),
+            actionButton('Сведения для отчёта', app.showReport, null, 'report')))),
+      h('p', { class: 'muted small' }, 'Версия ' + VERSION + (CHANNEL === 'tested' ? ' tested' : '') + ', сборка ' + build()),
+      h('p', { class: 'signature' }, 'Создано Tomon'),
+      h('p', { class: 'signature' }, 'Собрано задолго до рассвета'),
+    ]));
+}
+
+function beforeFirstClass() {
+  return section('Перед первой парой', ['Во сколько выйти', 'Пропускать гимн'].map(function (label) {
+    return h('div', { class: 'upcoming-setting', 'aria-disabled': 'true' },
+      h('span', null, label), h('span', { class: 'upcoming-tag' }, 'скоро, 2027'));
+  }));
+}
+
+export function settingsScreen(app) {
+  var tabs = {
+    schedule: scheduleSettings,
+    notifications: function () {
+      return h('div', null, app.chosen() ? notifications(app, app.isTeacher())
+        : section('Уведомления', h('p', null, 'Сначала выберите группу или себя в расписании.')), beforeFirstClass());
+    },
+    site: siteSettings,
   };
-  var selected = app.state.settingsTab || 'schedule';
-  function showTab(tab) {
-    Object.keys(tabs).forEach(function (name) { tabs[name].hidden = name !== tab; });
-  }
-  showTab(selected);
+  var selected = get('settingsTab');
+  if (!Object.prototype.hasOwnProperty.call(tabs, selected)) selected = 'schedule';
+  var order = Object.keys(tabs);
+  var panes = {};
+  panes[selected] = tabs[selected](app);
+  var content = h('main', { class: 'content cards' }, panes[selected]);
   var navigation = segmented([
     ['Расписание', 'schedule'], ['Уведомления', 'notifications'], ['Сайт', 'site'],
   ], selected, function (tab) {
-    app.state.settingsTab = tab;
-    showTab(tab);
+    if (tab === selected) return;
+    var forward = order.indexOf(tab) > order.indexOf(selected);
+    panes[selected].hidden = true;
+    selected = tab;
+    set('settingsTab', tab);
+    if (!panes[tab]) {
+      panes[tab] = tabs[tab](app);
+      content.appendChild(panes[tab]);
+    }
+    var pane = panes[tab];
+    pane.hidden = false;
+    pane.classList.remove('settings-pane-forward', 'settings-pane-back');
+    fitLabels(pane);
     window.scrollTo(0, 0);
+    pane.classList.add(forward ? 'settings-pane-forward' : 'settings-pane-back');
   });
   navigation.setAttribute('aria-label', 'Разделы настроек');
   return h('div', { class: 'screen settings' },
@@ -347,5 +356,5 @@ export function settingsScreen(app) {
         h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Назад', onclick: app.back }, icon('back')),
         h('h1', { class: 'topbar-title' }, 'Настройки')),
       h('div', { class: 'content settings-tabs' }, navigation)),
-    h('main', { class: 'content cards' }, tabs.schedule, tabs.notifications, tabs.site));
+    content);
 }

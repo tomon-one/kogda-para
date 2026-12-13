@@ -438,7 +438,7 @@ test('закреплённые преподаватели — за исправ�
   store.set('pinnedTeachers', ['old', 'new']);
   store.set('pinnedGroups', ['gone']);
   server = healthy('G1', [['/v1/teacher/old?', [200, schedule('new', 'Новое', 'G1')]]]);
-  await repo.followRenamedPins([], [{ id: 'new', name: 'Новое' }]);
+  await repo.followRenamedPins([{ id: 'new', name: 'Новое' }]);
   assert.deepEqual(repo.pinned('teachers'), ['new']);
   assert.deepEqual(repo.pinned('groups'), ['gone'], 'группа осталась закреплённой — вернётся, будет видна');
   repo.togglePin('teachers', 'new');
@@ -687,4 +687,20 @@ test('разобранное расписание запоминается до 
   store.set('extras', [{ id: 'isp-2', name: 'ИСП-2' }]);
   store.set('extraSchedules', { 'isp-2': schedule('isp-2', 'ИСП-2', 'G2') });
   assert.deepEqual(repo.shown().groupNames, ['ИСП-1', 'ИСП-2']);
+});
+
+test('неполный ответ каталога сохраняет прежний список, корректный пустой обновляет его', async () => {
+  reset();
+  for (const [key, refresh] of [['groups', repo.freshGroups], ['teachers', repo.freshTeachers]]) {
+    const saved = [{ id: 'group', name: 'Рисунок' }];
+    store.set(key, saved);
+    for (const bad of [{}, { [key]: {} }, { [key]: [null] }]) {
+      server = () => [200, bad];
+      assert.deepEqual(await refresh(), {});
+      assert.deepEqual(store.get(key), saved);
+    }
+    server = () => [200, { [key]: [] }];
+    assert.deepEqual(await refresh(), { list: [] });
+    assert.deepEqual(store.get(key), []);
+  }
 });

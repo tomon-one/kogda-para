@@ -440,7 +440,7 @@ def push_key(request: Request) -> Response:
     push = request.app.state.push
     if not push.enabled:
         return _error(404, "уведомления сайта не настроены")
-    return _json_response(request, {"v": 1, "key": push.vapid.public}, cache=False)
+    return _json_response(request, {"v": 1, "key": push.vapid.public, "extraGone": True}, cache=False)
 
 
 @router.post("/v1/push/subscribe")
@@ -467,11 +467,12 @@ async def push_subscribe(request: Request) -> Response:
             bool(index and (sub["id"] in index.names or sub["id"] in index.aliases))
             or store.known_teacher(sub["id"]) is not None
         )
-    if not known:
-        return _error(404, "группа не найдена" if sub["kind"] == "group" else "преподаватель не найден")
     # Запись push.json — на диск, целиком: в потоке, а не в цикле событий,
     # иначе на тысячах подписок каждый запрос держал бы все остальные.
-    if not await run_in_threadpool(push.subscribe, sub, _today()):
+    saved = await run_in_threadpool(push.subscribe, sub, _today(), known=known)
+    if saved is None:
+        return _error(404, "группа не найдена" if sub["kind"] == "group" else "преподаватель не найден")
+    if not saved:
         return _error(503, "подписок слишком много")
     return Response(status_code=204)
 

@@ -65,9 +65,9 @@ export function actionButton(label, onClick, cls, key, spoken) {
 }
 
 /** Ссылка, которая выглядит как кнопка: переход — настоящей ссылкой, без window.open. */
-export function actionLink(label, href, cls) {
+export function actionLink(label, href, cls, key) {
   return h('a', {
-    class: 'action' + (cls ? ' ' + cls : ''), href: href,
+    class: 'action' + (cls ? ' ' + cls : ''), href: href, 'data-key': key,
     target: '_blank', rel: 'noopener noreferrer',
   }, label);
 }
@@ -76,12 +76,22 @@ export function externalLink(label, href, cls) {
   return h('a', { class: cls || 'link', href: href, target: '_blank', rel: 'noopener noreferrer' }, label);
 }
 
-/** Карточка с заголовком — раздел настроек. */
 export function section(title, body) {
   return h('section', { class: 'card' }, h('h2', { class: 'card-title' }, title), body);
 }
 
-// ——— плашка внизу экрана ———
+
+export function disclosure(label, id, body) {
+  var panel = h('div', { class: 'disclosure-panel', id: id, inert: true }, body);
+  var button = h('button', { type: 'button', class: 'disclosure-toggle',
+    'aria-expanded': 'false', 'aria-controls': id, onclick: function () {
+      var opening = button.getAttribute('aria-expanded') === 'false';
+      button.setAttribute('aria-expanded', String(opening));
+      if (opening) panel.removeAttribute('inert');
+      else panel.setAttribute('inert', '');
+    } }, label);
+  return [button, panel];
+}
 
 var snackTimer = null;
 
@@ -99,7 +109,6 @@ export function snackbar(text) {
   }, 4000);
 }
 
-// ——— окно поверх страницы ———
 
 var openDialog = null;
 
@@ -111,17 +120,13 @@ function setBackground(hidden) {
   else app.removeAttribute('aria-hidden');
 }
 
-// Надпись кнопки — в одну строку (кнопки одной высоты и ширины), а не
-// влезла — мельчает, но не ниже 10 px: многоточие прятало бы смысл («Си… /
-// Тё…»); как FIT в Controls.kt. Тесно и в 10 px (текст
-// 200 % на узком экране) — кнопка в две строки, переключатель — столбиком,
-// у вкладки — узкие поля.
-var FIT = '.action, .segment, .primary-button, .text-button, .tab-label, .rooms .chip';
+// На узком экране сначала ужимаем поля вкладки и шрифт, затем разрешаем перенос.
+var FIT = '.action:not(.natural-action), .primary-button, .text-button, .tab-label, .rooms .chip';
 var FIT_MIN_PX = 10;
 
 export function fitLabels(container) {
-  var squeezed = container.querySelectorAll('.fit-stack, .fit-tight');
-  for (var j = 0; j < squeezed.length; j++) squeezed[j].classList.remove('fit-stack', 'fit-tight');
+  var squeezed = container.querySelectorAll('.fit-tight');
+  for (var j = 0; j < squeezed.length; j++) squeezed[j].classList.remove('fit-tight');
   var nodes = container.querySelectorAll(FIT);
   for (var i = 0; i < nodes.length; i++) {
     nodes[i].style.fontSize = '';
@@ -129,18 +134,8 @@ export function fitLabels(container) {
   }
   for (i = 0; i < nodes.length; i++) {
     var el = nodes[i];
+    if (!el.getClientRects().length || el.closest('.about-actions')) continue;
     if (shrink(el)) continue;
-    var row = el.classList.contains('segment') ? el.parentNode : null;
-    if (row && !row.classList.contains('fit-stack')) {
-      // Столбиком сегменты шире ряда — подогнать заново весь ряд.
-      row.classList.add('fit-stack');
-      var segments = row.querySelectorAll('.segment');
-      for (var k = 0; k < segments.length; k++) {
-        segments[k].style.fontSize = '';
-        shrink(segments[k]);
-      }
-      continue;
-    }
     var tab = el.classList.contains('tab-label') ? el.parentNode : null;
     if (tab) {
       tab.classList.add('fit-tight');
@@ -186,6 +181,7 @@ export function closeDialog() {
   openDialog = null;
   document.removeEventListener('keydown', d.onKey);
   d.el.classList.add('closing');
+  d.el.setAttribute('inert', '');
   setTimeout(function () {
     if (d.el.parentNode) d.el.parentNode.removeChild(d.el);
   }, 150);
@@ -193,7 +189,9 @@ export function closeDialog() {
   setBackground(false);
   var target = d.restore && document.body.contains(d.restore) ? d.restore
     : d.restoreKey ? document.querySelector('[data-key="' + d.restoreKey + '"]') : null;
-  if (target && target.focus) target.focus();
+  if (target && target.focus) {
+    try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+  }
 }
 
 /**
@@ -257,7 +255,6 @@ export function dialog(title, body, buttons, opts) {
   return card;
 }
 
-// ——— буфер обмена ———
 
 /** Скопировать текст; обещание true — вышло. */
 export function copyText(text) {
@@ -287,7 +284,6 @@ function copyFallback(text) {
   return ok;
 }
 
-/** Сайт открыт значком с домашнего экрана, а не во вкладке браузера. */
 export function standalone() {
   return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
     navigator.standalone === true;
@@ -317,7 +313,6 @@ export function isIos() {
   return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
 }
 
-/** Айпад: тексты для iOS говорят «айпад», а не «айфон». */
 export function isIpad() {
   var ua = navigator.userAgent || '';
   return /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
@@ -368,12 +363,10 @@ export function loadSectionView(name) {
   return entry.pending;
 }
 
-/** Почему не пришли данные раздела. */
 export function failureText(why) {
   return why === 'server' ? 'Сервер не смог их отдать. Повторите позже.' : 'Нет связи с сервером. Проверьте интернет.';
 }
 
-/** Крутилка, пока раздел грузится; чтец экрана говорит «Загрузка». */
 export function spinner() {
   return h('div', { class: 'centered' }, h('div', { class: 'spinner', role: 'progressbar', 'aria-label': 'Загрузка' }));
 }

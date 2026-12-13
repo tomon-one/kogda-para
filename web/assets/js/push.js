@@ -15,8 +15,6 @@ var TIMEOUT_MS = 30000;
 var RESYNC_MS = 24 * 60 * 60 * 1000;
 // Ключ службы сверяется не чаще раза в час: меняет его только автор.
 var KEY_CHECK_MS = 60 * 60 * 1000;
-// Куда вести нажатие на уведомление: корень или /tested/.
-var SITE = store.CHANNEL === 'tested' ? 'tested' : 'main';
 
 export var REMIND_CHOICES = [10, 15, 20, 30, 45, 60, 90, 120, 180, 240];
 
@@ -69,6 +67,11 @@ export function choice() {
 export function enabled() {
   var c = choice();
   return c.changes || c.remind > 0 || c.digest > 0;
+}
+
+export function extraGoneEnabled() {
+  var saved = store.get(KEY);
+  return !!(saved && saved.extraGone);
 }
 
 /** Границы вечерней сводки — те же, что у службы (push/digest.py). */
@@ -158,7 +161,7 @@ function askPermission() {
  * getRegistration отдаёт регистрацию основного сайта (scope /): подписка с
  * неё — подписка основного сайта, и служба переписала бы её на выбор tested.
  */
-function ownRegistration() {
+export function ownRegistration() {
   var scope = new URL('./', location.href).href;
   return navigator.serviceWorker.getRegistration().then(function (registration) {
     return registration && registration.scope === scope ? registration : null;
@@ -188,6 +191,7 @@ function keyBytes(text) {
 function subscription(registration) {
   return request('/v1/push/key').then(function (body) {
     var key = body.key;
+    var extraGone = body.extraGone === true;
     store.set('pushKeyAt', Date.now());
     var saved = store.get(KEY);
     return registration.pushManager.getSubscription().then(function (current) {
@@ -196,9 +200,9 @@ function subscription(registration) {
       }
       return current;
     }).then(function (current) {
-      if (current) return { sub: current, key: key };
+      if (current) return { sub: current, key: key, extraGone: extraGone };
       return registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) })
-        .then(function (sub) { return { sub: sub, key: key }; });
+        .then(function (sub) { return { sub: sub, key: key, extraGone: extraGone }; });
     });
   });
 }
@@ -250,15 +254,17 @@ function subscribe(next, who, permission) {
       keys: json.keys,
       kind: who.kind,
       id: who.id,
+      extras: found.extraGone ? who.extras || {} : undefined,
       changes: !!next.changes,
       remind: next.remind || 0,
       digest: next.digest || 0,
-      site: SITE,
+      site: store.CHANNEL,
     }).then(function () {
       store.set(KEY, {
         changes: !!next.changes, remind: next.remind || 0, last: next.remind || lastRemind(),
         digest: next.digest || 0, lastDigest: next.digest || lastDigest(),
-        kind: who.kind, id: who.id, key: found.key, site: SITE, sent: Date.now(),
+        kind: who.kind, id: who.id, extras: who.extras || {}, extraGone: found.extraGone,
+        key: found.key, site: store.CHANNEL, sent: Date.now(),
         endpoint: json.endpoint,
       });
       return choice();
@@ -271,14 +277,19 @@ var REMOVE_KEY = 'push-remove';
 /** Выключить: отписать браузер и стереть запись у службы. */
 export function disable() {
   return serial(function () {
+    var previous = store.get(KEY);
     // Минуты и время сводки — помнить для следующего включения.
     store.set(KEY, { last: lastRemind(), lastDigest: lastDigest() });
-    if (!supported()) return choice();
-    return ownRegistration().then(function (registration) {
-      return registration ? registration.pushManager.getSubscription() : null;
-    }).then(function (sub) {
-      if (!sub) return null;
-      var endpoint = sub.endpoint;
+    var active = supported() ? navigator.serviceWorker.getRegistration().then(function (registration) {
+      if (!registration) return null;
+      if (registration.scope !== new URL('./', location.href).href) return false;
+      return registration.pushManager.getSubscription();
+    }).catch(function () { return null; }) : Promise.resolve(null);
+    return active.then(function (sub) {
+      if (sub === false) return null;
+      var endpoint = sub ? sub.endpoint : (previous && previous.endpoint) || store.get(REMOVE_KEY);
+      if (!endpoint) return null;
+      store.set(REMOVE_KEY, endpoint);
       // Сначала служба, потом браузер: отписанный браузер служба и так узнает
       // по ответу 410, но не сразу. Не дошло (нет сети, 429) — повторить при
       // следующем открытии: обещано «выключите — запись сотрётся».
@@ -286,7 +297,7 @@ export function disable() {
         store.remove(REMOVE_KEY);
       }, function () {
         store.set(REMOVE_KEY, endpoint);
-      }).then(function () { return sub.unsubscribe(); });
+      }).then(function () { return sub ? sub.unsubscribe() : null; });
     }).then(function () { return choice(); }, function () { return choice(); });
   });
 }
@@ -303,10 +314,15 @@ function retryRemove() {
   }, function () { /* в другой раз */ });
 }
 
+function selectionDiffers(saved, who) {
+  return saved.kind !== who.kind || saved.id !== who.id ||
+    JSON.stringify(saved.extras || {}) !== JSON.stringify(who.extras || {});
+}
+
 /** Выбор сменился, а служба о нём ещё не знает: пересылка не прошла. */
 export function behind(who) {
   var saved = store.get(KEY);
-  return !!(saved && enabled() && who && (saved.kind !== who.kind || saved.id !== who.id));
+  return !!(saved && enabled() && who && selectionDiffers(saved, who));
 }
 
 /**
@@ -315,13 +331,17 @@ export function behind(who) {
  * 'failed' — не вышло (страница повторит).
  */
 export function sync(who) {
+  return serial(function () { return syncSubscription(who); });
+}
+
+function syncSubscription(who) {
   retryRemove();
   var saved = store.get(KEY);
   if (!saved || !enabled() || !who) return Promise.resolve(false);
   if (blocker()) return Promise.resolve(false);
   if (Notification.permission !== 'granted') return Promise.resolve(false);
   // Прежние подписки не знали сайта — переслать сразу.
-  var moved = saved.kind !== who.kind || saved.id !== who.id || saved.site !== SITE;
+  var moved = saved.site !== store.CHANNEL || selectionDiffers(saved, who);
   var due = moved || Date.now() - (saved.sent || 0) >= RESYNC_MS;
   // Браузер сменил подписку сам, а перенос у службы не вышел (прежней записи
   // уже не было) — адрес не тот, что записан: переслать сразу.
@@ -330,17 +350,18 @@ export function sync(who) {
   }).then(function (sub) {
     return !sub || !saved.endpoint || sub.endpoint !== saved.endpoint;
   }, function () { return false; });
-  // Служба сменила ключ — прежняя подписка мертва, а выключатели «включено»:
-  // подписаться заново сразу, не дожидаясь суточной пересылки.
+  // При смене ключа или появлении поддержки дополнительных групп обновляем
+  // подписку сразу, не дожидаясь суточной пересылки.
   var rekeyed = changed.then(function (differs) {
     if (due || differs || !saved.key || Date.now() - (store.get('pushKeyAt') || 0) < KEY_CHECK_MS) return differs;
     return request('/v1/push/key').then(function (body) {
       store.set('pushKeyAt', Date.now());
-      return body.key !== saved.key;
+      return body.key !== saved.key || (body.extraGone === true) !== !!saved.extraGone;
     }, function () { return false; });
   });
   return rekeyed.then(function (differs) {
     if (!due && !differs) return false;
-    return update(choice(), who).then(function () { return true; }, function () { return 'failed'; });
+    return subscribe(choice(), who, Promise.resolve(Notification.permission))
+      .then(function () { return true; }, function () { return 'failed'; });
   });
 }

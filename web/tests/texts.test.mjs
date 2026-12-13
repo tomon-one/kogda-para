@@ -30,16 +30,17 @@ test('оформление: описания «Стекла», компактн�
   assert.ok(settings.includes('app.shortSubjects() || Object.keys(app.subjectShorts()).length ? ['));
 });
 
-test('настройки: группы и исходная таблица находятся во вкладке «Расписание»', () => {
+test('настройки: во вкладке «Расписание» исходная таблица стоит перед группами', () => {
   const settings = source('assets/js/ui/settings.js');
   assert.ok(settings.includes("'Группы и подгруппы'"));
   assert.ok(!settings.includes("'Моя группа'"));
   const data = settings.indexOf("section('Исходная таблица'");
   const groups = settings.indexOf("'Группы и подгруппы'");
   assert.ok(data >= 0 && groups >= 0);
-  const page = settings.indexOf("schedule: h('div'");
-  const next = settings.indexOf("notifications: h('div'");
-  assert.ok(page < groups && groups < data && data < next);
+  const page = settings.indexOf("return h('div', { class: 'schedule-settings'");
+  const next = settings.indexOf("function siteSettings(");
+  assert.ok(page >= 0 && page < data && data < groups && groups < next);
+  assert.ok(!settings.includes('Подписи у пар'));
   // У кнопки с карандашом есть подпись для чтеца.
   assert.ok(settings.includes("'Сменить основную группу'"));
   // Раздел про таблицу — одна фраза и кнопка; прежних абзацев в нём нет.
@@ -59,10 +60,10 @@ test('уведомления: пояснения видны и с выключе
   const digest = push.indexOf("'Первая пара завтрашнего дня.'");
   const changes = push.indexOf("'Отмены и замены на сегодня и завтра.'");
   assert.ok(remind >= 0 && changes >= 0);
-  // Пояснение напоминания — до выключателя минут, а не внутри его условия.
-  assert.ok(remind < push.indexOf('if (now.remind > 0)'));
+  // Пояснение остаётся у выключателя, вне сворачиваемого выбора времени.
+  assert.ok(remind < push.indexOf("timing('push-remind-timing'"));
   // Сводка и изменения — без обещаний, которых служба не держит.
-  assert.ok(digest >= 0 && digest < push.indexOf('if (now.digest > 0)'));
+  assert.ok(digest >= 0 && digest < push.indexOf("timing('push-digest-timing'"));
   assert.ok(!push.includes('В субботу вечером не приходит'));
   assert.ok(!push.includes('нет пар — молчит'));
   assert.ok(!push.includes('С 22:00 до 7:00'));

@@ -21,6 +21,7 @@ PUSH_HOSTS = (
 PUSH_SUFFIXES = (".notify.windows.com", ".push.apple.com")
 
 MAX_ENDPOINT = 1024
+MAX_EXTRAS = 5
 # Как «За сколько предупредить» в приложении: от 10 минут до 4 часов.
 REMIND_MIN, REMIND_MAX = 10, 240
 
@@ -69,6 +70,13 @@ def parse_subscription(body: object) -> dict:
     if kind not in ("group", "teacher") or not isinstance(subject, str) or not subject \
             or len(subject) > 200:
         raise BadSubscription("чьё расписание — kind group|teacher и id")
+    extras = body.get("extras", {})
+    if not isinstance(extras, dict) or len(extras) > MAX_EXTRAS or (extras and kind != "group"):
+        raise BadSubscription("extras — до пяти добавленных групп студента")
+    if any(not isinstance(group_id, str) or not group_id or len(group_id) > 200 or not group_id.isprintable()
+           or group_id == subject or not isinstance(name, str) or not name.strip()
+           or len(name) > 200 or not name.isprintable() for group_id, name in extras.items()):
+        raise BadSubscription("extras — id и названия добавленных групп")
     remind = body.get("remind", 0)
     if isinstance(remind, bool) or not isinstance(remind, int) \
             or not (remind == 0 or REMIND_MIN <= remind <= REMIND_MAX):
@@ -91,6 +99,7 @@ def parse_subscription(body: object) -> dict:
         "auth": webpush.b64encode(auth),
         "kind": kind,
         "id": subject,
+        "extras": extras,
         "changes": changes_on,
         "remind": remind,
         "digest": digest,

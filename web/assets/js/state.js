@@ -50,6 +50,7 @@ export var state = {
   spinning: false,
   spinningDown: false,
   flashAt: 0,
+  comparisonAt: 0,
   /** Почему не загрузились пересдачи ('retakes') и аудитории дня ('rooms:<день>'): 'server' или 'net'. */
   failedBy: {},
 };

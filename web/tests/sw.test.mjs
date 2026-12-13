@@ -61,7 +61,7 @@ function worker() {
     });
     return !intercepted;
   }
-  return { shown, opened, posted, push, click, passesThrough, live: () => shown.filter((n) => !n.closed) };
+  return { registration: self.registration, shown, opened, posted, push, click, passesThrough, live: () => shown.filter((n) => !n.closed) };
 }
 
 function changes(lines, who) {
@@ -118,6 +118,36 @@ test('напоминание о паре, которую отменили или
   assert.deepEqual(w.live().map((n) => n.tag), ['changes']);
 });
 
+test('обработка push остаётся активной до закрытия напоминания об отмене', async () => {
+  const w = worker();
+  await w.push({ t: 'lesson', n: 2, end: Date.now() + 3600000, title: 'Химия' });
+  const read = w.registration.getNotifications;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let delayed = false;
+  w.registration.getNotifications = (options) => {
+    if (options.tag !== 'lesson' || delayed) return read(options);
+    delayed = true;
+    return gate.then(() => read(options));
+  };
+  let finished = false;
+  const done = w.push(changes([[TODAY, 'отменили 2 пару: Химия']], 'group:a')).then(() => { finished = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delayed, true);
+  assert.equal(finished, false);
+  release();
+  await done;
+  assert.deepEqual(w.live().map((n) => n.tag), ['changes']);
+});
+
+test('датированная строка об удалении ссылки закрывает прежнюю кнопку «Войти»', async () => {
+  const w = worker();
+  await w.push({ t: 'lesson', title: '10:40 — Химия', body: 'Онлайн', n: 2,
+    join: 'https://my.mts-link.ru/example', end: Date.now() + 3600000 });
+  await w.push(changes([[TODAY, 'пн, 14 декабря: у 2 пары убрали ссылку']], 'group:a'));
+  assert.deepEqual(w.live().map((n) => n.tag), ['changes']);
+});
+
 test('напоминание висит, если изменилось не то, что в нём: добавилась группа, правка одной половинки', async () => {
   const w = worker();
   await w.push({ t: 'lesson', title: '10:40 — Химия', body: 'Каб. 102', n: 2, end: Date.now() + 3600000 });
@@ -147,6 +177,16 @@ test('«выберите заново» открывает сайт с подс�
   await other.push({ t: 'hello', title: 'Уведомления включены', body: '' });
   await other.click(other.live()[0]);
   assert.deepEqual(other.opened, [SCOPE]);
+});
+
+test('пропажа добавленной группы открывает расписание без отметки о пропаже основной', async () => {
+  const w = worker();
+  const title = 'Группы ИСП-924/2 сейчас нет в таблице';
+  await w.push({ notification: { title, data: { t: 'extras-gone' } } });
+  assert.equal(w.live()[0].title, title);
+  assert.equal(w.live()[0].tag, 'extras-gone');
+  await w.click(w.live()[0]);
+  assert.deepEqual(w.opened, [SCOPE]);
 });
 
 // Картинка дня — ответ службы со своим кэшем и ETag: воркер её не держит,

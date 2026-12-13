@@ -14,7 +14,7 @@ import { render, focusKey, measureHead } from './render.js';
 import { parseRoute, go, back, home, onRoute, stepsNow, routeNeedsLists } from './route.js';
 import { emptyList, loadLists, loadRetakes, loadRooms, refresh } from './data.js';
 import { mixedBuild } from './version.js';
-import { applyCompact, applyTheme, closeReminders, closeStaleChanges, checkWorkerUpdate, compactView, countOpen, countReturn, registerWorker, testNotice, workerUpdated } from './site.js';
+import { applyCompact, applyTheme, changeTheme, closeReminders, closeStaleChanges, checkWorkerUpdate, compactView, countOpen, countReturn, registerWorker, testNotice, workerUpdated } from './site.js';
 
 var installEvent = null;
 var reportPending = false;
@@ -39,16 +39,10 @@ Object.assign(app, {
   gone: repo.gone,
   goneSuspected: repo.goneSuspected,
   pinned: repo.pinned,
-  now: function () { return collegeNow(); },
-  scrollTarget: function () { return repo.openingDate(); },
-  togglePin: function (kind, id) { repo.togglePin(kind, id); },
+  now: collegeNow,
+  scrollTarget: repo.openingDate,
+  togglePin: repo.togglePin,
   theme: function () { return store.get('theme') || 'system'; },
-  /** Подписи выбранных групп у пар: названиями (по умолчанию) или номерами. */
-  groupsByName: function () { return store.get('groupLabels') !== 'numbers'; },
-  setGroupsByName: function (byName) {
-    store.set('groupLabels', byName ? 'names' : 'numbers');
-    render();
-  },
   /** Короткие названия предметов; по умолчанию полные. */
   shortSubjects: function () { return store.get('shortSubjects') === true; },
   setShortSubjects: function (on) {
@@ -67,9 +61,9 @@ Object.assign(app, {
     store.set('subjectShorts', map);
   },
   setTheme: function (theme) {
+    if (app.theme() === theme) return;
     store.set('theme', theme);
-    // Без перестройки экрана: цвета меняются сразу.
-    applyTheme();
+    changeTheme();
   },
   /** Тесные карточки: время одной строкой. Сам — на узком экране. */
   compact: compactView,
@@ -77,19 +71,19 @@ Object.assign(app, {
     store.set('compact', on);
     applyCompact();
   },
-  /** «Стекло» (beta): свет за страницей и матовые полосы (glass.css). */
+  /** «Стекло»: свет за страницей и матовые полосы (glass.css). */
   glass: function () { return store.get('glass') === true; },
   setGlass: function (on) {
     store.set('glass', on);
-    applyTheme();
+    if (on) store.set('vice', false);
+    changeTheme();
   },
   /** «Vice»: закат вместо обычных цветов (vice.css), до 1 января 2027. */
   vice: function () { return store.get('vice') === true; },
   setVice: function (on) {
     store.set('vice', on);
-    applyTheme();
-    // Плашка «Стекла» при включённой «Vice» не показывается — перестроить настройки.
-    render();
+    if (on) store.set('glass', false);
+    changeTheme();
   },
   installPrompt: function () { return installEvent; },
   install: function () {
@@ -130,6 +124,7 @@ Object.assign(app, {
   /** Подгруппа своей группы из строки «Добавить» — остаёмся в настройках. */
   addExtras: function (groups) {
     repo.addExtras(groups);
+    syncPush(true);
     render();
     // Фокус — на «Убрать» той же группы: кнопка «Добавить» исчезла, и фокус
     // упал бы на body.
@@ -141,6 +136,7 @@ Object.assign(app, {
     var at = list.map(function (g) { return g.id; }).indexOf(id);
     var next = list[at + 1] || list[at - 1];
     repo.removeExtra(id);
+    syncPush(true);
     render();
     // На соседнюю «Убрать» или на «Добавить другую группу».
     focusKey(next ? 'remove:' + next.id : 'add-group');
@@ -148,9 +144,10 @@ Object.assign(app, {
   tally: function () { return store.get('tally') || { opens: 0, since: 0 }; },
   channelSeen: function () { return !!store.get('channelSeen'); },
   setChannelSeen: function () { store.set('channelSeen', 1); render(); },
-  render: function () { render(); },
+  render: render,
   pushBlocker: push.blocker,
   pushBehind: function () { return push.behind(pushSubject()); },
+  syncPush: syncPush,
   pushChoice: push.choice,
   pushIntended: push.intended,
   pushEnabled: push.enabled,
@@ -158,7 +155,9 @@ Object.assign(app, {
   setPush: function (next) {
     var who = pushSubject();
     if (!who) return;
-    push.update(next, who).then(function () {
+    var saving = push.update(next, who);
+    render();
+    saving.then(function () {
       render();
     }, function (error) {
       snackbar(PUSH_FAILS[error && error.reason] || 'Браузер не дал подписаться на уведомления');
@@ -178,6 +177,7 @@ var PUSH_FAILS = {
 
 var pushRetry = null;
 var pushTries = 0;
+var pushSyncRun = 0;
 
 /**
  * Служба должна знать нынешнюю подписку и группу. Не вышло — повторить через
@@ -187,7 +187,9 @@ var pushTries = 0;
 function syncPush(again) {
   clearTimeout(pushRetry);
   if (again) pushTries = 0;
+  var run = ++pushSyncRun;
   push.sync(pushSubject()).then(function (result) {
+    if (run !== pushSyncRun) return;
     if (result !== 'failed') {
       pushTries = 0;
       // Строка «сервер ещё не знает» в настройках — убрать.
@@ -199,15 +201,21 @@ function syncPush(again) {
   });
 }
 
-/** Чьё расписание присылать: своя группа или сам преподаватель. */
+/** Своя группа или преподаватель и группы, для которых отслеживается пропажа. */
 function pushSubject() {
   var own = repo.chosen();
-  return own ? { kind: repo.isTeacher() ? 'teacher' : 'group', id: own.id } : null;
+  if (!own) return null;
+  var extras = Object.create(null);
+  repo.extras().forEach(function (group) {
+    extras[group.id] = (group.name || group.id).replace(/\s+/g, ' ').trim() || group.id;
+  });
+  return { kind: repo.isTeacher() ? 'teacher' : 'group', id: own.id, extras: extras };
 }
 
 function pick(mode, row) {
   if (mode === 'extra') {
     repo.addExtras([row]);
+    syncPush(true);
     // В настройки — шагом назад, а не новой записью: иначе «назад» оттуда
     // снова открыл бы настройки.
     if (app.route.screen === 'pick' && stepsNow() > 0) back();
@@ -215,10 +223,11 @@ function pick(mode, row) {
     else render();
   } else {
     var before = repo.chosen();
+    var wasTeacher = repo.isTeacher();
     if (mode === 'self') repo.selectSelf(row);
     else repo.selectGroup(row);
     // Напоминание о паре прежней группы — прочь.
-    if (before && before.id !== row.id) closeReminders();
+    if (before && (before.id !== row.id || wasTeacher !== repo.isTeacher())) closeReminders();
     state.wanted = OPENING;
     // Уведомления — о новой своей группе, а не о прежней.
     pushTries = 0;
@@ -246,7 +255,7 @@ function clockKey() {
 function clockKeyOf() {
   var now = collegeNow();
   var schedule = repo.saved();
-  var bells = bellsOn(schedule || (state.other && state.other.schedule), now.date);
+  var bells = bellsOn((app.route.id && state.other && state.other.schedule) || schedule, now.date);
   var passed = 0;
   Object.keys(bells).forEach(function (n) {
     (bells[n] || []).forEach(function (t) {
@@ -276,7 +285,7 @@ function tick() {
     // Новые сутки — снова к сегодняшнему дню и за свежим окном.
     lastDate = date;
     state.wanted = date;
-    // «Vice» истекает по часам колледжа: снять её (и вернуть «Стекло») на месте.
+    // «Vice» истекает по часам колледжа.
     applyTheme();
     refresh(false, false);
     closeStaleChanges(date);
@@ -289,8 +298,8 @@ setInterval(tick, 10000);
 // Раз в час, пока страница открыта, — как фоновое обновление у приложения.
 setInterval(function () {
   if (document.visibilityState !== 'hidden') refresh(false, false);
-  // Смена группы так и не дошла до службы — пробовать снова.
-  if (push.behind(pushSubject())) syncPush(true);
+  // Сверить выбор, ключ и возможности службы, пока страница открыта.
+  if (push.enabled()) syncPush(true);
 }, 60 * 60 * 1000);
 
 document.addEventListener('visibilitychange', function () {
@@ -316,6 +325,7 @@ window.addEventListener('offline', tick);
 window.addEventListener('online', function () {
   tick();
   refresh(false, false);
+  if (push.behind(pushSubject())) syncPush(true);
 });
 
 // Поворот, увеличение текста в браузере — надписи кнопок подгоняются заново.
@@ -375,7 +385,7 @@ countOpen();
 // К сегодняшнему дню и на первом заходе, а не только при смене экрана, иначе
 // наверху стоял бы понедельник.
 // «?day=2026-11-19» — адрес из нажатой сводки: открываем тот день, о котором она.
-var askedDay = new URLSearchParams(location.search).get('day');
+var askedDay = noticeQuery.get('day');
 state.wanted = /^\d{4}-\d{2}-\d{2}$/.test(askedDay || '') ? askedDay : repo.openingDate();
 if (repo.cachedGroups().length) state.groups = repo.cachedGroups();
 if (repo.cachedTeachers().length) state.teachers = repo.cachedTeachers();

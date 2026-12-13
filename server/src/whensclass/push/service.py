@@ -5,9 +5,9 @@
 через службу рассылки браузера (Web Push). Правила — как в приложении
 (changes.py).
 
-Что хранится: адрес подписки браузера и два его ключа, чьё расписание (группа
-или преподаватель), что присылать, какой сайт, дата последней пересылки
-подписки, дата первой доставки и дата уведомления «нет в таблице». Больше
+Что хранится: адрес подписки браузера и два его ключа, основная и добавленные
+группы или преподаватель, что присылать, какой сайт, дата последней пересылки
+подписки, дата первой доставки и отметки уведомления «нет в таблице». Больше
 ничего — ни адреса человека, ни браузера. Выключил уведомления — запись
 стёрта; служба рассылки ответила, что подписки нет, — тоже.
 """
@@ -33,6 +33,7 @@ from .delivery import MAX_PENDING_RETRIES, TIMEOUT, Delivery, Job, _Delayed
 from .messages import (
     changes_message,
     changes_ttl,
+    extras_gone_message,
     gone_message,
     message,
     welcome_text,
@@ -122,17 +123,22 @@ class Push(Delivery, Quiet, Reminders):
         except OSError as exc:
             log.error("подписки уведомлений не записались: %s", exc)
 
-    def subscribe(self, sub: dict, today: dt.date) -> bool:
-        """Записать или заменить подписку. False — мест нет.
+    def subscribe(self, sub: dict, today: dt.date, *, known: bool = True) -> bool | None:
+        """Записать или заменить подписку. False — мест нет, None — неизвестный выбор.
 
         Новый адрес — сразу «Уведомления включены»: человек видит, что они
         доходят, а не ждёт первой отмены пары.
         """
         with self._lock:
+            old = self._subs.get(sub["endpoint"])
+            same_subject = old is not None and (old["kind"], old["id"]) == (sub["kind"], sub["id"])
+            # Если основная группа пропала, её подписка ещё действует.
+            # Изменения списка дополнительных групп должны доходить и в это время.
+            if not known and not same_subject:
+                return None
             if not sub["changes"] and not sub["remind"] and not sub.get("digest"):
                 self.unsubscribe(sub["endpoint"])
                 return True
-            old = self._subs.get(sub["endpoint"])
             new = old is None
             if new and len(self._subs) >= MAX_SUBSCRIPTIONS and not self._evict_undelivered():
                 return False
@@ -144,8 +150,10 @@ class Push(Delivery, Quiet, Reminders):
                 record["ok"] = old["ok"]
             # И отметка «нет в таблице» о том же выборе: иначе «выберите
             # заново» приходило бы после каждой пересылки.
-            if old is not None and old.get("gone") and (old["kind"], old["id"]) == (sub["kind"], sub["id"]):
+            if same_subject and old.get("gone"):
                 record["gone"] = old["gone"]
+            if old is not None and old.get("extras_gone") and sub.get("extras"):
+                record["extras_gone"] = sorted(set(old["extras_gone"]) & sub["extras"].keys())
             self._subs[sub["endpoint"]] = record
             self._save()
         # В журнал — служба рассылки и выбор, без адреса и группы: по ним
@@ -233,17 +241,33 @@ class Push(Delivery, Quiet, Reminders):
         стёрта."""
         now = time.monotonic()
         subs = self._snapshot_subs()
+        groups = {g.id for g in snapshot.groups}
         keys = {(s["kind"], s["id"]) for s in subs}
+        keys.update(("group", group_id) for s in subs for group_id in s.get("extras", {}))
         payload_for = self._payload_for(snapshot, teachers, today)
-        gone = {key for key in keys if payload_for(key) is None}
+        gone = {key for key in keys if key[0] == "group" and key[1] not in groups}
+        gone.update(key for key in keys if key[0] == "teacher" and payload_for(key) is None)
         self._missing = {key: self._missing.get(key, now) for key in gone}
         notices, drop, changed = [], [], False
         with self._lock:
             for sub in subs:
                 key = (sub["kind"], sub["id"])
                 record = self._subs.get(sub["endpoint"])
-                if record is None:
+                # Подписку могли заменить после того, как взяли список.
+                if record is not sub:
                     continue
+                extras = record.get("extras", {})
+                told = set(record.get("extras_gone", ()))
+                missing = {gid for gid in extras if ("group", gid) in gone}
+                ready = {gid for gid in missing if now - self._missing["group", gid] >= GONE_NOTICE_AFTER}
+                new = ready - told
+                told_now = (told & missing) | new
+                if told_now != told:
+                    record["extras_gone"] = sorted(told_now)
+                    changed = True
+                if new:
+                    names = [name for gid, name in extras.items() if gid in new]
+                    notices.append(Job(record, extras_gone_message(record, names), 7 * 86400))
                 if key not in gone:
                     if record.pop("gone", None) is not None:
                         changed = True

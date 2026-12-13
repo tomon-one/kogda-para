@@ -54,6 +54,9 @@ def test_subscription_parsed_and_checked():
     sub = subscription.parse_subscription(_body())
     assert sub["kind"] == "group" and sub["remind"] == 20 and sub["changes"] is True
     assert sub["digest"] == 0
+    assert sub["extras"] == {}
+    extras = {"isp-924-2": "ИСП-924/2"}
+    assert subscription.parse_subscription(_body(extras=extras))["extras"] == extras
     # Сводка — минута дня по часам колледжа, 0 — выключена.
     assert subscription.parse_subscription(_body(digest=20 * 60))["digest"] == 1200
     assert subscription.parse_subscription(_body(digest=digest.DIGEST_MAX))["digest"] == 1439
@@ -63,6 +66,9 @@ def test_subscription_parsed_and_checked():
         _body(endpoint="https://example.com/x"), [], "текст",
         _body(digest=5), _body(digest=digest.DIGEST_MIN - 1), _body(digest=1440),
         _body(digest=True), _body(digest="20:00"),
+        _body(extras=[]), _body(extras={"isp-924-1": "Своя"}),
+        _body(extras={"isp-924-2": ""}), _body(extras={str(i): "Группа" for i in range(6)}),
+        _body(kind="teacher", extras=extras),
     ):
         with pytest.raises(subscription.BadSubscription):
             subscription.parse_subscription(bad)
@@ -522,6 +528,60 @@ def test_gone_group_gets_one_notice_then_is_dropped(tmp_path, snapshots, monkeyp
     clock[0] += service.CHECK_EVERY
     push._check(after, at, day + dt.timedelta(days=service.GONE_DROP_DAYS), fresh=True)
     assert push.count() == 0
+
+
+def test_missing_extras_are_reported_together_and_again_only_after_return(tmp_path, snapshots, monkeypatch):
+    _, _, full, teachers, day, _ = snapshots
+    extra_group = next(g for g in full.groups if g.id == "isp-924-2")
+    primary, other = [g for g in full.groups if g.id != extra_group.id][:2]
+    extras = {extra_group.id: extra_group.name, other.id: other.name}
+    missing = dataclasses.replace(full, groups=[g for g in full.groups if g.id not in extras])
+    sub = subscription.parse_subscription(_body(id=primary.id, extras=extras, site="tested"))
+    push = Recorder(tmp_path, _vapid())
+    push.subscribe(sub, day)
+    push.sent.clear()
+
+    clock = [1000.0]
+    monkeypatch.setattr(service.time, "monotonic", lambda: clock[0])
+    push._check_gone(missing, teachers, day)
+    clock[0] += service.GONE_NOTICE_AFTER - 1
+    push._check_gone(missing, teachers, day)
+    assert not push.sent
+    clock[0] += 1
+    push._check_gone(missing, teachers, day)
+    [job] = push.sent
+    note = job.message["notification"]
+    assert note["tag"] == "extras-gone"
+    assert note["navigate"].endswith("/tested/")
+    assert all(name in note["title"] for name in extras.values())
+
+    # Перезапуск и обновление подписки сохраняют отметку. Даже через две
+    # недели пропажа дополнительных групп не отключает подписку на свою.
+    push = Recorder(tmp_path, _vapid())
+    push.subscribe(sub, day)
+    push._check_gone(missing, teachers, day)
+    clock[0] += service.GONE_NOTICE_AFTER
+    push._check_gone(missing, teachers, day + dt.timedelta(days=15))
+    assert not push.sent
+    assert push.count() == 1
+
+    push.subscribe({**sub, "extras": {extra_group.id: extra_group.name}}, day)
+    push._check_gone(full, teachers, day)
+    push._check_gone(missing, teachers, day)
+    clock[0] += service.GONE_NOTICE_AFTER
+    push._check_gone(missing, teachers, day)
+    [job] = push.sent
+    assert job.message["notification"]["title"] == f"Группы {extra_group.name} сейчас нет в таблице"
+
+
+def test_existing_subscription_accepts_extra_edits_when_primary_is_missing(tmp_path):
+    push = Recorder(tmp_path, None)
+    day = dt.date(2026, 9, 8)
+    sub = subscription.parse_subscription(_body(extras={"isp-924-2": "ИСП-924/2"}))
+    assert push.subscribe(sub, day, known=False) is None
+    assert push.subscribe(sub, day)
+    assert push.subscribe({**sub, "extras": {}}, day, known=False)
+    assert push._snapshot_subs()[0]["extras"] == {}
 
 
 def test_teacher_without_lessons_now_still_gets_changes(tmp_path, snapshots):

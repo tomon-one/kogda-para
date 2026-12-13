@@ -112,13 +112,20 @@ function renderScreen(navigated) {
   var platesHigh = platesHeight(oldPlates);
 
   var screen = screenFor(app.route);
-  if (navigated) nav.at = Date.now();
+  if (navigated) {
+    nav.at = Date.now();
+    state.comparisonAt = 0;
+  }
   continueAnimation(screen, nav.cls, nav.at, 400);
   // Дни всплывают, когда их только что не было: после выбора группы, при
   // переходе, при первом ответе сервера.
   var days = screen.querySelector('.days');
   if (days && ((navigated && nav.appear) || (!navigated && !hadCards))) appearAt = Date.now();
-  if (days) continueAnimation(days, 'appear', appearAt, 700);
+  var picker = screen.querySelector('.compare-picker');
+  if (picker && Date.now() - state.comparisonAt < 240) {
+    continueAnimation(picker, 'comparison-change', state.comparisonAt, 240);
+    if (days) continueAnimation(days, 'comparison-change', state.comparisonAt, 240);
+  } else if (days) continueAnimation(days, 'appear', appearAt, 700);
   // Человек набирает в поиске: поле остаётся прежним узлом, иначе телефон
   // прячет клавиатуру на каждом ответе сервера.
   if (focusKey && !navigated) {
@@ -126,7 +133,6 @@ function renderScreen(navigated) {
     if (fresh) {
       active.__onChange = fresh.__onChange;
       fresh.parentNode.replaceChild(active, fresh);
-      active.__onChange();
     }
   }
   clear(root);
@@ -147,7 +153,10 @@ function renderScreen(navigated) {
   }
 
   if (!scrollToWanted()) {
-    if (anchor) restoreAnchor(anchor);
+    if (nav.returnTo) {
+      forgetPick();
+      if (!nav.returnTo.anchor || !restoreAnchor(nav.returnTo.anchor)) window.scrollTo(0, nav.returnTo.y);
+    } else if (anchor) restoreAnchor(anchor);
     else if (navigated) window.scrollTo(0, 0);
     else window.scrollTo(0, scrollY);
     if (!navigated) {
@@ -155,6 +164,7 @@ function renderScreen(navigated) {
       else keepList(platesHigh, scrollY);
     }
   }
+  nav.returnTo = null;
 }
 
 function plateTitles() {
@@ -227,7 +237,7 @@ function stuck(head) {
  * перестройки остаться там же. От низа шапки, а не от края окна: шапка между
  * перестройками растёт (загорелся ряд «Пересдачи»), и карточка уехала бы под неё.
  */
-function scrollAnchor() {
+export function scrollAnchor() {
   var top = headHeight();
   var cards = root.querySelectorAll('[data-day]');
   for (var i = 0; i < cards.length; i++) {
@@ -239,8 +249,9 @@ function scrollAnchor() {
 
 function restoreAnchor(anchor) {
   var card = root.querySelector('[data-day="' + anchor.day + '"]');
-  if (!card) return;
+  if (!card) return false;
   window.scrollBy(0, card.getBoundingClientRect().top - headHeight() - anchor.offset);
+  return true;
 }
 
 /**

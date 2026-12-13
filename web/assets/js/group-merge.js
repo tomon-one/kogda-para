@@ -61,49 +61,38 @@ export function combineGroups(main, extras) {
   var own = (main.days || []).map(function (d) { return d.d; }).filter(Boolean).sort();
   var first = own[0];
   var last = own[own.length - 1];
+  var have = new Set(own);
+  var added = new Map();
   var theirs = extras.map(function (pair) {
-    var byDate = {};
-    ((pair[1] && pair[1].days) || []).forEach(function (d) { byDate[d.d] = d.l || []; });
-    return byDate;
-  });
-  // Непрочитанный день другой группы — пометка с её именем, а не на весь день.
-  var marks = extras.map(function (pair) {
-    var byDate = {};
-    ((pair[1] && pair[1].days) || []).forEach(function (d) { if (d.un) byDate[d.d] = d.un; });
-    return byDate;
-  });
-  var have = {};
-  (main.days || []).forEach(function (d) { have[d.d] = true; });
-  var added = {};
-  theirs.forEach(function (byDate) {
-    Object.keys(byDate).forEach(function (date) {
-      if (first && date >= first && date <= last && !have[date]) added[date] = true;
+    var byDate = new Map();
+    ((pair[1] && pair[1].days) || []).forEach(function (day) {
+      byDate.set(day.d, day);
+      if (first && day.d >= first && day.d <= last && !have.has(day.d)) {
+        // У отсутствующего в своей группе дня звонки берём из соседнего расписания.
+        var extra = added.get(day.d) || { d: day.d, l: [] };
+        if (day.bl) extra.bl = day.bl;
+        added.set(day.d, extra);
+      }
     });
+    return byDate;
   });
-  // Свои звонки дня — одни на весь колледж: дню, которого у своей группы нет,
-  // они приходят от другой.
-  var bells = {};
-  extras.forEach(function (pair) {
-    ((pair[1] && pair[1].days) || []).forEach(function (d) { if (d.bl) bells[d.d] = d.bl; });
-  });
-  var days = (main.days || []).concat(Object.keys(added).map(function (date) {
-    return bells[date] ? { d: date, l: [], bl: bells[date] } : { d: date, l: [] };
-  }))
+  var days = (main.days || []).concat(Array.from(added.values()))
     .sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; });
   return copy(main, {
     groupNames: [main.gn].concat(extras.map(function (pair) { return pair[0]; })),
     groupIds: [main.g].concat(extras.map(function (pair) { return pair[1] ? pair[1].g : null; })),
     days: days.map(function (day) {
       var rows = (day.l || []).map(function (l) { return copy(l, { slots: [0] }); });
+      var others = [];
       theirs.forEach(function (byDate, index) {
+        var other = byDate.get(day.d);
+        if (!other) return;
+        if (other.un) others.push({ name: extras[index][0], un: other.un });
         var slot = index + 1;
-        (byDate[day.d] || []).forEach(function (lesson) {
-          var at = -1;
-          for (var i = 0; i < rows.length; i++) {
-            if (same(rows[i], lesson) && rows[i].slots.indexOf(slot) < 0) { at = i; break; }
-          }
-          if (at >= 0) {
-            rows[at] = copy(rows[at], { slots: rows[at].slots.concat([slot]) });
+        (other.l || []).forEach(function (lesson) {
+          var match = rows.find(function (row) { return same(row, lesson) && row.slots.indexOf(slot) < 0; });
+          if (match) {
+            match.slots.push(slot);
           } else {
             var extra = copy(lesson, { slots: [slot] });
             delete extra.gr;
@@ -115,10 +104,6 @@ export function combineGroups(main, extras) {
       var sorted = rows.map(function (l, i) { return { l: l, i: i }; })
         .sort(function (a, b) { return a.l.n - b.l.n || a.i - b.i; })
         .map(function (x) { return x.l; });
-      var others = [];
-      marks.forEach(function (byDate, index) {
-        if (byDate[day.d]) others.push({ name: extras[index][0], un: byDate[day.d] });
-      });
       return others.length ? copy(day, { l: sorted, unOthers: others }) : copy(day, { l: sorted });
     }),
   });
