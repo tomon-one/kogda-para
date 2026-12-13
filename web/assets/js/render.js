@@ -112,13 +112,20 @@ function renderScreen(navigated) {
   var platesHigh = platesHeight(oldPlates);
 
   var screen = screenFor(app.route);
-  if (navigated) nav.at = Date.now();
+  if (navigated) {
+    nav.at = Date.now();
+    state.comparisonAt = 0;
+  }
   continueAnimation(screen, nav.cls, nav.at, 400);
   // Дни всплывают, когда их только что не было: после выбора группы, при
   // переходе, при первом ответе сервера.
   var days = screen.querySelector('.days');
   if (days && ((navigated && nav.appear) || (!navigated && !hadCards))) appearAt = Date.now();
-  if (days) continueAnimation(days, 'appear', appearAt, 700);
+  var picker = screen.querySelector('.compare-picker');
+  if (picker && Date.now() - state.comparisonAt < 240) {
+    continueAnimation(picker, 'comparison-change', state.comparisonAt, 240);
+    if (days) continueAnimation(days, 'comparison-change', state.comparisonAt, 240);
+  } else if (days) continueAnimation(days, 'appear', appearAt, 700);
   // Человек набирает в поиске: поле остаётся прежним узлом, иначе телефон
   // прячет клавиатуру на каждом ответе сервера.
   if (focusKey && !navigated) {

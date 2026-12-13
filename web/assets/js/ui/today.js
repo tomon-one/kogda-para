@@ -92,6 +92,7 @@ export function mainScreen(app) {
     }
     picker = groupPicker(main.gn, available, group ? group.id : '', function (id) {
       store.set('comparison', { right: id });
+      app.state.comparisonAt = Date.now();
       app.render();
     });
   }

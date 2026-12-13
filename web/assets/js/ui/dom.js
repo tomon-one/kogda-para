@@ -181,6 +181,7 @@ export function closeDialog() {
   openDialog = null;
   document.removeEventListener('keydown', d.onKey);
   d.el.classList.add('closing');
+  d.el.setAttribute('inert', '');
   setTimeout(function () {
     if (d.el.parentNode) d.el.parentNode.removeChild(d.el);
   }, 150);
@@ -188,7 +189,9 @@ export function closeDialog() {
   setBackground(false);
   var target = d.restore && document.body.contains(d.restore) ? d.restore
     : d.restoreKey ? document.querySelector('[data-key="' + d.restoreKey + '"]') : null;
-  if (target && target.focus) target.focus();
+  if (target && target.focus) {
+    try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+  }
 }
 
 /**

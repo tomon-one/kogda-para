@@ -111,6 +111,18 @@
   .days.appear > :nth-child(6) { --i: 5; }
   .days.appear > :nth-child(n+7) { --i: 6; }
 
+  .compare-picker.comparison-change > *,
+  .days.comparison-change > .day > :not(.day-title),
+  .days.comparison-change .day-states,
+  .days.comparison-change .day-summary {
+    animation: comparison-in 0.24s var(--ease) backwards;
+    animation-delay: var(--shift, 0ms);
+  }
+  @keyframes comparison-in {
+    from { opacity: 0.45; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
   .icon.pop,
   .pin-star.pop {
     animation: pop 0.32s var(--ease) both;
