@@ -14,7 +14,12 @@
   justify-content: center;
   border-top: 0;
 }
-.compare-picker-all .compare-select { margin-inline: 4px; padding-inline: 12px; }
+.compare-picker-all .compare-select {
+  margin-inline: 4px;
+  padding-inline: 12px;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
 .compare-pair-label,
 .compare-own {
   display: flex;
