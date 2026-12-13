@@ -141,6 +141,8 @@
   }
   /* Скрытые кнопки должны сразу брать текущий цвет при раскрытии. */
   .about-details .action { transition-property: opacity, transform; }
+  .disclosure-toggle::before { transition: transform 0.2s var(--ease); }
+  .disclosure-panel { transition: grid-template-rows 0.2s var(--ease), visibility 0.2s; }
 
   .action:active, .text-button:active, .icon-button:active, .primary-button:active,
   .link-button:active, .segment:active, .pin-star:active, .tile:active {

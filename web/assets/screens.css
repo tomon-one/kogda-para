@@ -239,30 +239,13 @@
 .switch:checked::after { transform: translateX(18px); }
 .switch:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 /* Строка с кнопкой-значением: «За сколько предупредить» и «20 мин». */
-.value-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 48px;
-}
-.value-row > span { flex: 1 1 auto; min-width: 0; padding-right: 8px; }
-.value-row .action { flex: none; margin-top: 0; }
-/* Поднастройка («Во сколько», «За сколько предупредить») раскрывается по
-   высоте и прозрачности; запас — строка и предупреждение под ней. */
-.reveal {
-  max-height: 0;
-  opacity: 0;
-  overflow: hidden;
-  transition: max-height 0.24s var(--ease), opacity 0.18s ease-out;
-}
-.reveal.open { max-height: 320px; opacity: 1; }
-/* Раскрытая высота не ограничена: крупный шрифт иначе обрезался бы. */
-.reveal.done { max-height: none; }
-
-@media (prefers-reduced-motion: reduce) {
-  .reveal { transition: none; }
-  .reveal.open { max-height: none; }
-}
+.push-option { padding: 8px 0; }
+.push-option + .push-option { border-top: 1px solid var(--divider); }
+.push-timing { display: grid; grid-template-rows: 0fr; }
+.push-timing.open { grid-template-rows: 1fr; }
+.push-timing > div { min-height: 0; overflow: hidden; padding-inline-start: 12px; }
+.push-timing .action { margin: 4px 0 0; padding: 0 12px; }
+.card .push-note { margin-top: 8px; }
 /* Ограничение, которое не вышло обойти, — рядом с тем, что оно портит. */
 .card p.warning, .warning { color: var(--primary); }
 
@@ -291,6 +274,18 @@
 .segment.on { background: var(--surface); color: var(--primary); font-weight: 600; box-shadow: inset 0 0 0 1px var(--primary); }
 
 .settings .segmented { height: auto; min-height: 44px; }
+.settings-tabs .segment { position: relative; }
+.settings-tabs .segment:not(.on) + .segment:not(.on)::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  top: 50%;
+  height: 16px;
+  width: 1px;
+  transform: translateY(-50%);
+  background: var(--muted);
+  opacity: 0.4;
+}
 .settings .segmented, .vice-toggle, .glass-toggle {
   -webkit-user-select: none;
   user-select: none;
@@ -403,6 +398,23 @@
 .dialog-body p + p, .dialog-body p + pre { margin-top: 10px; }
 .dialog-buttons { display: flex; justify-content: flex-end; margin-top: 8px; }
 .dialog-buttons .text-button { margin-left: 4px; }
+.dialog.push-consent { padding-bottom: 20px; }
+.push-consent .disclosure-toggle { color: var(--muted); font-size: 14px; }
+.push-consent-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.push-consent-actions .action {
+  margin: 0;
+  height: auto;
+  min-height: 44px;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.push-consent-actions .action:last-child { background: var(--primary); color: var(--on-primary); }
 
 /* Заголовок окна с крестиком справа (окно выбора минут). */
 .dialog-head { display: flex; align-items: center; margin: -8px -12px 4px 0; }
@@ -433,8 +445,8 @@
 .tile-number { font-size: 22px; font-weight: 600; line-height: 26px; white-space: nowrap; }
 .tile-unit { font-size: 11px; line-height: 14px; opacity: 0.75; }
 .tile:focus-visible, .own-field:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
-.own-row { display: flex; align-items: center; }
-.own-row .action { flex: none; margin: 0 0 0 8px; }
+.own-row { display: flex; gap: 8px; align-items: center; }
+.own-row .action { flex: none; margin: 0; }
 .own-field {
   display: flex;
   flex: 1 1 auto;

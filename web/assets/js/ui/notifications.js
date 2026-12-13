@@ -1,7 +1,7 @@
 // Раздел «Уведомления» в настройках и окно выбора минут напоминания
 // (SettingsSections.kt, ReminderDialog.kt). Подписку ведёт push.js.
 
-import { h, actionButton, isIos, isIpad, isAndroid, isChrome, dialog, closeDialog, section } from './dom.js';
+import { h, actionButton, isIos, isIpad, isAndroid, isChrome, dialog, disclosure, closeDialog, section } from './dom.js';
 import { durationShort, tileLabel } from '../format.js';
 import { DIGEST_MAX, DIGEST_MIN, REMIND_CHOICES, extraGoneEnabled, lastDigest, lastRemind, revoked, service } from '../push.js';
 import { timeText } from '../time.js';
@@ -14,20 +14,21 @@ function switchRow(label, on, onChange, key) {
   return h('label', { class: 'switch-row' }, h('span', null, label), input);
 }
 
-// Были ли видны поднастройки на прошлой отрисовке: появившиеся при включении
-// раскрываются, а не встают рывком. Экран строится заново, поэтому начало
-// перехода — следующим кадром после вставки.
-var shownRemind = null;
-var shownDigest = null;
-
-/** Поднастройка, которой не было на прошлой отрисовке, — раскрывается. */
-function reveal(fresh, kids) {
-  var box = h('div', { class: 'reveal' + (fresh ? '' : ' open done') }, kids);
-  if (!fresh) return box;
-  window.requestAnimationFrame(function () { box.classList.add('open'); });
-  // Раскрытая высота не ограничена: иначе крупный шрифт обрезался бы.
-  box.addEventListener('transitionend', function () { box.classList.add('done'); });
-  return box;
+function timing(id, enabled, button) {
+  var previous = document.getElementById(id);
+  var panel = h('div', { id: id, class: 'push-timing' + (enabled ? ' open' : ''), inert: !enabled },
+    h('div', null, button));
+  if (previous && previous.getClientRects().length && panel.animate &&
+      !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    // При ответе сервера экран перестраивается посреди перехода.
+    var fraction = Math.min(1, previous.getBoundingClientRect().height / (previous.firstChild.scrollHeight || 1));
+    var target = enabled ? 1 : 0;
+    var distance = Math.abs(target - fraction);
+    if (distance > 0.01) panel.animate([
+      { gridTemplateRows: fraction + 'fr' }, { gridTemplateRows: target + 'fr' },
+    ], { duration: 200 * distance, easing: 'ease-out' });
+  }
+  return panel;
 }
 
 /**
@@ -72,13 +73,10 @@ export function notifications(app, teacherMode) {
 
   // Браузер сам снял разрешение: выключатели — как есть на деле, выключены.
   var lost = revoked();
-  var now = lost ? { changes: false, remind: 0, digest: 0 } : app.pushChoice();
-  var freshRemind = shownRemind === false;
-  var freshDigest = shownDigest === false;
-  shownRemind = now.remind > 0;
-  shownDigest = now.digest > 0;
+  var now = lost ? { changes: false, remind: 0, digest: 0 } : app.pushIntended();
   function change(next) {
-    if ((app.pushEnabled() && !lost) || (!next.changes && !next.remind && !next.digest)) {
+    var hasConsent = now.changes || now.remind || now.digest || (!lost && app.pushEnabled());
+    if (hasConsent || (!next.changes && !next.remind && !next.digest)) {
       app.setPush(next);
       return;
     }
@@ -89,19 +87,18 @@ export function notifications(app, teacherMode) {
     // Что на сервере — всё, что лежит в записи (push.json), и через кого идёт
     // доставка.
     dialog('Включить уведомления?', [
-      h('p', null, 'Чтобы их присылать, сервер будет хранить адрес и ключи, по которым этот браузер ' +
-        'принимает уведомления, ' + (teacherMode ? 'выбранное имя из таблицы' : 'основную и добавленные группы') +
-        ', что присылать, какой сайт, когда вы его открывали последний раз и когда сюда впервые ' +
-        'дойдёт уведомление, а если ' +
-        (teacherMode ? 'имени' : 'одной из групп') + ' не станет в таблице — отметку об уведомлении. ' +
-        'Больше ничего. Выключите — запись сотрётся.'),
-      h('p', null, 'Доставляет уведомления служба браузера — Apple, Google, Mozilla или Microsoft: ' +
-        'она видит, когда уведомление пришло, но не его текст.'),
-    ], [
-      { label: 'Отмена' },
-      // Разрешение браузера спрашивается в этом же нажатии (push.update).
-      { label: 'Включить', onClick: function () { closeDialog(); app.setPush(next); } },
-    ]);
+      h('p', null, 'Сервер сохранит подписку этого браузера, ' +
+        (teacherMode ? 'выбранного преподавателя' : 'выбранные группы') +
+        ' и настройки уведомлений. При отключении уведомлений запись удалится.'),
+      disclosure('Какие данные хранятся', 'push-data', h('div', null,
+        h('p', null, 'В подписке есть адрес и ключи доставки, версия сайта и даты последнего обращения ' +
+          'и первой успешной доставки. Сервер также отмечает, что уже сообщил о пропаже ' +
+          (teacherMode ? 'преподавателя' : 'группы') + ' из таблицы.'),
+        h('p', null, 'Служба доставки браузера видит время получения. Текст сообщения зашифрован.'))),
+      h('div', { class: 'push-consent-actions' },
+        actionButton('Отмена', closeDialog, 'natural-action'),
+        actionButton('Включить', function () { closeDialog(); app.setPush(next); }, 'natural-action')),
+    ], [], { cls: 'push-consent' });
   }
 
   var body = [
@@ -109,74 +106,46 @@ export function notifications(app, teacherMode) {
     // Смена группы не дошла до службы — сказать, а не молчать.
     !lost && app.pushBehind() ? h('p', { class: 'warning small' },
       'Выбор групп или преподавателя ещё не обновился на сервере.') : null,
-    teacherMode ? null : h('p', { class: 'muted small' },
-      'Пары и изменения — по основной группе.' + (extraGoneEnabled()
-        ? ' Если добавленной группы нет в таблице больше часа, придёт уведомление.' : '')),
-    // Порядок: напоминание, подсказка, минуты, изменения.
-    switchRow('Напоминать о паре', now.remind > 0, function (on) {
-      var cur = lost ? now : app.pushIntended();
-      change({ changes: cur.changes, remind: on ? (cur.remind || lastRemind()) : 0, digest: cur.digest || 0 });
-    }, 'push-remind'),
-  ];
-  // Пояснение видно и с выключенным переключателем: по нему решают, включать ли.
-  body.push(h('p', { class: 'muted small' }, 'Напоминание о первой паре дня или между парами.'));
-  if (now.remind > 0) {
-    // Кнопка с выбранным, выбор — в своём окне: выпадающий список браузера
-    // выглядит чужим, и своего времени в нём не задать.
-    body.push(reveal(freshRemind, [
-      h('div', { class: 'value-row' }, h('span', null, 'За сколько предупредить'),
-        actionButton(durationShort(now.remind), function () {
+    h('div', { class: 'push-option' },
+      switchRow('Напоминать о паре', now.remind > 0, function (on) {
+        var cur = lost ? now : app.pushIntended();
+        change({ changes: cur.changes, remind: on ? (cur.remind || lastRemind()) : 0, digest: cur.digest || 0 });
+      }, 'push-remind'),
+      h('p', { class: 'muted small' }, 'Напоминание о первой паре дня или между парами.'),
+      timing('push-remind-timing', now.remind > 0,
+        actionButton('За ' + durationShort(now.remind || lastRemind()), function () {
           remindDialog(now.remind, function (m) {
-            app.setPush({
-              changes: app.pushIntended().changes, remind: m, digest: app.pushIntended().digest || 0,
-            });
+            var cur = app.pushIntended();
+            app.setPush({ changes: cur.changes, remind: m, digest: cur.digest || 0 });
           });
-        }, 'fixed', 'remind-minutes', 'За сколько предупредить: ' + durationShort(now.remind) + '. Изменить')),
-      h('p', { class: 'warning small' }, ios
-        ? 'Нестабильно: ' + device[2] + ' может задержать напоминание.'
-        : 'Нестабильно: браузер может задержать напоминание или не показать его.' +
-          (isAndroid() ? ' Надёжнее — приложение.' : '')),
-    ]));
-  }
-  // Второе нажатие до ответа службы — от выбора первого, а не от того, что
-  // было при отрисовке (app.pushIntended).
-  body.push(switchRow('Сообщать об изменениях', now.changes, function (on) {
-    var cur = lost ? now : app.pushIntended();
-    change({ changes: on, remind: cur.remind, digest: cur.digest || 0 });
-  }, 'push-changes'));
-  body.push(h('p', { class: 'muted small' }, 'Отмены и замены на сегодня и завтра.'));
-
-  // Вечерняя сводка: первая пара завтрашнего дня.
-  body.push(switchRow('Вечерняя сводка', now.digest > 0, function (on) {
-    var cur = lost ? now : app.pushIntended();
-    change({
-      changes: cur.changes, remind: cur.remind, digest: on ? (cur.digest || lastDigest()) : 0,
-    });
-  }, 'push-digest'));
-  body.push(h('p', { class: 'muted small' }, 'Первая пара завтрашнего дня.'));
-  if (now.digest > 0) {
-    body.push(reveal(freshDigest, h('div', { class: 'value-row' }, h('span', null, 'Во сколько'),
-      actionButton(timeText(now.digest), function () {
-        digestDialog(now.digest, function (minute) {
-          app.setPush({
-            changes: app.pushIntended().changes, remind: app.pushIntended().remind, digest: minute,
+        }, 'natural-action', 'remind-minutes', 'Изменить напоминание за ' + durationShort(now.remind || lastRemind())))),
+    h('div', { class: 'push-option' },
+      switchRow('Сообщать об изменениях', now.changes, function (on) {
+        var cur = lost ? now : app.pushIntended();
+        change({ changes: on, remind: cur.remind || 0, digest: cur.digest || 0 });
+      }, 'push-changes'),
+      h('p', { class: 'muted small' }, 'Отмены и замены на сегодня и завтра.')),
+    h('div', { class: 'push-option' },
+      switchRow('Вечерняя сводка', now.digest > 0, function (on) {
+        var cur = lost ? now : app.pushIntended();
+        change({ changes: cur.changes, remind: cur.remind || 0, digest: on ? (cur.digest || lastDigest()) : 0 });
+      }, 'push-digest'),
+      h('p', { class: 'muted small' }, 'Первая пара завтрашнего дня.'),
+      timing('push-digest-timing', now.digest > 0,
+        actionButton('В ' + timeText(now.digest || lastDigest()), function () {
+          digestDialog(now.digest, function (minute) {
+            var cur = app.pushIntended();
+            app.setPush({ changes: cur.changes, remind: cur.remind || 0, digest: minute });
           });
-        });
-      }, 'fixed', 'digest-time', 'Вечерняя сводка в ' + timeText(now.digest) + '. Изменить'))));
+        }, 'natural-action', 'digest-time', 'Изменить время вечерней сводки в ' + timeText(now.digest || lastDigest())))),
+  ];
+  if (!teacherMode && app.extras().length) {
+    body.push(h('p', { class: 'muted small push-note' }, 'Уведомления о занятиях приходят для ' + app.chosen().name + '.' +
+      (extraGoneEnabled() ? ' Если добавленная группа пропадёт из таблицы больше чем на час, сайт сообщит об этом.' : '')));
   }
-  if (!ios) {
-    // Служба рассылки — по адресу подписки, до неё — по браузеру: у Safari на
-    // Mac это Apple, у Edge — Microsoft, а не Google.
-    body.push(h('p', { class: 'warning small' }, 'Уведомления идут через серверы ' +
-      service() + ' и могут не дойти.'));
-  }
-  if (isAndroid() && isChrome()) {
-    // Chrome на Android сам читает текст уведомлений и может спрятать
-    // обычное за пометкой «возможный спам»; сайту это не обойти.
-    // Только Chrome: у Samsung Internet и Яндекса такой пометки нет.
-    body.push(h('p', { class: 'warning small' }, 'Chrome может спрятать уведомление за пометкой ' +
-      '«возможный спам»: откройте его и разрешите этот сайт всегда.'));
-  }
+  body.push(h('p', { class: 'muted small push-note' }, 'Доставка через ' + service() +
+    '. Уведомление может опоздать или не прийти.' +
+    (isAndroid() && isChrome() ? ' Проверьте также «Возможный спам» в Chrome.' : '')));
   return section(title, body);
 }
 

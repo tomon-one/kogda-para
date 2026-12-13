@@ -1,4 +1,4 @@
-import { h, icon, actionButton, actionLink, snackbar, standalone, isIos, isAndroid, dialog, closeDialog, copyText, section, fitLabels } from './dom.js';
+import { h, icon, actionButton, actionLink, snackbar, standalone, isIos, isAndroid, dialog, disclosure, closeDialog, copyText, section, fitLabels } from './dom.js';
 import { sheetLink } from '../format.js';
 import { MAX_GROUPS, shortLabels, subgroupsOf, withoutCredit } from '../schedule.js';
 import { groupMark } from './days.js';
@@ -123,6 +123,7 @@ function openSubjects(app) {
     var visible = items.filter(function (item) {
       return filter === 'all' || (item.source || 'unknown') === filter;
     });
+    card.classList.toggle('has-rows', visible.length > 0);
     list.textContent = '';
     if (!visible.length) list.appendChild(h('p', { class: 'muted small' }, 'В этом списке пока нет предметов.'));
     visible.forEach(function (item) {
@@ -295,12 +296,12 @@ function siteSettings(app) {
         actionLink('Новости во ВКонтакте', 'https://vk.com/kogda_para_nsk'),
         actionLink('Написать автору', 'https://t.me/toomonn'),
         actionButton([icon('share'), 'Поделиться'], share, null, 'share')),
-      h('details', { class: 'about-details' },
-        h('summary', null, 'Код и диагностика'),
-        h('div', { class: 'about-actions' },
-          actionLink('Исходный код', REPO),
-          actionLink('GitHub автора', 'https://github.com/tomon-one'),
-          actionButton('Сведения для отчёта', app.showReport, null, 'report'))),
+      h('div', { class: 'about-details' },
+        disclosure('Код и диагностика', 'site-diagnostics',
+          h('div', { class: 'about-actions' },
+            actionLink('Исходный код', REPO),
+            actionLink('GitHub автора', 'https://github.com/tomon-one'),
+            actionButton('Сведения для отчёта', app.showReport, null, 'report')))),
       h('p', { class: 'muted small' }, 'Версия ' + VERSION + (CHANNEL === 'tested' ? ' tested' : '') + ', сборка ' + build()),
       h('p', { class: 'signature' }, 'Создано Tomon'),
       h('p', { class: 'signature' }, 'Собрано задолго до рассвета'),

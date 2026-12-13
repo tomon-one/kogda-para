@@ -81,6 +81,18 @@ export function section(title, body) {
 }
 
 
+export function disclosure(label, id, body) {
+  var panel = h('div', { class: 'disclosure-panel', id: id, inert: true }, body);
+  var button = h('button', { type: 'button', class: 'disclosure-toggle',
+    'aria-expanded': 'false', 'aria-controls': id, onclick: function () {
+      var opening = button.getAttribute('aria-expanded') === 'false';
+      button.setAttribute('aria-expanded', String(opening));
+      if (opening) panel.removeAttribute('inert');
+      else panel.setAttribute('inert', '');
+    } }, label);
+  return [button, panel];
+}
+
 var snackTimer = null;
 
 export function snackbar(text) {

@@ -155,7 +155,9 @@ Object.assign(app, {
   setPush: function (next) {
     var who = pushSubject();
     if (!who) return;
-    push.update(next, who).then(function () {
+    var saving = push.update(next, who);
+    render();
+    saving.then(function () {
       render();
     }, function (error) {
       snackbar(PUSH_FAILS[error && error.reason] || 'Браузер не дал подписаться на уведомления');

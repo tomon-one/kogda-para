@@ -60,10 +60,10 @@ test('уведомления: пояснения видны и с выключе
   const digest = push.indexOf("'Первая пара завтрашнего дня.'");
   const changes = push.indexOf("'Отмены и замены на сегодня и завтра.'");
   assert.ok(remind >= 0 && changes >= 0);
-  // Пояснение напоминания — до выключателя минут, а не внутри его условия.
-  assert.ok(remind < push.indexOf('if (now.remind > 0)'));
+  // Пояснение остаётся у выключателя, вне сворачиваемого выбора времени.
+  assert.ok(remind < push.indexOf("timing('push-remind-timing'"));
   // Сводка и изменения — без обещаний, которых служба не держит.
-  assert.ok(digest >= 0 && digest < push.indexOf('if (now.digest > 0)'));
+  assert.ok(digest >= 0 && digest < push.indexOf("timing('push-digest-timing'"));
   assert.ok(!push.includes('В субботу вечером не приходит'));
   assert.ok(!push.includes('нет пар — молчит'));
   assert.ok(!push.includes('С 22:00 до 7:00'));
