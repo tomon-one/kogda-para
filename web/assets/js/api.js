@@ -32,7 +32,7 @@ function getJson(path) {
       reject(new NetError('сервер не ответил за ' + TIMEOUT_MS / 1000 + ' секунд', true));
     }, TIMEOUT_MS);
   });
-  var init = { cache: 'no-cache', credentials: 'omit' };
+  var init = { cache: 'no-cache', credentials: 'same-origin' };
   if (controller) init.signal = controller.signal;
   var request = fetch(path, init).then(function (response) {
     if (!response.ok) throw new HttpError(response.status);

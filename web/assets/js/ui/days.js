@@ -265,7 +265,7 @@ function sendDayImage(url, day, caption) {
     return Promise.resolve();
   }
   var status = 0;
-  return fetch(url, { credentials: 'omit', cache: 'no-cache' }).then(function (response) {
+  return fetch(url, { credentials: 'same-origin', cache: 'no-cache' }).then(function (response) {
     status = response.status;
     if (!response.ok) throw new Error('ответ ' + status);
     return response.blob();
