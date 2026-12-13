@@ -61,7 +61,7 @@ function worker() {
     });
     return !intercepted;
   }
-  return { shown, opened, posted, push, click, passesThrough, live: () => shown.filter((n) => !n.closed) };
+  return { registration: self.registration, shown, opened, posted, push, click, passesThrough, live: () => shown.filter((n) => !n.closed) };
 }
 
 function changes(lines, who) {
@@ -115,6 +115,28 @@ test('напоминание о паре, которую отменили или
   assert.deepEqual(w.live().map((n) => n.tag).sort(), ['changes', 'lesson'], 'чужая пара — напоминание висит');
   await w.push(changes([[TODAY, 'отменили 2 пару: Химия']], 'group:a'));
   await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(w.live().map((n) => n.tag), ['changes']);
+});
+
+test('обработка push остаётся активной до закрытия напоминания об отмене', async () => {
+  const w = worker();
+  await w.push({ t: 'lesson', n: 2, end: Date.now() + 3600000, title: 'Химия' });
+  const read = w.registration.getNotifications;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let delayed = false;
+  w.registration.getNotifications = (options) => {
+    if (options.tag !== 'lesson' || delayed) return read(options);
+    delayed = true;
+    return gate.then(() => read(options));
+  };
+  let finished = false;
+  const done = w.push(changes([[TODAY, 'отменили 2 пару: Химия']], 'group:a')).then(() => { finished = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(delayed, true);
+  assert.equal(finished, false);
+  release();
+  await done;
   assert.deepEqual(w.live().map((n) => n.tag), ['changes']);
 });
 

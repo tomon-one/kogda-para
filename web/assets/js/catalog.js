@@ -15,9 +15,11 @@ export function cachedTeachers() {
 /** Свежий список: {list} или {busy} — сервер занят (429), или {} — не ответил. */
 function freshList(key, request) {
   return request().then(function (list) {
-    var clean = (Array.isArray(list) ? list : []).filter(function (x) {
+    if (!Array.isArray(list)) return {};
+    var clean = list.filter(function (x) {
       return x && typeof x.id === 'string' && typeof x.name === 'string';
     });
+    if (list.length && !clean.length) return {};
     store.set(key, clean);
     return { list: clean };
   }, function (error) {
@@ -40,25 +42,19 @@ export function freshTeachers() {
  * отвечает 404, — поэтому их не спрашиваем: закреплённая остаётся в памяти и
  * снова видна, если группа вернётся.
  */
-export function followRenamedPins(groups, teachers) {
-  function follow(key, list, ask) {
-    var ids = {};
-    list.forEach(function (x) { ids[x.id] = true; });
-    var pins = store.get(key) || [];
-    return pins.filter(function (id) { return !ids[id]; }).reduce(function (chain, old) {
-      return chain.then(function () {
-        return ask(old).then(function (body) {
-          if (body.g !== old && ids[body.g]) {
-            // Новый id мог быть закреплён и сам — без повтора, иначе звезда
-            // гасла бы со второго нажатия.
-            var now = (store.get(key) || []).map(function (id) { return id === old ? body.g : id; });
-            store.set(key, now.filter(function (id, i) { return now.indexOf(id) === i; }));
-          }
-        }, function () { /* не ответил — в другой раз */ });
-      });
-    }, Promise.resolve());
-  }
-  return follow('pinnedTeachers', teachers, api.teacherOne);
+export function followRenamedPins(teachers) {
+  var ids = new Set(teachers.map(function (teacher) { return teacher.id; }));
+  return pinned('teachers').filter(function (id) { return !ids.has(id); }).reduce(function (chain, old) {
+    return chain.then(function () {
+      return api.teacherOne(old).then(function (body) {
+        if (body && ids.has(body.g)) {
+          // Пока шёл запрос, человек мог снять или поставить звезду.
+          var now = pinned('teachers').map(function (id) { return id === old ? body.g : id; });
+          store.set('pinnedTeachers', Array.from(new Set(now)));
+        }
+      }, function () { /* повтор при следующем обновлении списка */ });
+    });
+  }, Promise.resolve());
 }
 
 export function pinned(kind) {

@@ -5,7 +5,6 @@ import * as repo from './repo.js';
 import * as store from './store.js';
 import { snackbar } from './ui/dom.js';
 import * as api from './api.js';
-import { HttpError, NetError } from './api.js';
 import { refreshLabel } from './ui/today.js';
 import { state, app } from './state.js';
 import { render, redrawRefresh } from './render.js';
@@ -46,7 +45,7 @@ export function loadLists(force) {
     state.listsBusy = !!(fresh[0].busy || fresh[1].busy);
     if (fresh[0].list && fresh[1].list) {
       store.set('listsAt', Date.now());
-      repo.followRenamedPins(fresh[0].list, fresh[1].list);
+      repo.followRenamedPins(fresh[1].list);
     }
     render();
   });
@@ -63,7 +62,7 @@ var RETRY_MS = 2 * 60 * 1000;
 var RETRY_SHOWN_MS = 600;
 
 /** Почему раздел не загрузился — для текста: сервер ответил ошибкой — дело не в интернете. */
-function failedBy(error) { return error instanceof HttpError ? 'server' : 'net'; }
+function failedBy(error) { return error instanceof api.HttpError ? 'server' : 'net'; }
 
 var sections = {};
 
@@ -94,7 +93,7 @@ function loadSection(key, freshMs, slot, fetch, force, on404) {
     setTimeout(function () {
       mark.loading = false;
       mark.at = Date.now();
-      var missing = on404 && error instanceof HttpError && error.status === 404;
+      var missing = on404 && error instanceof api.HttpError && error.status === 404;
       // Уже показанный список не прячем из-за одного неудачного запроса.
       var shown = slot.get();
       if (missing || !shown || shown === 'failed') slot.set(missing ? on404 : 'failed');
@@ -156,7 +155,7 @@ function failText(result) {
       : 'Группы больше нет в таблице — выберите заново';
   }
   var error = result.error;
-  if (error instanceof HttpError) {
+  if (error instanceof api.HttpError) {
     if (error.status === 429) return 'Сервер занят, попробуйте через минуту';
     if (error.status === 404) {
       // Первый час после пропажи код ответа выглядел бы поломкой (refreshFailure в приложении).
@@ -173,7 +172,7 @@ function failText(result) {
     }
     return 'Не удалось обновить: сервер ответил ' + error.status;
   }
-  if (error instanceof NetError) {
+  if (error instanceof api.NetError) {
     return error.timeout ? 'Не удалось обновить: сервер не ответил за 15 секунд'
       : 'Не удалось обновить: нет связи с сервером';
   }

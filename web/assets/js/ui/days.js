@@ -1,6 +1,3 @@
-// Дни расписания карточками — общий вид для своего и чужого расписания
-// (DayCard в DayCard.kt, LessonRow.kt).
-
 import { h, actionLink, snackbar, copyText, icon } from './dom.js';
 import * as store from '../store.js';
 import { dayTitle, capitalize, weekday } from '../time.js';
@@ -21,6 +18,7 @@ export function dayCards(schedule, now, before, beforeDay, comparison) {
   var teacher = schedule.kind === 'teacher';
   // Картинка — дня группы: у преподавателя день собран из чужих групп.
   var groupIds = teacher ? [] : schedule.groupIds || [schedule.g];
+  var subject = subjectFormatter();
   var placed = false;
   var list = h('div', { class: 'days' });
   days.forEach(function (day, i) {
@@ -33,10 +31,10 @@ export function dayCards(schedule, now, before, beforeDay, comparison) {
       list.appendChild(h('div', { class: 'week-next' }, 'Следующая неделя'));
     }
     if (comparison) {
-      list.appendChild(comparisonCard(day, now, comparison, subjectText, comparisonImageButton, onlineLink));
+      list.appendChild(comparisonCard(day, now, comparison, subject, comparisonImageButton, onlineLink));
     } else {
       var freePairStart = startsFreePair(days, i, schedule.groupNames);
-      list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], freePairStart, groupIds));
+      list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], freePairStart, groupIds, subject));
     }
   });
   // Если сохранённое окно целиком в прошлом, предупреждение должно быть на виду.
@@ -49,7 +47,6 @@ export function startsNextWeek(prev, date) {
   return prev != null && date > prev && weekday(date) === 0;
 }
 
-/** Строка карточки «Сегодня» 2 апреля (как в `DayList.kt`). */
 var BIRTHDAY = '🎂 Сегодня у автора день рождения. Он не вправе отменить пары, но очень хотел бы';
 
 var HOLIDAYS = {
@@ -62,14 +59,13 @@ var HOLIDAYS = {
   '11-04': '🤝 С Днём народного единства!',
 };
 
-/** Поздравление карточки «Сегодня» в праздник (как в `DayList.kt`). */
 export function holidayNote(date) {
   var day = date.slice(5);
   if (HOLIDAYS[day]) return HOLIDAYS[day];
   return day >= '01-01' && day <= '01-08' ? '🎄 С Новым годом!' : null;
 }
 
-function dayCard(day, bells, now, teacher, groups, freePairStart, groupIds) {
+function dayCard(day, bells, now, teacher, groups, freePairStart, groupIds, subject) {
   var isToday = day.d === now.date;
   var past = day.d < now.date;
   var current = isToday ? currentLessonNumber(bells, day.d, now) : null;
@@ -78,11 +74,11 @@ function dayCard(day, bells, now, teacher, groups, freePairStart, groupIds) {
     return id && lessons.some(function (l) { return shareLesson(l, slot); });
   });
   var imageLessons = shareSlot < 0 ? [] : lessons.filter(function (l) { return shareLesson(l, shareSlot); });
-  // Метки дня всегда стоят под датой.
   var stateText = stateDayText(day.st);
   var chips = [];
   if (stateText) chips.push(stateText);
   if (day.un) chips.push('Не прочитан');
+  var summary = daySummary(lessons, groups, bells);
   var card = h('section', {
     class: 'day' + (isToday ? ' today' : '') + (past ? ' past' : ''),
     'data-day': day.d,
@@ -92,7 +88,7 @@ function dayCard(day, bells, now, teacher, groups, freePairStart, groupIds) {
       imageLessons.length ? dayImageButton(groupIds[shareSlot], day.d, imageLessons, bells, shareSlot > 0 ? groups[shareSlot] : null) : null),
     chips.length ? h('div', { class: 'day-states' },
       chips.map(function (chip) { return h('span', { class: 'day-state' }, chip); })) : null,
-    summaryLine(daySummary(lessons, groups, bells))));
+    summary ? h('span', { class: 'day-summary' }, summary) : null));
 
   var unknown = day.un === 'missing';
   var notes = unreadNotes(day);
@@ -118,9 +114,8 @@ function dayCard(day, bells, now, teacher, groups, freePairStart, groupIds) {
     var foreign = isForeign(lesson, groups);
     // С порядком: у одного номера бывают две пары — подгруппы в разных кабинетах.
     var key = day.d + ':' + lesson.n + ':' + (lesson.gr || (lesson.slots || []).join('-')) + ':' + index;
-    card.appendChild(lessonRow(lesson, bells, lesson.n === current && !isCancelled(lesson) && !foreign, key, groups, allForeign && !isCancelled(lesson)));
+    card.appendChild(lessonRow(lesson, bells, lesson.n === current && !isCancelled(lesson) && !foreign, key, groups, allForeign && !isCancelled(lesson), subject));
   });
-  // Считаются только свои пары.
   var own = groups.length ? lessons.filter(function (l) { return !isForeign(l, groups); }) : lessons;
   if (own.length && own.every(isCancelled)) {
     // Преподавателю отмена всех пар — сорванные часы, не удача.
@@ -129,7 +124,6 @@ function dayCard(day, bells, now, teacher, groups, freePairStart, groupIds) {
   return card;
 }
 
-/** «09:00–10:30»: начало крупно, конец под ним. */
 function timeBlock(time) {
   var parts = time.split('–');
   return h('div', { class: 'time', 'aria-label': time },
@@ -137,21 +131,21 @@ function timeBlock(time) {
     parts[1] ? h('span', { class: 'time-end' }, parts[1]) : null);
 }
 
-function summaryLine(text) {
-  return text ? h('span', { class: 'day-summary' }, text) : null;
-}
-
-/** Название предмета как показывать: своё, короткое от службы или полное. */
-export function subjectText(lesson) {
+/** Один словарь на весь экран. Точное имя важнее общего для зачётного и обычного вариантов. */
+export function subjectFormatter() {
   var custom = store.get('subjectShorts') || {};
-  var using = Object.prototype.hasOwnProperty.call(custom, lesson.s) ? lesson.s : Object.keys(custom).find(function (name) {
-    return subjectKey(name) === subjectKey(lesson.s);
+  var short = store.get('shortSubjects') === true;
+  var bySubject = new Map();
+  Object.keys(custom).forEach(function (name) {
+    var key = subjectKey(name);
+    if (!bySubject.has(key)) bySubject.set(key, custom[name]);
   });
-  var name = using != null ? custom[using] : null;
-  if (name) return withoutCredit(name);
-  // Словарь отдаёт строчные — «алгоритмы», «физра»: заглавная только при показе.
-  var text = store.get('shortSubjects') === true && lesson.sn ? capitalize(lesson.sn) : lesson.s;
-  return hasCredit(lesson) ? withoutCredit(text) : text;
+  return function (lesson) {
+    var name = Object.prototype.hasOwnProperty.call(custom, lesson.s) ? custom[lesson.s] : bySubject.get(subjectKey(lesson.s));
+    if (name) return withoutCredit(name);
+    var text = short && lesson.sn ? capitalize(lesson.sn) : lesson.s;
+    return hasCredit(lesson) ? withoutCredit(text) : text;
+  };
 }
 
 function shareLesson(lesson, slot) {
@@ -163,9 +157,7 @@ function isForeign(lesson, groups) {
   return groups.length > 0 && (lesson.slots || []).indexOf(0) < 0;
 }
 
-function lessonRow(lesson, bells, isNow, key, groups, saidAbove) {
-  // Пара только у других выбранных групп: её видно сразу, а не только по
-  // значкам — серый фон, приглушённый текст и подпись.
+function lessonRow(lesson, bells, isNow, key, groups, saidAbove, subject) {
   var foreign = isForeign(lesson, groups);
   var time = lessonTime(bells, lesson.n);
   var place;
@@ -182,7 +174,7 @@ function lessonRow(lesson, bells, isNow, key, groups, saidAbove) {
   var body = h('div', { class: 'lesson-body' },
     // Чья пара — первой строкой: сначала видно, что она не своя.
     foreign && !saidAbove ? h('div', { class: 'sub only-at' }, onlyAt(lesson.slots, groups)) : null,
-    h('div', { class: 'subject' + (isCancelled(lesson) ? ' cancelled' : '') }, subjectText(lesson)),
+    h('div', { class: 'subject' + (isCancelled(lesson) ? ' cancelled' : '') }, subject(lesson)),
     h('div', { class: 'lesson-meta' },
       place,
       // Подпись группы — вместо преподавателя: у преподавателя важно, кому
@@ -325,11 +317,6 @@ function nowLabel() {
   return el;
 }
 
-function keyed(el, key) {
-  el.setAttribute('data-key', key);
-  return el;
-}
-
 function note(lesson) {
   if (isCancelled(lesson)) {
     return h('div', { class: 'cancel-note' }, lesson.c ? 'Отменена — ' + lesson.c : 'Отменена');
@@ -360,6 +347,6 @@ function onlineLink(url, key) {
       end ? ' ' : null,
       end ? h('span', { class: 'link-end' }, '· …/' + end) : null),
     h('div', { class: 'link-buttons' },
-      isWebLink(url) ? keyed(actionLink('Открыть', url, 'link-button open'), 'open-link:' + key) : null,
+      isWebLink(url) ? actionLink('Открыть', url, 'link-button open', 'open-link:' + key) : null,
       copy));
 }

@@ -190,7 +190,8 @@ test('ссылка в таблицу — к блоку группы и дню', 
   assert.equal(sheetLink(teacher, '2026-09-28', null), 'https://s#gid=1&range=AB10:AE21');
   // День под повторным заголовком — в колонку дня, и без пар.
   const moved = Object.assign({}, schedule, { days: [{ d: '2026-09-28', row: 76, col: 'GA', l: [] }] });
-  assert.equal(sheetLink(moved, '2026-09-28', null), schedule.src_url + '&range=GA76:GD87');
+  moved.g = 'group';
+  assert.equal(sheetLink(cleanSchedule(moved), '2026-09-28', null), schedule.src_url + '&range=GA76:GD87');
 });
 
 test('картинка дня — адрес от id группы и даты', () => {
@@ -624,21 +625,21 @@ test('строка о службе: проверка, правка коллед�
 
 test('короткие названия: по умолчанию полные, словарь — с заглавной', async () => {
   const store = await import('../assets/js/store.js');
-  const { subjectText } = await import('../assets/js/ui/days.js');
+  const { subjectFormatter } = await import('../assets/js/ui/days.js');
   const lesson = { s: 'Основы алгоритмизации и программирования', sn: 'алгоритмы' };
   // Переключатель не трогали и выключали — полное название, слово словаря не меняется.
   store.remove('shortSubjects');
-  assert.equal(subjectText(lesson), lesson.s);
+  assert.equal(subjectFormatter()(lesson), lesson.s);
   store.set('shortSubjects', false);
-  assert.equal(subjectText(lesson), lesson.s);
+  assert.equal(subjectFormatter()(lesson), lesson.s);
   assert.equal(lesson.sn, 'алгоритмы');
   // Включили — короткое, первая буква заглавная.
   store.set('shortSubjects', true);
-  assert.equal(subjectText(lesson), 'Алгоритмы');
+  assert.equal(subjectFormatter()(lesson), 'Алгоритмы');
   assert.equal(lesson.sn, 'алгоритмы');
   // Своё название важнее словаря и switch не спрашивает.
   store.set('subjectShorts', { 'Основы алгоритмизации и программирования': 'Алгоритмы и структуры' });
-  assert.equal(subjectText(lesson), 'Алгоритмы и структуры');
+  assert.equal(subjectFormatter()(lesson), 'Алгоритмы и структуры');
   store.remove('subjectShorts');
   store.remove('shortSubjects');
 });
@@ -669,6 +670,7 @@ test('сравнение показывает дни обеих групп и с
   assert.equal(days[0].right.st, 'practice');
   assert.equal(days[1].left, undefined);
   assert.equal(comparisonRows([first], [first])[0].common, first);
+  assert.equal(comparisonRows([first], [{ ...first, sn: 'Рис. (зачёт)' }])[0].common, null);
   assert.equal(comparisonRows([first], [{ ...first, r: '201' }])[0].common, null);
   assert.equal(comparisonRows([first], [first, { ...first, r: '201' }])[0].common, null);
   assert.deepEqual(comparisonRows([first], [{ ...first, n: 7 }]).map(row => row.number), [1, 7]);

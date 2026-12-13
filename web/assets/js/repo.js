@@ -73,7 +73,7 @@ function subject() {
   return (isTeacher() ? 't:' : 's:') + (own ? own.id : '');
 }
 
-function dropSchedule() {
+export function forgetSchedule() {
   var previous = store.get('schedule');
   if (previous) {
     try { saveSubjectCatalog([cleanSchedule(previous)]); } catch (e) { /* испорченный снимок */ }
@@ -98,7 +98,7 @@ export function selectGroup(group) {
   clearGone();
   if (unchanged) return;
   // Расписание прежней группы показывать нельзя.
-  dropSchedule();
+  forgetSchedule();
   // Остальные группы остаются: выбрать можно любые, к своей они не
   // привязаны. Кроме новой своей — дважды одну не показываем.
   var list = store.get('extras') || [];
@@ -114,7 +114,7 @@ export function selectSelf(teacher) {
   store.set('teacher', { id: teacher.id, name: teacher.name });
   clearGone();
   if (unchanged) return;
-  dropSchedule();
+  forgetSchedule();
 }
 
 /**
@@ -159,7 +159,7 @@ export function migrateGroups() {
     try {
       store.set('schedule', ownOnly(cleanSchedule(saved)));
     } catch (e) {
-      dropSchedule();
+      forgetSchedule();
     }
   }
   store.remove('second');
@@ -168,11 +168,6 @@ export function migrateGroups() {
 }
 
 // ——— состояние ———
-
-/** Забыть сохранённое расписание — после того как на нём упала отрисовка. */
-export function forgetSchedule() {
-  dropSchedule();
-}
 
 /**
  * День, с которого открыть список: сегодня, а после последнего звонка — завтра.
@@ -199,7 +194,7 @@ export function saved() {
     try {
       value = cleanSchedule(body);
     } catch (e) {
-      dropSchedule();
+      forgetSchedule();
       savedMemo = { raw: store.raw('schedule'), value: null };
       return null;
     }
@@ -213,21 +208,24 @@ export function fetchedAt() {
 }
 
 /** Снимки остальных групп, приведённые к форме: {id: расписание}. Испорченный — без него. */
+var extraMemo = { raw: undefined, value: null };
+
 function extraSchedules() {
+  var raw = store.raw('extraSchedules');
+  if (raw === extraMemo.raw) return extraMemo.value;
   var body = store.get('extraSchedules') || {};
-  var out = {};
+  var out = Object.create(null);
   Object.keys(body).forEach(function (id) {
     try {
       out[id] = cleanSchedule(body[id]);
     } catch (e) { /* испорченный — как не пришедший */ }
   });
+  extraMemo = { raw: raw, value: out };
   return out;
 }
 
 export function extraSchedule(id) {
-  var snapshot = (store.get('extraSchedules') || {})[id];
-  if (!snapshot) return null;
-  try { return cleanSchedule(snapshot); } catch (e) { return null; }
+  return extraSchedules()[id] || null;
 }
 
 function saveSubjectCatalog(schedules) {
@@ -300,7 +298,7 @@ function writeExtras(answers) {
   saveSubjectCatalog(Object.keys(previous).map(function (id) { return previous[id]; })
     .concat(answers.map(function (answer) { return answer.schedule; })));
   var list = extras().map(function (g) {
-    var answer = answers.filter(function (a) { return a.group.id === g.id; })[0];
+    var answer = answers.find(function (a) { return a.group.id === g.id; });
     if (!answer) return g;
     if (answer.schedule) {
       var id = answer.schedule.g || g.id;

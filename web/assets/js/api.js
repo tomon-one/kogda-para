@@ -59,11 +59,11 @@ export function meta() {
 }
 
 export function groups() {
-  return getJson('/v1/groups').then(function (body) { return body.groups || []; });
+  return getJson('/v1/groups').then(function (body) { return body.groups; });
 }
 
 export function teachers() {
-  return getJson('/v1/teachers').then(function (body) { return body.teachers || []; });
+  return getJson('/v1/teachers').then(function (body) { return body.teachers; });
 }
 
 export function rooms(date) {

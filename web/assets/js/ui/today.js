@@ -95,8 +95,9 @@ export function mainScreen(app) {
       app.render();
     });
   }
-  var ownDays = comparison ? comparison.days : (app.shown() || main || {}).days || [];
-  var strip = !route.kind && ownDays.length ? weekStrip(app.scrollTarget(), app.now().date) : null;
+  var schedule = route.kind || comparison ? main : app.shown();
+  var ownDays = comparison ? comparison.days : schedule && schedule.days;
+  var strip = !route.kind && ownDays && ownDays.length ? weekStrip(app.scrollTarget(), app.now().date) : null;
   if (strip && picker) {
     strip.classList.add('with-comparison');
     strip.appendChild(picker);
@@ -155,7 +156,7 @@ export function mainScreen(app) {
     // Листа экзаменов в таблице нет — говорим это, а не показываем пустоту.
     content.appendChild(explanation('Экзаменов нет', 'Действующего графика экзаменов в таблице колледжа нет.'));
   } else {
-    ownView(app, content, comparison);
+    ownView(app, content, comparison, schedule);
     if (teacherMode) {
       // Своё расписание преподавателя — сразу, остальные — по кнопке.
       screen.appendChild(h('div', { class: 'bottom-bar' },
@@ -208,14 +209,12 @@ export function serviceLine(app) {
 function topbar(app, own) {
   var title = h('h1', { class: 'topbar-title name' }, own ? own.name : '');
   onLongPress(title, function () { showTally(app); });
-  var refresh = refreshButton(app);
-
 
   return h('header', { class: 'topbar' },
     h('div', { class: 'title-block' },
       title,
       h('div', { class: 'fetched' }, serviceLine(app))),
-    refresh,
+    refreshButton(app),
     h('button', {
       type: 'button', class: 'icon-button', 'aria-label': 'Настройки', title: 'Настройки',
       onclick: function () { app.go('settings'); },
@@ -250,12 +249,11 @@ export function refreshButton(app) {
   }
   // Пока крутится — не disabled, а aria-disabled и пропуск нажатий:
   // выключенная кнопка теряет фокус клавиатуры.
-  var refresh = h('button', {
+  return h('button', {
     type: 'button', class: 'icon-button', 'aria-label': label, title: label, 'data-key': 'refresh',
     'aria-disabled': spinning ? 'true' : null,
     onclick: function () { if (!spinning) app.refresh(true, true); },
   }, refreshIcon);
-  return refresh;
 }
 
 var TAB_NAMES = {
@@ -418,8 +416,7 @@ function explanation(title, text, link, busy, action) {
     action || null);
 }
 
-function ownView(app, content, comparison) {
-  var schedule = app.saved();
+function ownView(app, content, comparison, schedule) {
   var platesEl = plates(app);
   var missing = comparison && comparison.days.length ? null
     : explainMissing(app, schedule, app.state.refreshing, app.server().src_url);
@@ -428,7 +425,7 @@ function ownView(app, content, comparison) {
     content.appendChild(missing);
   } else {
     // Вместе с парами остальных выбранных групп — только на экране.
-    content.appendChild(dayCards(app.shown() || schedule, app.now(), platesEl, app.scrollTarget(), comparison));
+    content.appendChild(dayCards(schedule, app.now(), platesEl, app.scrollTarget(), comparison));
   }
   var bar = installBar(app);
   if (bar) content.appendChild(bar);
@@ -453,7 +450,7 @@ function chosenView(app, kind, id) {
   var platesEl = plates(app);
   var ready = other && other.kind === kind && other.id === id;
   var list = kind === 'teachers' ? app.state.teachers : app.state.groups;
-  var known = (list || []).filter(function (x) { return x.id === id; })[0];
+  var known = (list || []).find(function (x) { return x.id === id; });
   var name = known ? known.name : ready && other.schedule ? other.schedule.gn : '';
   var box = h('div', { class: 'chosen' },
     h('div', { class: 'chosen-head' },
@@ -472,7 +469,7 @@ function chosenView(app, kind, id) {
       : 'Расписание не загрузилось. Проверьте интернет и нажмите ⟳ вверху.'));
   } else {
     var missing = explainMissing(app, other.schedule, false, null);
-    if (other.failed && other.schedule) box.appendChild(h('p', { class: 'nothing' }, 'Не обновилось — на экране прежнее.'));
+    if (other.failed) box.appendChild(h('p', { class: 'nothing' }, 'Не обновилось — на экране прежнее.'));
     // «Сейчас» — над днями: искать сегодняшний день не надо.
     if (!missing && kind === 'teachers') {
       var line = teacherNow(other.schedule, app.now());

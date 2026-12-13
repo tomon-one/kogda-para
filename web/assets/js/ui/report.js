@@ -3,13 +3,12 @@
 
 import { h, dialog, closeDialog, copyText, snackbar, standalone, externalLink, registerSectionView } from './dom.js';
 import { VERSION, build } from '../version.js';
-import { CHANNEL, persistent } from '../store.js';
-import { browserZone, formatShort, parseIso } from '../time.js';
+import { browserZone, formatShort, parseIso, timeText } from '../time.js';
 import * as store from '../store.js';
 
 export function reportText(app) {
   var lines = [];
-  lines.push('Когда пара? ' + VERSION + (CHANNEL === 'tested' ? ' tested' : '') + ' (' + build() + ')');
+  lines.push('Когда пара? ' + VERSION + (store.CHANNEL === 'tested' ? ' tested' : '') + ' (' + build() + ')');
   lines.push('Браузер: ' + navigator.userAgent);
   lines.push('Экран: ' + window.innerWidth + '×' + window.innerHeight +
     (standalone() ? ', открыт значком' : ', вкладка браузера'));
@@ -39,7 +38,7 @@ export function reportText(app) {
   }
   lines.push('Сервер: ' + (app.server().status || 'ok') + (app.gone() ? ', выбранного нет в таблице' : ''));
   lines.push(pushLine(app));
-  if (!persistent()) lines.push('Хранилище браузера: запрещено, выбор забудется');
+  if (!store.persistent()) lines.push('Хранилище браузера: запрещено, выбор забудется');
   lines.push('Часы: ' + formatShort(Date.now()) + ', ' + browserZone());
   return lines.join('\n');
 }
@@ -56,9 +55,10 @@ function pushLine(app) {
   var host = '—';
   try { if (saved.endpoint) host = new URL(saved.endpoint).hostname; } catch (e) { host = '—'; }
   var permission = typeof Notification !== 'undefined' ? Notification.permission : '—';
-  if (!c.changes && !c.remind) return 'Уведомления: выключены, разрешение ' + permission;
+  if (!c.changes && !c.remind && !c.digest) return 'Уведомления: выключены, разрешение ' + permission;
   return 'Уведомления: изменения ' + (c.changes ? 'да' : 'нет') + ', напоминание ' +
-    (c.remind ? c.remind + ' мин' : 'нет') + ', разрешение ' + permission + ', служба ' + host +
+    (c.remind ? c.remind + ' мин' : 'нет') + ', вечерняя сводка ' +
+    (c.digest ? timeText(c.digest) : 'нет') + ', разрешение ' + permission + ', служба ' + host +
     ', переслано ' + (saved.sent ? formatShort(saved.sent) : 'никогда');
 }
 

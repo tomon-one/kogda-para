@@ -159,10 +159,6 @@ export function subjectCatalogRows(sources, history, legacy, custom) {
  * `cov`: выдумывать дни за краем листа нельзя. У вставленного `absent`.
  */
 export function daysWithGaps(schedule) {
-  return gaps(schedule);
-}
-
-function gaps(schedule) {
   var present = schedule.days || [];
   if (present.length < 2) return present;
   var cov = schedule.cov || [];
@@ -263,7 +259,7 @@ export function teacherNow(schedule, now) {
 
 /** Место пары: «онлайн», «каб. 214»; у блока в двух кабинетах — через запятую. */
 function placeOf(lessons) {
-  var online = lessons.filter(isOnline)[0];
+  var online = lessons.find(isOnline);
   if (online) return onlineLabel(online);
   var rooms = [];
   lessons.forEach(function (l) {
@@ -446,7 +442,6 @@ export function startsFreePair(days, index, groups) {
   return !!(free(0) && free(1) && !free(-1) && !free(2));
 }
 
-/** Есть ли в сохранённом окне сегодняшний день. */
 /**
  * День внутри снимка: дни есть и до, и начиная с него. Воскресенья и праздника
  * в ответе нет — снимок с ними вокруг всё равно свежий (как coversToday в приложении).
@@ -496,6 +491,7 @@ export function cleanSchedule(body) {
   body.days.forEach(function (day) {
     if (!day || typeof day.d !== 'string') return;
     var clean = { d: day.d, l: [] };
+    if (typeof day.col === 'string') clean.col = day.col;
     if (typeof day.row === 'number') clean.row = day.row;
     var own = cleanBells(day.bl);
     if (Object.keys(own).length) clean.bl = own;
@@ -511,13 +507,10 @@ export function cleanSchedule(body) {
     (Array.isArray(day.l) ? day.l : []).forEach(function (l) {
       if (!l || typeof l.n !== 'number') return;
       var lesson = { n: l.n, s: text(l.s) || 'Занятие' };
-      ['k', 'r', 'u', 'c', 'gr', 'col'].forEach(function (key) {
+      ['k', 'r', 'u', 'c', 'gr', 'col', 'sn'].forEach(function (key) {
         var value = text(l[key]);
         if (value) lesson[key] = value;
       });
-      // Короткое имя предмета от службы: без него настройка «короткие» молчала бы.
-      var short = text(l.sn);
-      if (short) lesson.sn = short;
       if (Array.isArray(l.t)) {
         var teachers = l.t.filter(function (t) { return typeof t === 'string'; });
         if (teachers.length) lesson.t = teachers;

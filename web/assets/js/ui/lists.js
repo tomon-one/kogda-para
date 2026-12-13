@@ -119,7 +119,7 @@ export function othersList(app, kind, selfId) {
     var query = app.state.queries[key] || '';
     var found = query.trim() ? list.filter(function (r) { return matchesQuery(r.name, query); }) : list;
     var pins = app.pinned(kind);
-    var self = selfId ? found.filter(function (r) { return r.id === selfId; })[0] : null;
+    var self = selfId ? found.find(function (r) { return r.id === selfId; }) : null;
     var favourites = found.filter(function (r) { return pins.indexOf(r.id) >= 0 && r.id !== selfId; });
     var others = found.filter(function (r) { return pins.indexOf(r.id) < 0 && r.id !== selfId; });
 

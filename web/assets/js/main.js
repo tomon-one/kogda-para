@@ -39,9 +39,9 @@ Object.assign(app, {
   gone: repo.gone,
   goneSuspected: repo.goneSuspected,
   pinned: repo.pinned,
-  now: function () { return collegeNow(); },
-  scrollTarget: function () { return repo.openingDate(); },
-  togglePin: function (kind, id) { repo.togglePin(kind, id); },
+  now: collegeNow,
+  scrollTarget: repo.openingDate,
+  togglePin: repo.togglePin,
   theme: function () { return store.get('theme') || 'system'; },
   /** Короткие названия предметов; по умолчанию полные. */
   shortSubjects: function () { return store.get('shortSubjects') === true; },
@@ -144,7 +144,7 @@ Object.assign(app, {
   tally: function () { return store.get('tally') || { opens: 0, since: 0 }; },
   channelSeen: function () { return !!store.get('channelSeen'); },
   setChannelSeen: function () { store.set('channelSeen', 1); render(); },
-  render: function () { render(); },
+  render: render,
   pushBlocker: push.blocker,
   pushBehind: function () { return push.behind(pushSubject()); },
   syncPush: syncPush,
@@ -221,10 +221,11 @@ function pick(mode, row) {
     else render();
   } else {
     var before = repo.chosen();
+    var wasTeacher = repo.isTeacher();
     if (mode === 'self') repo.selectSelf(row);
     else repo.selectGroup(row);
     // Напоминание о паре прежней группы — прочь.
-    if (before && before.id !== row.id) closeReminders();
+    if (before && (before.id !== row.id || wasTeacher !== repo.isTeacher())) closeReminders();
     state.wanted = OPENING;
     // Уведомления — о новой своей группе, а не о прежней.
     pushTries = 0;
@@ -252,7 +253,7 @@ function clockKey() {
 function clockKeyOf() {
   var now = collegeNow();
   var schedule = repo.saved();
-  var bells = bellsOn(schedule || (state.other && state.other.schedule), now.date);
+  var bells = bellsOn((app.route.id && state.other && state.other.schedule) || schedule, now.date);
   var passed = 0;
   Object.keys(bells).forEach(function (n) {
     (bells[n] || []).forEach(function (t) {
@@ -382,7 +383,7 @@ countOpen();
 // К сегодняшнему дню и на первом заходе, а не только при смене экрана, иначе
 // наверху стоял бы понедельник.
 // «?day=2026-11-19» — адрес из нажатой сводки: открываем тот день, о котором она.
-var askedDay = new URLSearchParams(location.search).get('day');
+var askedDay = noticeQuery.get('day');
 state.wanted = /^\d{4}-\d{2}-\d{2}$/.test(askedDay || '') ? askedDay : repo.openingDate();
 if (repo.cachedGroups().length) state.groups = repo.cachedGroups();
 if (repo.cachedTeachers().length) state.teachers = repo.cachedTeachers();

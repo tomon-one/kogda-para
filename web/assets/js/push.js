@@ -15,8 +15,6 @@ var TIMEOUT_MS = 30000;
 var RESYNC_MS = 24 * 60 * 60 * 1000;
 // Ключ службы сверяется не чаще раза в час: меняет его только автор.
 var KEY_CHECK_MS = 60 * 60 * 1000;
-// Куда вести нажатие на уведомление: корень или /tested/.
-var SITE = store.CHANNEL === 'tested' ? 'tested' : 'main';
 
 export var REMIND_CHOICES = [10, 15, 20, 30, 45, 60, 90, 120, 180, 240];
 
@@ -163,7 +161,7 @@ function askPermission() {
  * getRegistration отдаёт регистрацию основного сайта (scope /): подписка с
  * неё — подписка основного сайта, и служба переписала бы её на выбор tested.
  */
-function ownRegistration() {
+export function ownRegistration() {
   var scope = new URL('./', location.href).href;
   return navigator.serviceWorker.getRegistration().then(function (registration) {
     return registration && registration.scope === scope ? registration : null;
@@ -260,13 +258,13 @@ function subscribe(next, who, permission) {
       changes: !!next.changes,
       remind: next.remind || 0,
       digest: next.digest || 0,
-      site: SITE,
+      site: store.CHANNEL,
     }).then(function () {
       store.set(KEY, {
         changes: !!next.changes, remind: next.remind || 0, last: next.remind || lastRemind(),
         digest: next.digest || 0, lastDigest: next.digest || lastDigest(),
         kind: who.kind, id: who.id, extras: who.extras || {}, extraGone: found.extraGone,
-        key: found.key, site: SITE, sent: Date.now(),
+        key: found.key, site: store.CHANNEL, sent: Date.now(),
         endpoint: json.endpoint,
       });
       return choice();
@@ -338,7 +336,7 @@ function syncSubscription(who) {
   if (blocker()) return Promise.resolve(false);
   if (Notification.permission !== 'granted') return Promise.resolve(false);
   // Прежние подписки не знали сайта — переслать сразу.
-  var moved = saved.site !== SITE || selectionDiffers(saved, who);
+  var moved = saved.site !== store.CHANNEL || selectionDiffers(saved, who);
   var due = moved || Date.now() - (saved.sent || 0) >= RESYNC_MS;
   // Браузер сменил подписку сам, а перенос у службы не вышел (прежней записи
   // уже не было) — адрес не тот, что записан: переслать сразу.

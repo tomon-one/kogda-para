@@ -10,8 +10,7 @@ import { currentLessonNumber, lessonTime, openingDay, parseTime } from '../sched
 // включительно, иначе вкладки расходились бы на звонке.
 
 /** Пара по умолчанию: сегодня — идущая или следующая, иначе первая. */
-function defaultPair(body, now) {
-  var numbers = Object.keys(body.bells || {}).map(Number).sort(function (a, b) { return a - b; });
+function defaultPair(body, numbers, now) {
   if (!numbers.length) return 1;
   if (body.date !== now.date) return numbers[0];
   for (var i = 0; i < numbers.length; i++) {
@@ -64,20 +63,10 @@ var DAYS_SHOWN = 3;
 var ENTER_MS = 260;
 
 /** Только что сменили день или пару — то, что зависит от выбора, въезжает; перестройка продолжает с того же места. */
-function entering(el, st) {
-  var since = Date.now() - (st.changedAt || 0);
+function entering(el, st, cls) {
+  var since = Date.now() - st.changedAt;
   if (since < ENTER_MS) {
-    el.classList.add('rooms-enter');
-    shiftBack(el, since);
-  }
-  return el;
-}
-
-/** Только что выбранная кнопка загорается, а не вспыхивает. */
-function chipEntering(el, st) {
-  var since = Date.now() - (st.changedAt || 0);
-  if (since < ENTER_MS) {
-    el.classList.add('chip-enter');
+    el.classList.add(cls || 'rooms-enter');
     shiftBack(el, since);
   }
   return el;
@@ -110,13 +99,13 @@ export function roomsView(app) {
         if (d === selected) return;
         pick(function () { st.date = d; st.pair = null; });
       }, 'room-day:' + d);
-      return d === selected && d === st.date && body && typeof body === 'object' ? chipEntering(c, st) : c;
+      return d === selected && d === st.date && body && typeof body === 'object' ? entering(c, st, 'chip-enter') : c;
     })));
   }
 
   if (body === undefined || body === null || body === 'failed' || body === 'missing') {
     var other = Object.keys(app.state.rooms).map(function (d) { return app.state.rooms[d]; })
-      .filter(function (b) { return b && typeof b === 'object' && b.days && b.days.length; })[0];
+      .find(function (b) { return b && typeof b === 'object' && b.days && b.days.length; });
     if (st.date && other) wrap.appendChild(dayChips(other.days.slice(0, DAYS_SHOWN), date));
   }
   if (body === undefined || body === null) {
@@ -125,7 +114,7 @@ export function roomsView(app) {
     return wrap;
   }
   if (body === 'failed' || body === 'missing') {
-    if (body === 'failed') app.loadRooms(date, false);
+    app.loadRooms(date, false);
     if (body === 'missing' && st.date) {
       st.date = null;
       return roomsView(app);
@@ -156,7 +145,8 @@ export function roomsView(app) {
 
   wrap.appendChild(dayChips(days, body.date));
 
-  var pair = st.pair || defaultPair(body, now);
+  var pair = numbers.indexOf(st.pair) >= 0 ? st.pair : defaultPair(body, numbers, now);
+  var time = lessonTime(body.bells, pair);
   var running = currentLessonNumber(body.bells, body.date, now);
   wrap.appendChild(h('div', null, h('span', { class: 'chips-label muted' }, 'Пара'), h('div', { class: 'chips pairs' }, numbers.map(function (n) {
     var c = chip(String(n), n === pair, function () {
@@ -167,9 +157,9 @@ export function roomsView(app) {
       c.classList.add('now');
       c.title = 'Идёт сейчас';
     }
-    return n === pair && n === st.pair ? chipEntering(c, st) : c;
+    return n === pair && n === st.pair ? entering(c, st, 'chip-enter') : c;
   }))));
-  wrap.appendChild(entering(h('p', { class: 'room-when' }, pair + ' пара' + (lessonTime(body.bells, pair) ? ', ' + lessonTime(body.bells, pair) : '')
+  wrap.appendChild(entering(h('p', { class: 'room-when' }, pair + ' пара' + (time ? ', ' + time : '')
     + (pair === running ? ' · идёт сейчас' : '')), st));
 
   var busy = (body.busy || {})[pair] || {};

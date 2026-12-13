@@ -1,6 +1,6 @@
 import { h, icon, dialog, closeDialog } from './dom.js';
 import { addDays, dayTitle, isDate, weekday, weekStart } from '../time.js';
-import { DAYS, currentLessonNumber, daysWithGaps, freeDay, isNeighbours, startsFreePair, stateDayText } from '../schedule.js';
+import { DAYS, currentLessonNumber, daysWithGaps, freeDay, hasCredit, isNeighbours, startsFreePair, stateDayText } from '../schedule.js';
 import { dayCaption, isCancelled, isOnline, onlineLabel, roomLabel } from '../format.js';
 import { same } from '../group-merge.js';
 
@@ -59,7 +59,7 @@ export function comparisonRows(left, right) {
       var first = here[0], second = there[0];
       var shared = here.length === 1 && there.length === 1 && same(first, second) &&
         JSON.stringify(first.t || []) === JSON.stringify(second.t || []) &&
-        first.k === second.k && first.c === second.c;
+        first.k === second.k && first.c === second.c && hasCredit(first) === hasCredit(second);
       return { number: number, left: here, right: there, common: shared ? first : null };
     });
 }
@@ -111,7 +111,7 @@ export function comparisonCard(day, now, sources, subject, share, link) {
       entries.length ? entries.map(function (entry, i) {
       var meta = [cls === 'compare-common' ? 'Обе группы' : null,
         isOnline(entry) ? onlineLabel(entry) : roomLabel(entry.r),
-        isCancelled(entry) ? 'Отменена' : null].filter(Boolean).join(' · ');
+        hasCredit(entry) ? 'Зачёт' : null, isCancelled(entry) ? 'Отменена' : null].filter(Boolean).join(' · ');
       return h('div', { class: 'compare-lesson' },
         h('div', { class: isCancelled(entry) ? 'cancelled' : null }, subject(entry)),
         meta ? h('div', { class: 'compare-meta' }, meta) : null,

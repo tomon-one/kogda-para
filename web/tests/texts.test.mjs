@@ -37,9 +37,9 @@ test('настройки: во вкладке «Расписание» исхо�
   const data = settings.indexOf("section('Исходная таблица'");
   const groups = settings.indexOf("'Группы и подгруппы'");
   assert.ok(data >= 0 && groups >= 0);
-  const page = settings.indexOf("schedule: h('div'");
-  const next = settings.indexOf("notifications: h('div'");
-  assert.ok(page < data && data < groups && groups < next);
+  const page = settings.indexOf("return h('div', { class: 'schedule-settings'");
+  const next = settings.indexOf("function siteSettings(");
+  assert.ok(page >= 0 && page < data && data < groups && groups < next);
   assert.ok(!settings.includes('Подписи у пар'));
   // У кнопки с карандашом есть подпись для чтеца.
   assert.ok(settings.includes("'Сменить основную группу'"));

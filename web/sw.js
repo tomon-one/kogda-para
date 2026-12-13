@@ -155,9 +155,7 @@ self.addEventListener('fetch', function (event) {
   var request = event.request;
   if (request.method !== 'GET') return;
   var url = new URL(request.url);
-  // Страница с «#…» и без — один файл.
-  var key = request.mode === 'navigate' && url.href.split('#')[0].split('?')[0] === URLS[0]
-    ? URLS[0] : url.origin + url.pathname;
+  var key = url.origin + url.pathname;
   // Только свои файлы. /v1/, /download/ и сайт tested под основным воркером
   // идут в сеть как есть.
   if (URLS.indexOf(key) < 0) return;
@@ -231,13 +229,12 @@ function showChanges(data) {
   var days = data.days || [];
   var who = data.who || '';
   var fresh = String(data.body || '').split('\n').map(function (text, i) { return [days[i] || '', text]; });
-  closeChangedReminders(fresh);
   // Непрочитанное прежнее не затирать: новые строки — к старым, прошедшие
   // дни — прочь (announceChanges в приложении). Прежнее закрыть: на айфоне
   // тот же tag не заменяет уведомление, а ставит второе рядом (WebKit 258922).
   // Склеиваются строки только того же расписания, иначе после смены группы
   // висящая отмена прежней читалась бы как своя.
-  return self.registration.getNotifications({ tag: 'changes' }).then(function (open) {
+  var shown = self.registration.getNotifications({ tag: 'changes' }).then(function (open) {
     var older = [];
     open.forEach(function (n) {
       var same = ((n.data && n.data.who) || '') === who;
@@ -279,6 +276,7 @@ function showChanges(data) {
   }, function () {
     return show(data.title || 'Расписание изменилось', data.body, 'changes', { lines: fresh, who: who });
   });
+  return Promise.all([shown, closeChangedReminders(fresh)]);
 }
 
 function showLesson(data) {
@@ -317,7 +315,7 @@ function closeChangedReminders(lines) {
     if (m) numbers.push(Number(m[1]));
   });
   if (!numbers.length) return;
-  self.registration.getNotifications({ tag: 'lesson' }).then(function (open) {
+  return self.registration.getNotifications({ tag: 'lesson' }).then(function (open) {
     open.forEach(function (n) {
       if (n.data && numbers.indexOf(n.data.n) >= 0) n.close();
     });

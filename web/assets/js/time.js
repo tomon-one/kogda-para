@@ -34,6 +34,11 @@ function pad(n) {
   return n < 10 ? '0' + n : String(n);
 }
 
+/** Время вечерней сводки хранится в минутах от полуночи. */
+export function timeText(minutes) {
+  return pad(Math.floor(minutes / 60)) + ':' + pad(minutes % 60);
+}
+
 /** Час из Intl: Chrome с hour12: false пишет полночь как «24». */
 export function hourOf(value) {
   return Number(value) % 24;

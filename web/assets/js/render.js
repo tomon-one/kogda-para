@@ -126,7 +126,6 @@ function renderScreen(navigated) {
     if (fresh) {
       active.__onChange = fresh.__onChange;
       fresh.parentNode.replaceChild(active, fresh);
-      active.__onChange();
     }
   }
   clear(root);

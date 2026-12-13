@@ -348,8 +348,6 @@
 .about-details { margin-top: 8px; }
 .about-details summary { padding: 10px 0; cursor: pointer; }
 .about-details .action:last-child { grid-column: 1 / -1; }
-.setting-actions { margin-top: 10px; }
-.setting-actions .action { margin: 0; }
 
 .lesson-body {
   flex: 1;

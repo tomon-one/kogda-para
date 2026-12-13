@@ -3,10 +3,10 @@
 
 import { h, actionButton, isIos, isIpad, isAndroid, isChrome, dialog, closeDialog, section } from './dom.js';
 import { durationShort, tileLabel } from '../format.js';
-import { DIGEST_DEFAULT, DIGEST_MAX, DIGEST_MIN, REMIND_CHOICES, extraGoneEnabled, lastDigest, lastRemind, revoked, service } from '../push.js';
+import { DIGEST_MAX, DIGEST_MIN, REMIND_CHOICES, extraGoneEnabled, lastDigest, lastRemind, revoked, service } from '../push.js';
+import { timeText } from '../time.js';
 import { CHANNEL } from '../store.js';
 
-/** Выключатель строкой: подпись слева, бегунок справа (SwitchRow в приложении). */
 function switchRow(label, on, onChange, key) {
   var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'data-key': key });
   input.checked = on;
@@ -45,7 +45,7 @@ export function notifications(app, teacherMode) {
     // У значка своё хранилище: выбор из Safari туда не переезжает (WebKit
     // 181849) — группу придётся выбрать ещё раз.
     return section(title, h('p', null, 'На ' + device[0] + ' уведомления приходят только сайту со значком на экране ' +
-      '«Домой», на iOS 16.4 и новее. Добавьте значок — раздел выше — и откройте сайт им: там ' +
+      '«Домой», на iOS 16.4 и новее. Добавьте значок по подсказке во вкладке «Сайт» и откройте его: там ' +
       (teacherMode ? 'выберите себя' : 'выберите группу') + ' ещё раз (у значка свои настройки) и включите уведомления.'));
   }
   if (why === 'webview') {
@@ -183,13 +183,6 @@ export function notifications(app, teacherMode) {
 /** Границы своего времени — те же, что у службы (REMIND_MIN, REMIND_MAX в push/subscription.py). */
 var REMIND_MIN = 10;
 var REMIND_MAX = 240;
-
-/** «20:00» из минуты дня. */
-function timeText(minutes) {
-  var h = Math.floor(minutes / 60);
-  var m = minutes % 60;
-  return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
-}
 
 /** Окно времени сводки: быстрые вечера и своё «ЧЧ:ММ». */
 function digestDialog(current, onPick) {
