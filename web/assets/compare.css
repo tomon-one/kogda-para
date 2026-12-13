@@ -7,8 +7,8 @@
   font-size: 13px;
   font-weight: 600;
 }
-.week-strip.with-comparison { flex-direction: column; max-width: none; }
-.with-comparison .compare-picker { margin: 4px -4px -4px; }
+.week-strip.with-comparison { flex-direction: column; max-width: none; margin-bottom: 6px; }
+.with-comparison .compare-picker { margin: 2px -4px -3px; }
 .compare-picker.compare-picker-all {
   display: flex;
   justify-content: center;
@@ -50,9 +50,9 @@
   justify-content: center;
   gap: 8px;
   min-width: 0;
-  min-height: 44px;
-  margin: 3px 4px 3px 0;
-  padding: 6px 8px;
+  min-height: 38px;
+  margin: 2px 4px 2px 0;
+  padding: 4px 8px;
   border: 0;
   border-radius: 10px;
   background: var(--surface-variant);
