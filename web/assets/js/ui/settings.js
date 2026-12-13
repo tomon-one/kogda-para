@@ -308,12 +308,19 @@ function siteSettings(app) {
     ]));
 }
 
+function beforeFirstClass() {
+  return section('Перед первой парой', ['Во сколько выйти', 'Пропускать гимн'].map(function (label) {
+    return h('div', { class: 'upcoming-setting', 'aria-disabled': 'true' },
+      h('span', null, label), h('span', { class: 'upcoming-tag' }, 'скоро, 2027'));
+  }));
+}
+
 export function settingsScreen(app) {
   var tabs = {
     schedule: scheduleSettings,
     notifications: function () {
       return h('div', null, app.chosen() ? notifications(app, app.isTeacher())
-        : section('Уведомления', h('p', null, 'Сначала выберите группу или себя в расписании.')));
+        : section('Уведомления', h('p', null, 'Сначала выберите группу или себя в расписании.')), beforeFirstClass());
     },
     site: siteSettings,
   };
