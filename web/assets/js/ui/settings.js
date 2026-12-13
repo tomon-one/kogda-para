@@ -37,10 +37,21 @@ function viceToggle(app) {
 
 function segmented(options, selected, onPick) {
   var group = h('div', { class: 'segmented', role: 'radiogroup' });
+  group.addEventListener('keydown', function (event) {
+    var step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+    if (!step) return;
+    var buttons = Array.prototype.slice.call(group.querySelectorAll('.segment'));
+    var index = buttons.indexOf(event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    var next = buttons[(index + step + buttons.length) % buttons.length];
+    next.focus();
+    next.click();
+  });
   options.forEach(function (o) {
     var on = o[1] === selected;
     group.appendChild(h('button', {
-      type: 'button', role: 'radio', 'aria-checked': on ? 'true' : 'false',
+      type: 'button', role: 'radio', 'aria-checked': on ? 'true' : 'false', tabindex: on ? '0' : '-1',
       class: 'segment' + (on ? ' on' : ''),
       onclick: function (e) {
         var buttons = group.querySelectorAll('.segment');
@@ -48,6 +59,7 @@ function segmented(options, selected, onPick) {
           var mine = buttons[i] === e.currentTarget;
           buttons[i].classList.toggle('on', mine);
           buttons[i].setAttribute('aria-checked', mine ? 'true' : 'false');
+          buttons[i].tabIndex = mine ? 0 : -1;
         }
         onPick(o[1]);
       },

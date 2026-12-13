@@ -115,6 +115,7 @@ export function comparisonCard(day, now, sources, subject, share, link) {
       return h('div', { class: 'compare-lesson' },
         h('div', { class: isCancelled(entry) ? 'cancelled' : null }, subject(entry)),
         meta ? h('div', { class: 'compare-meta' }, meta) : null,
+        entry.c ? h('div', { class: 'compare-meta' }, entry.c) : null,
         entry.u ? link(entry.u, 'compare:' + day.d + ':' + number + ':' + cls + ':' + i) : null);
     }) : h('span', { class: 'compare-meta' }, empty));
   }

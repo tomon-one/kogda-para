@@ -184,10 +184,11 @@ test('ссылка в таблицу — к блоку группы и дню', 
   assert.equal(sheetLink(schedule, '2026-09-28', null), schedule.src_url + '&range=S76:V87');
   // Дня нет — ближайший следующий.
   assert.equal(sheetLink(schedule, '2026-09-27', null), schedule.src_url + '&range=S76:V87');
-  assert.equal(sheetLink(null, '2026-09-28', 'https://fallback'), 'https://fallback');
+  assert.equal(sheetLink(null, '2026-09-28', 'https://docs.google.com/spreadsheets/d/fallback/edit'), 'https://docs.google.com/spreadsheets/d/fallback/edit');
   // У преподавателя колонка — у первой пары дня.
-  const teacher = { src_url: 'https://s#gid=1', bells: {}, days: [{ d: '2026-09-28', row: 10, l: [{ col: 'AB' }] }] };
-  assert.equal(sheetLink(teacher, '2026-09-28', null), 'https://s#gid=1&range=AB10:AE21');
+  assert.equal(sheetLink(null, '2026-09-28', 'https://docs.google.com.example/spreadsheets/d/id'), null);
+  const teacher = { src_url: 'https://docs.google.com/spreadsheets/d/s/edit#gid=1', bells: {}, days: [{ d: '2026-09-28', row: 10, l: [{ col: 'AB' }] }] };
+  assert.equal(sheetLink(teacher, '2026-09-28', null), 'https://docs.google.com/spreadsheets/d/s/edit#gid=1&range=AB10:AE21');
   // День под повторным заголовком — в колонку дня, и без пар.
   const moved = Object.assign({}, schedule, { days: [{ d: '2026-09-28', row: 76, col: 'GA', l: [] }] });
   moved.g = 'group';

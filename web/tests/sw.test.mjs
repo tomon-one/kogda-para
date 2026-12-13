@@ -140,6 +140,14 @@ test('обработка push остаётся активной до закры�
   assert.deepEqual(w.live().map((n) => n.tag), ['changes']);
 });
 
+test('датированная строка об удалении ссылки закрывает прежнюю кнопку «Войти»', async () => {
+  const w = worker();
+  await w.push({ t: 'lesson', title: '10:40 — Химия', body: 'Онлайн', n: 2,
+    join: 'https://my.mts-link.ru/example', end: Date.now() + 3600000 });
+  await w.push(changes([[TODAY, 'пн, 14 декабря: у 2 пары убрали ссылку']], 'group:a'));
+  assert.deepEqual(w.live().map((n) => n.tag), ['changes']);
+});
+
 test('напоминание висит, если изменилось не то, что в нём: добавилась группа, правка одной половинки', async () => {
   const w = worker();
   await w.push({ t: 'lesson', title: '10:40 — Химия', body: 'Каб. 102', n: 2, end: Date.now() + 3600000 });

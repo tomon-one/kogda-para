@@ -309,9 +309,10 @@ function closeChangedReminders(lines) {
     // Только то, что делает напоминание неверным. «Добавилась» группа к паре
     // преподавателя, правка с подписью в скобках (одна группа из нескольких,
     // одна половинка блока) — напоминание о паре по-прежнему верно.
-    var head = l[1].split(':')[0];
+    var change = l[1].replace(/^[а-яё]{2}, \d{1,2} [а-яё]+:\s*/i, '');
+    var head = change.split(':')[0];
     if (!/отменили|убрали|замена|переехала|ссылк|онлайн|очная/.test(head) || /\(/.test(head)) return;
-    var m = l[0] === today && /(?:^|\D)(\d) пар/.exec(l[1]);
+    var m = l[0] === today && /(?:^|\D)(\d) пар/.exec(change);
     if (m) numbers.push(Number(m[1]));
   });
   if (!numbers.length) return;

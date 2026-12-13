@@ -126,14 +126,14 @@ var OTHER_FRESH_MS = 5 * 60 * 1000;
 export function loadOther(kind, id) {
   var other = state.other;
   // Тот же и свежий или уже грузится — не качать.
-  if (other && other.kind === kind && other.id === id && !other.failed &&
-    (other.loading || Date.now() - (other.at || 0) < OTHER_FRESH_MS)) return;
+  if (other && other.kind === kind && other.id === id &&
+    (other.pending || (!other.failed && Date.now() - (other.at || 0) < OTHER_FRESH_MS))) return;
   // Перезапрос того же — прежнее остаётся на экране, пока не придёт новое, и
   // остаётся, если не пришло: без связи оно лучше пустоты.
   var prev = other && other.kind === kind && other.id === id && other.schedule ? other : null;
   // Номер запроса: поздний ответ прежнего не затирает свежий.
   var ticket = ++otherTicket;
-  state.other = { kind: kind, id: id, loading: !prev, schedule: prev && prev.schedule, at: prev && prev.at, ticket: ticket };
+  state.other = { kind: kind, id: id, loading: !prev, pending: true, schedule: prev && prev.schedule, at: prev && prev.at, ticket: ticket };
   repo.otherSchedule(kind, id).then(function (r) {
     if (!state.other || state.other.ticket !== ticket) return;
     if (r.schedule || r.notFound || !prev) {

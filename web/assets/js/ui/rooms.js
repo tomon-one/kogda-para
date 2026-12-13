@@ -35,7 +35,7 @@ function dayLabel(date, today) {
  * 221», как он стоит в карточках свободных (RoomsScreen.kt, place).
  */
 function place(body, room) {
-  var buildings = (body.buildings || []).slice(1);
+  var buildings = (body.buildings || []).filter(function (b) { return b.name !== 'Главный корпус'; });
   for (var i = 0; i < buildings.length; i++) {
     var b = buildings[i];
     for (var j = 0; j < b.rooms.length; j++) {

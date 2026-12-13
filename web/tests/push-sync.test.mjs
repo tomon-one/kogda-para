@@ -134,6 +134,17 @@ test('служба сменила ключ — подписка обновляе
   assert.deepEqual(calls, []);
 });
 
+test('если браузер уже потерял подписку, сервер получает сохранённый адрес', async () => {
+  const endpoint = 'https://fcm.googleapis.com/lost';
+  store.set('push', { changes: true, remind: 0, endpoint });
+  current = null;
+  calls = [];
+  down = false;
+  await push.disable();
+  assert.deepEqual(calls, [{ path: '/v1/push/remove', body: { endpoint } }]);
+  assert.equal(store.get('push-remove'), null);
+});
+
 test('на /tested/ до своего воркера подписка основного сайта не трогается', async () => {
   // Пока воркер /tested/ не встал, браузер отдаёт регистрацию основного
   // сайта (scope /): выключение здесь не должно снимать её подписку.

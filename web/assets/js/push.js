@@ -277,14 +277,19 @@ var REMOVE_KEY = 'push-remove';
 /** Выключить: отписать браузер и стереть запись у службы. */
 export function disable() {
   return serial(function () {
+    var previous = store.get(KEY);
     // Минуты и время сводки — помнить для следующего включения.
     store.set(KEY, { last: lastRemind(), lastDigest: lastDigest() });
-    if (!supported()) return choice();
-    return ownRegistration().then(function (registration) {
-      return registration ? registration.pushManager.getSubscription() : null;
-    }).then(function (sub) {
-      if (!sub) return null;
-      var endpoint = sub.endpoint;
+    var active = supported() ? navigator.serviceWorker.getRegistration().then(function (registration) {
+      if (!registration) return null;
+      if (registration.scope !== new URL('./', location.href).href) return false;
+      return registration.pushManager.getSubscription();
+    }).catch(function () { return null; }) : Promise.resolve(null);
+    return active.then(function (sub) {
+      if (sub === false) return null;
+      var endpoint = sub ? sub.endpoint : (previous && previous.endpoint) || store.get(REMOVE_KEY);
+      if (!endpoint) return null;
+      store.set(REMOVE_KEY, endpoint);
       // Сначала служба, потом браузер: отписанный браузер служба и так узнает
       // по ответу 410, но не сразу. Не дошло (нет сети, 429) — повторить при
       // следующем открытии: обещано «выключите — запись сотрётся».
@@ -292,7 +297,7 @@ export function disable() {
         store.remove(REMOVE_KEY);
       }, function () {
         store.set(REMOVE_KEY, endpoint);
-      }).then(function () { return sub.unsubscribe(); });
+      }).then(function () { return sub ? sub.unsubscribe() : null; });
     }).then(function () { return choice(); }, function () { return choice(); });
   });
 }
