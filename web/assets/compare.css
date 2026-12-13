@@ -9,6 +9,12 @@
 }
 .week-strip.with-comparison { flex-direction: column; max-width: none; }
 .with-comparison .compare-picker { margin: 4px -4px -4px; }
+.compare-picker.compare-picker-all {
+  display: flex;
+  justify-content: center;
+  border-top: 0;
+}
+.compare-picker-all .compare-select { margin-inline: 4px; padding-inline: 12px; }
 .compare-pair-label,
 .compare-own {
   display: flex;

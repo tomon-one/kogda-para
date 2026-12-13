@@ -9,7 +9,7 @@ export function groupPicker(own, groups, selected, pick) {
   var label = current ? current.name : 'Общий список';
   var button = h('button', {
     type: 'button', class: 'compare-select', 'aria-haspopup': 'dialog',
-    'aria-label': 'Вторая группа: ' + label, 'data-key': 'comparison-group',
+    'aria-label': 'Режим расписания: ' + label, 'data-key': 'comparison-group',
     onclick: function () {
       function option(id, name, gone) {
         return h('button', {
@@ -17,11 +17,12 @@ export function groupPicker(own, groups, selected, pick) {
           onclick: function () { closeDialog(); if (id !== selected) pick(id); },
         }, h('span', null, name, gone ? h('small', null, 'Нет в таблице') : null), id === selected ? icon('check') : null);
       }
-      dialog('Вторая группа', h('div', { class: 'compare-options' },
+      dialog('Режим расписания', h('div', { class: 'compare-options' },
         groups.map(function (group) { return option(group.id, group.name, group.gone); }),
         option('', 'Общий список')), [], { close: true, cls: 'compare-dialog' });
     },
   }, h('span', null, label), h('span', { class: 'compare-arrow', 'aria-hidden': 'true' }));
+  if (!current) return h('div', { class: 'compare-picker compare-picker-all' }, button);
   return h('div', { class: 'compare-picker' },
     h('span', { class: 'compare-pair-label' }, 'Пара'),
     h('div', { class: 'compare-own' }, h('span', null, own), h('span', { class: 'compare-own-badge' }, 'Моя группа')),

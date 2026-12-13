@@ -3,7 +3,7 @@
 
 import { h, actionButton, isIos, isIpad, isAndroid, isChrome, dialog, disclosure, closeDialog, section } from './dom.js';
 import { durationShort, tileLabel } from '../format.js';
-import { DIGEST_MAX, DIGEST_MIN, REMIND_CHOICES, extraGoneEnabled, lastDigest, lastRemind, revoked, service } from '../push.js';
+import { DIGEST_MAX, DIGEST_MIN, REMIND_CHOICES, lastDigest, lastRemind, revoked, service } from '../push.js';
 import { timeText } from '../time.js';
 import { CHANNEL } from '../store.js';
 
@@ -140,8 +140,7 @@ export function notifications(app, teacherMode) {
         }, 'natural-action', 'digest-time', 'Изменить время вечерней сводки в ' + timeText(now.digest || lastDigest())))),
   ];
   if (!teacherMode && app.extras().length) {
-    body.push(h('p', { class: 'muted small push-note' }, 'Уведомления о занятиях приходят для ' + app.chosen().name + '.' +
-      (extraGoneEnabled() ? ' Если добавленная группа пропадёт из таблицы больше чем на час, сайт сообщит об этом.' : '')));
+    body.push(h('p', { class: 'muted small push-note' }, 'Уведомления о занятиях приходят для ' + app.chosen().name + '.'));
   }
   body.push(h('p', { class: 'muted small push-note' }, 'Доставка через ' + service() +
     '. Уведомление может опоздать или не прийти.' +
