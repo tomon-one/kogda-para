@@ -2,45 +2,63 @@ package ru.whensclass.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import ru.whensclass.BuildConfig
+import ru.whensclass.data.MAX_GROUPS
 import ru.whensclass.data.ReleaseDto
 import ru.whensclass.notify.Vendor
+import ru.whensclass.widget.formatDurationLong
+import ru.whensclass.widget.formatDurationShort
 
 /** Одна строка списка групп: добавленная группа («Убрать») или подгруппа своей («Добавить»). */
 private data class GroupLine(
     val id: String,
     val name: String,
-    val action: String,
     val onAction: () -> Unit,
     val mark: String? = null,
+    val added: Boolean = false,
+    val gone: Boolean = false,
 )
 
 /** Раздел «Группы и подгруппы» или «Преподаватель»: своя, другие группы и подгруппы. */
@@ -50,8 +68,6 @@ internal fun GroupSection(
     groupName: String?,
     extraGroups: List<ru.whensclass.data.ExtraGroup>,
     subgroups: List<ru.whensclass.data.GroupDto>,
-    groupsByName: Boolean,
-    onGroupsByName: (Boolean) -> Unit,
     onChangeGroup: () -> Unit,
     onAddGroup: () -> Unit,
     onAddSubgroup: (ru.whensclass.data.GroupDto) -> Unit,
@@ -62,143 +78,103 @@ internal fun GroupSection(
         // Строки добавляются и пропадают по одной: высота карточки едет за ними, а не прыгает.
         modifier = Modifier.animateContentSize(),
     ) {
-        // Название и кнопка одной строкой; кнопки раздела одной ширины. С другими группами у каждой
-        // её значок, как под временем пар.
-        val marks = if (teacherMode || extraGroups.isEmpty()) null
-        else if (groupsByName) shortLabels(listOf(groupName.orEmpty()) + extraGroups.map { it.name })
-        else (1..extraGroups.size + 1).map { it.toString() }
-        // Значок, повторяющий название целиком, только сжимает его; чтецу он не нужен.
-        val ownMark = marks?.getOrNull(0)?.takeIf { it != groupName }
-        // Слот под значок — по самому широкому значку списка и один на все строки: названия стоят
-        // на одной линии, а на узком экране место под них не тратится зря.
-        val density = LocalDensity.current
-        val measurer = rememberTextMeasurer()
-        val markSlot = remember(marks, density) {
-            val widest = marks?.maxOfOrNull { label ->
-                measurer.measure(
-                    AnnotatedString(label),
-                    TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                ).size.width
-            }
-            if (widest == null) 0.dp else with(density) {
-                maxOf(widest.toDp() + 8.dp, 18.dp * fontScale.coerceAtLeast(1f))
-                    .coerceAtMost(MARK_IN_ROW) + 10.dp
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (marks != null) {
-                Box(Modifier.width(markSlot)) {
-                    if (ownMark != null) {
-                        GroupMark(ownMark, own = true, modifier = Modifier.widthIn(max = MARK_IN_ROW).clearAndSetSemantics {})
-                    }
-                }
-            }
-            // Одна строка: длинное имя не переносится и не двигает строки под собой.
-            Text(
-                groupName ?: "не выбрано",
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
-            )
-            // Группа из таблицы: не нашлась, переименовали — здесь и выбирают заново.
-            ActionButton(
-                label = if (teacherMode) "Выбрать заново" else "Сменить",
-                onClick = onChangeGroup,
-                modifier = Modifier.width(ROW_BUTTON),
-                top = 0.dp,
-                side = 8.dp,
-            )
-        }
+        val marks = if (teacherMode || extraGroups.isEmpty()) emptyList()
+        else shortLabels(listOf(groupName.orEmpty()) + extraGroups.map { it.name })
+        val remaining = MAX_GROUPS - 1 - extraGroups.size
 
-        if (!teacherMode) {
-            // Остальные группы и подгруппы — одним списком с ключом по id: добавленная подгруппа
-            // остаётся в своей строке и меняет «Добавить» на «Убрать», а не пропадает и не
-            // появляется заново. Ключ нужен и после «Убрать»: иначе следующая строка забирает
-            // подсветку нажатия ушедшей.
-            val lines = buildList {
-                // До [MAX_GROUPS] вместе со своей.
-                extraGroups.forEachIndexed { index, group ->
-                    add(
-                        GroupLine(
-                            id = group.id,
-                            name = group.name + if (group.gone) " — нет в таблице" else "",
-                            mark = marks?.getOrNull(index + 1)?.takeIf { it != group.name },
-                            action = "Убрать",
-                            onAction = { onRemoveGroup(group.id) },
-                        ),
-                    )
-                }
-                subgroups.forEach { group ->
-                    add(
-                        GroupLine(
-                            id = group.id,
-                            name = group.name,
-                            action = "Добавить",
-                            onAction = { onAddSubgroup(group) },
-                        ),
-                    )
-                }
-            }
-            lines.forEach { line ->
-                key(line.id) {
-                    Appearing {
-                        GroupRow(
-                            name = line.name,
-                            mark = line.mark,
-                            action = line.action,
-                            onAction = line.onAction,
-                            slot = markSlot,
+        Column {
+            GroupRow(
+                name = groupName ?: "не выбрано",
+                caption = if (teacherMode) null else "Основная группа",
+                mark = marks.firstOrNull()?.takeIf { groupName != null },
+                own = true,
+            ) {
+                if (teacherMode) {
+                    TextButton(onClick = onChangeGroup) { Text("Выбрать заново") }
+                } else {
+                    IconButton(onClick = onChangeGroup) {
+                        Icon(
+                            Icons.Default.Edit,
+                            contentDescription = "Сменить основную группу",
+                            modifier = Modifier.size(32.dp)
+                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(9.dp)).padding(4.dp),
+                            tint = MaterialTheme.colorScheme.primary,
                         )
                     }
                 }
             }
-            if (extraGroups.size < ru.whensclass.data.MAX_GROUPS - 1) {
-                ActionButton(
-                    label = if (extraGroups.isEmpty() && subgroups.isEmpty()) "Добавить группу"
-                    else "Добавить другую группу",
-                    onClick = onAddGroup,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                )
-            }
-            if (extraGroups.isEmpty()) {
-                Hint("Пары других групп можно видеть в расписании рядом со своими.")
-            } else {
-                // Названия или номера под временем пар.
-                Text(
-                    "Подписи у пар",
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 6.dp),
-                )
-                Segmented(
-                    options = listOf("Названия" to true, "Номера" to false),
-                    selected = groupsByName,
-                    onPick = onGroupsByName,
-                )
-                // Что значат значки — здесь, где их выбирают.
-                Hint(
-                    "Под часами пары — группы, у которых она есть: ваша закрашена, " +
-                        "остальные более бледные. Пары, которых у вашей группы нет, — на сером фоне. " +
-                        "Виджеты, напоминания и уведомления об изменениях — только о вашей группе.",
-                )
+            if (!teacherMode) {
+                val added = extraGroups.mapIndexed { index, group ->
+                    GroupLine(
+                        id = group.id,
+                        name = group.name,
+                        mark = marks.getOrNull(index + 1),
+                        onAction = { onRemoveGroup(group.id) },
+                        added = true,
+                        gone = group.gone,
+                    )
+                }
+                val addedById = added.associateBy { it.id }
+                val subgroupIds = subgroups.map { it.id }.toSet()
+                var free = remaining
+                val lines = buildList {
+                    for (group in subgroups) {
+                        val selected = addedById[group.id]
+                        if (selected != null) {
+                            add(selected)
+                        } else if (free > 0) {
+                            add(GroupLine(group.id, group.name, onAction = { onAddSubgroup(group) }))
+                            free--
+                        }
+                    }
+                    addAll(added.filterNot { it.id in subgroupIds })
+                }
+                // Подгруппа сохраняет своё место при смене действия.
+                lines.forEach { line ->
+                    key(line.id) {
+                        Column {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            GroupRow(
+                                name = line.name,
+                                mark = line.mark,
+                                caption = "Нет в таблице".takeIf { line.gone },
+                            ) {
+                                IconButton(onClick = line.onAction) {
+                                    Icon(
+                                        if (line.added) Icons.Default.Close else Icons.Default.Add,
+                                        contentDescription = if (line.added) "Убрать ${line.name}" else "Добавить ${line.name}",
+                                        modifier = Modifier.size(32.dp)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(9.dp)).padding(4.dp),
+                                        tint = if (line.added) MaterialTheme.colorScheme.onSurfaceVariant
+                                        else MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        // Друг о друге узнают только так: магазина нет.
-        ShareLink(modifier = Modifier.fillMaxWidth())
-    }
-}
 
-/**
- * Строка группы появляется не рывком: карточка выросла бы сразу на её высоту, а соседние названия
- * сдвинулись бы одним кадром.
- */
-@Composable
-private fun Appearing(content: @Composable () -> Unit) {
-    val shown = remember { androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true } }
-    AnimatedVisibility(
-        visibleState = shown,
-        enter = fadeIn(tween(180)) + expandVertically(tween(220)),
-    ) { content() }
+        if (!teacherMode) {
+            if (remaining > 0) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                GroupRow(
+                    name = "Добавить группу",
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onAddGroup),
+                ) {
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Add, null, tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            if (extraGroups.isEmpty()) {
+                Hint("Пары других групп можно видеть в расписании рядом со своими.", Modifier.padding(top = 8.dp))
+            } else {
+                Hint("Виджеты и уведомления — по основной группе.", Modifier.padding(top = 8.dp))
+            }
+        }
+    }
 }
 
 /** Раздел «Уведомления»: выключатель и канал у каждого вида. */
@@ -227,77 +203,83 @@ internal fun NotificationsSection(
 ) {
     Section("Уведомления") {
         NotificationsDenied(notifications)
-        // Напоминаем не о каждой паре — сказать заранее, чтобы это не приняли за поломку. Пояснение
-        // видно и у выключенного: иначе непонятно, что включает тумблер.
-        SwitchRow(
+        NotificationOption(
             "Напоминать о паре", notifyEnabled, onNotifyEnabled,
-            hint = "Напоминание о первой паре дня или между парами.",
-        )
-        if (notifyEnabled && notifications && phone.lessonChannelOff) {
-            ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_LESSON)
-        }
-        // Строка с кнопкой, выбор в своём окне: фишки в карточке занимали бы полэкрана. Появляется
-        // вместе с тумблером раскрытием, а не рывком.
-        AnimatedVisibility(
-            visible = notifyEnabled,
-            enter = fadeIn(tween(180)) + expandVertically(tween(220)),
-            exit = fadeOut(tween(180)) + shrinkVertically(tween(220)),
+            "Напоминание о первой паре дня или между парами.",
         ) {
-            MinutesRow(current = notifyBefore, onOpen = onAskMinutes)
+            if (notifyEnabled && notifications && phone.lessonChannelOff) {
+                ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_LESSON)
+            }
+            NotificationTiming(notifyEnabled, "За ${formatDurationShort(notifyBefore)}",
+                "Изменить напоминание за ${formatDurationLong(notifyBefore)}", onAskMinutes)
         }
 
-        // У каждого вида уведомлений — свой выключатель и свой канал. Порядок — от частого к редкому.
-        // Вечерняя сводка: первая пара завтрашнего дня, по умолчанию выключена.
-        SwitchRow(
-            "Вечерняя сводка", digestMinutes > 0, onDigest,
-            hint = "Первая пара завтрашнего дня.",
-        )
-        if (digestMinutes > 0 && notifications && phone.digestChannelOff) {
-            ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_DIGEST)
-        }
-        AnimatedVisibility(
-            visible = digestMinutes > 0,
-            enter = fadeIn(tween(180)) + expandVertically(tween(220)),
-            exit = fadeOut(tween(180)) + shrinkVertically(tween(220)),
-        ) {
-            DigestRow(current = digestMinutes, onOpen = onAskDigest)
-        }
-
-        SwitchRow(
-            "Сообщать об изменениях", notifyChanges, onNotifyChanges,
-            hint = "Отмены и замены на сегодня и завтра.",
-        )
-        if (notifyChanges && notifications && phone.changesChannelOff) {
-            ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_CHANGES)
-        }
-
-        // Только студенту с другими выбранными группами: остальным его не бывает.
-        if (!teacherMode && extraGroups.isNotEmpty()) {
-            SwitchRow(
-                "Сообщать о пропаже других групп", notifyGroupsGone, onNotifyGroupsGone,
-                hint = "Если одной из выбранных групп не стало в таблице.",
-            )
-            if (notifyGroupsGone && notifications && phone.subgroupChannelOff) {
-                ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_SUBGROUP)
+        NotificationOption("Сообщать об изменениях", notifyChanges, onNotifyChanges,
+            "Отмены и замены на сегодня и завтра, новые ссылки на экзамены.", separated = true) {
+            if (notifyChanges && notifications && phone.changesChannelOff) {
+                ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_CHANGES)
             }
         }
 
-        // Магазина нет, обновление никто не принесёт.
-        SwitchRow(
-            "Сообщать о новых версиях", notifyUpdates, onNotifyUpdates,
-            hint = "Приложение проверяет наличие обновлений раз в час.",
-        )
-        if (notifyUpdates && notifications && phone.updateChannelOff) {
-            ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_UPDATE)
+        NotificationOption("Вечерняя сводка", digestMinutes > 0, onDigest,
+            "Первая пара завтрашнего дня.", separated = true) {
+            if (digestMinutes > 0 && notifications && phone.digestChannelOff) {
+                ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_DIGEST)
+            }
+            NotificationTiming(digestMinutes > 0, "В ${clockText(digestMinutes)}",
+                "Изменить время вечерней сводки в ${clockText(digestMinutes)}", onAskDigest)
         }
 
-        SwitchRow(
-            "Сообщать о сбоях сервера", notifyServer, onNotifyServer,
-            hint = "Если расписание не обновляется дольше двух часов.",
-        )
-        if (notifyServer && notifications && phone.serverChannelOff) {
-            ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_SERVER)
+        if (!teacherMode && extraGroups.isNotEmpty()) {
+            NotificationOption("Сообщать о пропаже других групп", notifyGroupsGone, onNotifyGroupsGone,
+                "Если одной из выбранных групп не стало в таблице.", separated = true) {
+                if (notifyGroupsGone && notifications && phone.subgroupChannelOff) {
+                    ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_SUBGROUP)
+                }
+            }
         }
+
+        NotificationOption("Сообщать о новых версиях", notifyUpdates, onNotifyUpdates,
+            "Приложение проверяет наличие обновлений раз в час.", separated = true) {
+            if (notifyUpdates && notifications && phone.updateChannelOff) {
+                ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_UPDATE)
+            }
+        }
+
+        NotificationOption("Сообщать о сбоях сервера", notifyServer, onNotifyServer,
+            "Если расписание не обновляется дольше двух часов.", separated = true) {
+            if (notifyServer && notifications && phone.serverChannelOff) {
+                ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_SERVER)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationOption(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    hint: String,
+    separated: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    if (separated) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    Column(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        SwitchRow(label, checked, onCheckedChange, hint = hint, verticalPadding = 6.dp)
+        content()
+    }
+}
+
+@Composable
+private fun NotificationTiming(visible: Boolean, label: String, spoken: String, onOpen: () -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(tween(220), expandFrom = Alignment.Top) + fadeIn(tween(150)),
+        exit = shrinkVertically(tween(220), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
+    ) {
+        ActionButton(label, onOpen, modifier = Modifier.padding(start = 12.dp, bottom = 5.dp),
+            top = 2.dp, side = 12.dp, spoken = spoken)
     }
 }
 
@@ -407,22 +389,15 @@ internal fun AboutSections(teacherMode: Boolean, loadDiagnostics: suspend () -> 
     // Два текста, которые читают один раз, — одной карточкой.
     Section("Данные и ответственность") {
         Text(
-            // У преподавателя на сервер уходит не группа, а он сам.
-            if (teacherMode) {
-                "На сервер уходит выбранное имя, как оно записано в таблице " +
-                "колледжа, и номер версии приложения. Больше ничего: " +
-                    "ни номера телефона, ни местоположения. Учётной записи нет, " +
-                    "аналитики и рекламы нет. Когда смотрите чужое расписание, " +
-                    "серверу уходит, чьё именно: иначе его неоткуда взять. " +
-                    "Всё для вашего удобства."
+            (if (teacherMode) {
+                "Сервер получает имя преподавателя из таблицы и номер версии приложения."
             } else {
-                "На сервер уходят только названия вашей группы и других, " +
-                    "если вы их выбрали, и номер версии приложения. Больше ничего: ни имени, " +
-                    "ни номера телефона, ни местоположения. Учётной записи нет, " +
-                    "аналитики и рекламы нет. Когда смотрите чужое расписание, " +
-                    "серверу уходит, чьё именно: иначе его неоткуда взять. " +
-                    "Всё для вашего удобства."
-            } + "\n\n" +
+                "Сервер получает названия выбранных групп и номер версии приложения."
+            }) + " Когда открываете чужое расписание, сервер получает, чьё именно. " +
+                "Всё для вашего удобства.\n\n" +
+                "Для отдельной квоты запросов приложение может отправить подтверждение пакета и подписи " +
+                "через Android. Сервер проверяет его и выдаёт пропуск на полчаса. " +
+                "Учётной записи, аналитики и рекламы нет.\n\n" +
                 // GitHub — запасной путь к новой версии, когда сервер не отвечает: он видит адрес телефона.
                 "Когда сервер не отвечает, приложение спрашивает у GitHub, не вышла ли новая " +
                 "версия, и берёт её оттуда: GitHub видит адрес телефона.\n\n" +
@@ -445,14 +420,42 @@ internal fun AboutSections(teacherMode: Boolean, loadDiagnostics: suspend () -> 
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        // Ссылки — в том же порядке, что в «О сайте».
-        Link("Сайт", "https://kogda-para-nsk.ru")
-        Link("Новости в Telegram", CHANNEL_URL)
-        Link("Новости во ВКонтакте", VK_URL)
-        Link("Нашли ошибку? Напишите автору в Telegram", "https://t.me/toomonn")
-        ReportLink(loadDiagnostics, modifier = Modifier.fillMaxWidth(), asLink = true)
-        Link("Исходный код", "https://github.com/tomon-one/kogda-para")
-        Link("GitHub автора", "https://github.com/tomon-one")
+        var details by rememberSaveable { mutableStateOf(false) }
+        val arrowAngle by animateFloatAsState(if (details) 180f else 0f, tween(220), label = "detailsArrow")
+        val spacing = Arrangement.spacedBy(6.dp)
+        Column(Modifier.padding(top = 8.dp), verticalArrangement = spacing) {
+            Row(horizontalArrangement = spacing) {
+                LinkButton("Новости в Telegram", CHANNEL_URL, Modifier.weight(1f))
+                LinkButton("Новости ВКонтакте", VK_URL, Modifier.weight(1f))
+            }
+            Row(horizontalArrangement = spacing) {
+                LinkButton("Сайт", "https://kogda-para-nsk.ru", Modifier.weight(1f))
+                LinkButton("Написать автору", "https://t.me/toomonn", Modifier.weight(1f))
+            }
+            ShareButton(Modifier.fillMaxWidth())
+            TextButton(
+                onClick = { details = !details },
+                modifier = Modifier.fillMaxWidth().semantics {
+                    stateDescription = if (details) "Раскрыто" else "Свёрнуто"
+                },
+            ) {
+                Text("Код и диагностика", Modifier.weight(1f))
+                Icon(Icons.Default.KeyboardArrowDown, null, Modifier.rotate(arrowAngle))
+            }
+            AnimatedVisibility(
+                visible = details,
+                enter = expandVertically(tween(260), expandFrom = Alignment.Top) + fadeIn(tween(140, delayMillis = 35)),
+                exit = shrinkVertically(tween(240), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
+            ) {
+                Column(verticalArrangement = spacing) {
+                    Row(horizontalArrangement = spacing) {
+                        LinkButton("Исходный код", "https://github.com/tomon-one/kogda-para", Modifier.weight(1f))
+                        LinkButton("GitHub автора", "https://github.com/tomon-one", Modifier.weight(1f))
+                    }
+                    ReportLink(loadDiagnostics, modifier = Modifier.fillMaxWidth(), asButton = true)
+                }
+            }
+        }
         Text(
             "Создано Tomon",
             style = MaterialTheme.typography.bodySmall,

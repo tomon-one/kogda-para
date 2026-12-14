@@ -39,41 +39,36 @@ data class ExtraGroup(
 fun combineGroups(main: ScheduleDto, extras: List<Pair<String, ScheduleDto?>>): ScheduleDto {
     if (extras.isEmpty() || main.isTeacher) return main
     val names = listOf(main.groupName) + extras.map { it.first }
-    val own = main.days.mapNotNull { day -> day.date.takeIf { it.isNotEmpty() } }
-    val first = own.minOrNull()
-    val last = own.maxOrNull()
-    val theirs = extras.map { (_, schedule) ->
-        schedule?.days.orEmpty().associateBy({ it.date }, { it.lessons })
+    val ownDates = main.days.map { it.date }.filterTo(mutableSetOf()) { it.isNotEmpty() }
+    val first = ownDates.minOrNull()
+    val last = ownDates.maxOrNull()
+    val theirs = extras.map { (_, schedule) -> schedule?.days.orEmpty().associateBy { it.date } }
+    val extraDates = theirs.flatMap { it.keys }.filterTo(mutableSetOf()) {
+        first != null && last != null && it in first..last && it !in ownDates
     }
-    // Непрочитанный день другой группы — пометка с её именем, а не на весь день.
-    val marks = extras.map { (name, schedule) ->
-        schedule?.days.orEmpty().mapNotNull { day -> day.unread?.let { day.date to UnreadOther(name, it) } }.toMap()
-    }
-    // Дни, которых у своей группы нет, а у выбранной есть, — внутри окна.
-    val extraDates = theirs.flatMap { it.keys }
-        .filter { first != null && last != null && it >= first && it <= last }
-        .filterNot { date -> main.days.any { it.date == date } }
-        .toSortedSet()
-    // Свои звонки дня одни на весь колледж: дню, которого у своей группы нет, они приходят от другой.
-    val bells = extras.flatMap { it.second?.days.orEmpty() }
-        .filter { it.ownBells.isNotEmpty() }.associate { it.date to it.ownBells }
-    val days = (main.days + extraDates.map { DayDto(date = it, ownBells = bells[it].orEmpty()) })
-        .sortedBy { it.date }
+    val days = (main.days + extraDates.map { date ->
+        // Если своего дня нет, берём последние известные звонки других групп в порядке выбора.
+        val bells = theirs.asReversed().firstNotNullOfOrNull { it[date]?.ownBells?.takeIf { b -> b.isNotEmpty() } }
+        DayDto(date = date, ownBells = bells.orEmpty())
+    }).sortedBy { it.date }
     return main.copy(
         groupNames = names,
         groupIds = listOf(main.groupId) + extras.map { it.second?.groupId },
         days = days.map { day ->
             val rows = day.lessons.map { it.copy(slots = listOf(0)) }.toMutableList()
+            val unread = mutableListOf<UnreadOther>()
             theirs.forEachIndexed { index, byDate ->
                 val slot = index + 1
-                byDate[day.date].orEmpty().forEach { lesson ->
+                val other = byDate[day.date] ?: return@forEachIndexed
+                other.unread?.let { unread += UnreadOther(names[slot], it) }
+                other.lessons.forEach { lesson ->
                     val at = rows.indexOfFirst { same(it, lesson) && slot !in it.slots }
                     if (at >= 0) rows[at] = rows[at].copy(slots = rows[at].slots + slot)
                     else rows += lesson.copy(groups = null, slots = listOf(slot))
                 }
             }
             // sortedBy устойчива: в один номер своя пара выше чужих.
-            day.copy(lessons = rows.sortedBy { it.number }, unreadOthers = marks.mapNotNull { it[day.date] })
+            day.copy(lessons = rows.sortedBy { it.number }, unreadOthers = unread)
         },
     )
 }
@@ -103,4 +98,4 @@ internal fun same(a: LessonDto, b: LessonDto): Boolean =
         a.room?.trim() == b.room?.trim() &&
         a.url == b.url &&
         a.isOnline == b.isOnline &&
-        a.isCancelled == b.isCancelled
+        a.isCancelled == b.isCancelled && a.hasCredit == b.hasCredit

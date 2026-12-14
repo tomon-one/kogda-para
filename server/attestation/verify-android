@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec java -Xmx64m -XX:ActiveProcessorCount=2 -Dsun.net.client.defaultConnectTimeout=3000 \
+    -Dsun.net.client.defaultReadTimeout=3000 -cp "$dir/lib/*" whensclass.attestation.VerifyKt "$@"

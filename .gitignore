@@ -6,6 +6,7 @@ venv/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
+/.local/scratch/replay/
 
 # Android
 android/.gradle/
@@ -17,9 +18,7 @@ android/.idea/
 *.apk
 *.aab
 
-# Ключ подписи и пароли лежат вне репозитория, в ~/WhensClass-keys.
-# Здесь — на случай, если их когда-нибудь положат внутрь: потеря ключа
-# означает, что обновить приложение у одногруппников уже нельзя.
+# Ключ и пароли подписи нужны для обновлений приложения.
 *.keystore
 *.jks
 keystore.properties

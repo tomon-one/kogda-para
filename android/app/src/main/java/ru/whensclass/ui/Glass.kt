@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -32,6 +33,7 @@ internal class GlassSource(
     val screen: androidx.compose.ui.geometry.Size,
     /** Низ вкладок на экране: от верха экрана до него — тоже стекло; null — только полоска. */
     val head: androidx.compose.runtime.State<Float>?,
+    val amount: State<Float>,
     /** Читается при отрисовке: список перерисовывает стекло на каждом шаге листания. */
     val moved: () -> Any?,
 ) {
@@ -47,15 +49,16 @@ internal class GlassSource(
 /** Во сколько раз уменьшена копия, которую размывает стекло. */
 private const val GLASS_SCALE = 0.25f
 
-internal fun Modifier.glassSource(source: GlassSource): Modifier =
+internal fun Modifier.glassSource(source: GlassSource, clearTop: () -> Float): Modifier =
     onGloballyPositioned { source.origin = it.positionInRoot() }
         .drawWithContent {
-            source.moved()
             val strip = source.window?.translate(-source.origin)
-            if (strip == null) {
-                drawContent()
+            val amount = source.amount.value
+            if (strip == null || amount == 0f) {
+                clipRect(top = clearTop()) { this@drawWithContent.drawContent() }
                 return@drawWithContent
             }
+            source.moved()
             if ((source.head?.value ?: 0f) > 0f) {
                 // Шапка, вкладки и полоска — прямоугольник во всю ширину от верха экрана до низа
                 // полоски (в щели между ними чёткий список был бы виден). Чёткий список — только
@@ -65,17 +68,17 @@ internal fun Modifier.glassSource(source: GlassSource): Modifier =
                 clipRect(top = window.bottom) { this@drawWithContent.drawContent() }
                 // Под шапкой плашки и подписи: список там смазан сильнее и проступает слабее, иначе
                 // текст поверх плохо читается.
-                drawBlurred(source, window, 18.dp.toPx(), 0.45f)
+                drawBlurred(source, window, 18.dp.toPx(), 0.45f * amount)
                 return@drawWithContent
             }
-            drawContent()
+            clipRect(top = clearTop()) { this@drawWithContent.drawContent() }
             val outline = androidx.compose.ui.graphics.Path().apply {
                 addRoundRect(androidx.compose.ui.geometry.RoundRect(strip, androidx.compose.ui.geometry.CornerRadius(14.dp.toPx())))
             }
             clipPath(outline) {
-                drawRect(glassBase(source.dark), strip.topLeft, strip.size)
-                drawRect(glowTopBrush(source.dark, source.screen, source.origin), strip.topLeft, strip.size)
-                this@drawWithContent.drawBlurred(source, strip, 10.dp.toPx(), 1f)
+                drawRect(glassBase(source.dark), strip.topLeft, strip.size, alpha = amount)
+                drawRect(glowTopBrush(source.dark, source.screen, source.origin), strip.topLeft, strip.size, alpha = amount)
+                this@drawWithContent.drawBlurred(source, strip, 10.dp.toPx(), amount)
             }
         }
 

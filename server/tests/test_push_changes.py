@@ -38,6 +38,12 @@ def test_cancel_room_and_replacement():
     ]
 
 
+def test_removed_online_link_is_a_change():
+    previous = _group({TUE: [_l(2, "Химия", o=1, u="https://my.mts-link.ru/example")]})
+    current = _group({TUE: [_l(2, "Химия", o=1)]})
+    assert changes.compare(previous, current) == [(TUE, "у 2 пары убрали ссылку")]
+
+
 def test_added_removed_online_teacher_and_links():
     old = _group({TUE: [
         _l(1, "Физика", t=["Сильверхенд Д."]),

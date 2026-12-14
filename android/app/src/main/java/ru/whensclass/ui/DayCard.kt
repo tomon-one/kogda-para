@@ -43,7 +43,6 @@ internal fun DayCard(
     teacher: Boolean = false,
     /** Выбранные группы по порядку, первая — своя; пусто — группа одна. */
     groups: List<String> = emptyList(),
-    groupsByName: Boolean = true,
     /** Как показывать названия предметов. */
     subjects: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
     freePairStart: Boolean = false,
@@ -108,7 +107,7 @@ internal fun DayCard(
             if (day.lessons.isEmpty()) {
                 if (!unknown && day.state == null) {
                     Text(
-                        if (day.absent) absentDay(day.date) else freeDay(day.date, teacher, freePairStart, now, idle),
+                        if (day.absent) absentDay() else freeDay(day.date, teacher, freePairStart, now, idle),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
@@ -126,7 +125,6 @@ internal fun DayCard(
                         isNow = lesson.number == current && !lesson.isCancelled && !foreign,
                         past = past,
                         groups = groups,
-                        groupsByName = groupsByName,
                         subject = subjects.text(lesson),
                         saidAbove = allForeign && !lesson.isCancelled,
                         compact = compact,
@@ -163,7 +161,7 @@ private fun DayChip(text: String) {
 }
 
 @Composable
-private fun DayHeader(
+internal fun DayHeader(
     title: String,
     isToday: Boolean,
     past: Boolean = false,

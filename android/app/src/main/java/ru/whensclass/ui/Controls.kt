@@ -60,21 +60,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
-/**
- * Свои переключатели и кнопки: прямоугольные со скруглением, в тон карточкам и виджетам; у кнопки
- * своя площадка, чтобы было видно, куда нажимать. Анимация считается в фазах разметки и отрисовки,
- * а не пересборкой дерева на каждый кадр: в списке настроек это заметно.
- */
 
 /**
  * Размеры кнопок — одни на всё приложение. Высота не зависит от надписи и крупного шрифта: надпись
- * в одну строку и мельчает ([FIT]). Кнопки в строке с текстом — одной ширины [ROW_BUTTON],
+ * в одну строку и мельчает ([FIT]). Кнопки в строке с текстом — одной ширины,
  * остальные во всю ширину карточки: смена надписи их не двигает.
  */
 val BUTTON_HEIGHT = 44.dp
 
-/** Ширина кнопки в строке с названием: «Сменить», «Убрать», «Скопировать», минуты. */
-val ROW_BUTTON = 116.dp
 
 /**
  * Надпись, которой тесно, мельчает, а не рвётся на две строки. Нижний предел — 10 dp, не sp: sp
@@ -201,7 +194,9 @@ fun <T> Segmented(
     selected: T,
     onPick: (T) -> Unit,
     modifier: Modifier = Modifier,
+    separateTabs: Boolean = false,
 ) {
+    val divider = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -211,12 +206,19 @@ fun <T> Segmented(
             .padding(3.dp)
             .selectableGroup(),
     ) {
-        options.forEach { (label, value) ->
+        options.forEachIndexed { index, (label, value) ->
             val on = value == selected
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    .drawBehind {
+                        if (separateTabs && index > 0 && !on && options[index - 1].second != selected) {
+                            val half = 8.dp.toPx()
+                            val x = 0.5.dp.toPx()
+                            drawLine(divider, Offset(x, center.y - half), Offset(x, center.y + half), 1.dp.toPx())
+                        }
+                    }
                     .clip(RoundedCornerShape(10.dp))
                     // Выбранное — плашкой цвета карточки с красной рамкой: на подложке с оттенком
                     // красный текст недотягивал до 4,5:1 (как на сайте).
@@ -362,17 +364,18 @@ fun SwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
     hint: String? = null,
+    verticalPadding: Dp = 12.dp,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
             .toggleable(value = checked, onValueChange = onCheckedChange, role = Role.Switch, enabled = enabled)
             // Недоступная — бледнее, как у Material.
             .alpha(if (enabled) 1f else 0.38f)
-            .padding(vertical = 12.dp),
-        // Тумблер — у первой строки подписи: у него та же высота, что у строки.
-        verticalAlignment = Alignment.Top,
+            .padding(vertical = verticalPadding),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         // Длинная подпись переносится, а не налезает на тумблер. Пояснение внутри строки: отступы

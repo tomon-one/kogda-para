@@ -332,4 +332,5 @@ internal fun CardFrame(modifier: Modifier = Modifier, content: @Composable () ->
 
 /** Черта между строками внутри [CardFrame]. */
 @Composable
-internal fun CardDivider() = androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.divider)
+internal fun CardDivider() =
+    androidx.compose.material3.HorizontalDivider(color = LocalDivider.current ?: MaterialTheme.colorScheme.divider)

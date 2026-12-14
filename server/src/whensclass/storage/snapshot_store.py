@@ -15,6 +15,7 @@ import threading
 
 from ..domain.models import GroupRef, Lesson, SheetPlace, Snapshot
 from ..domain.teachers import TeacherIndex, build_index
+from ..service.clock import _today, _zone
 from .atomic import write_json
 
 log = logging.getLogger(__name__)
@@ -46,6 +47,13 @@ class SnapshotStore:
     def generated(self) -> dt.datetime | None:
         return self._generated
 
+    def read_view(
+        self, include_teachers: bool = False,
+    ) -> tuple[Snapshot | None, dt.datetime | None, TeacherIndex | None]:
+        """Снимок, версия и индекс относятся к одному обновлению."""
+        with self._lock:
+            return self._snapshot, self._generated, self.teachers if include_teachers else None
+
     @property
     def teachers(self) -> TeacherIndex | None:
         """Расписание преподавателей — перевёрнутый снимок, считается один раз."""
@@ -63,21 +71,33 @@ class SnapshotStore:
     ) -> None:
         """`teachers` — индекс, уже собранный по этому снимку: его не строят заново."""
         with self._lock:
+            snapshot.published_filling = snapshot.count_filling()
+            self._write(snapshot, generated)
             self._snapshot = snapshot
             self._generated = generated
             self._teachers = teachers
-            self._write(snapshot, generated)
-            self._remember_teachers(generated.date())
+            self._remember_teachers(generated.astimezone(_zone()).date())
 
     def known_teacher(self, teacher_id: str) -> str | None:
         """Имя преподавателя, если он был хоть в одном снимке за SEEN_KEEP_DAYS."""
+        cutoff = _today() - dt.timedelta(days=SEEN_KEEP_DAYS)
         entry = self._load_seen().get(teacher_id)
-        return entry.get("name") if isinstance(entry, dict) else None
+        return entry["name"] if self._recent(entry, cutoff) else None
+
+    @staticmethod
+    def _recent(entry: object, cutoff: dt.date) -> bool:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            return False
+        try:
+            return dt.date.fromisoformat(entry["seen"]) >= cutoff
+        except (KeyError, TypeError, ValueError):
+            return False
 
     def _load_seen(self) -> dict[str, dict]:
         if self._seen is None:
             try:
-                self._seen = json.loads(self.seen_path.read_text("utf-8"))
+                data = json.loads(self.seen_path.read_text("utf-8"))
+                self._seen = data if isinstance(data, dict) else {}
             except (OSError, ValueError):
                 self._seen = {}
         return self._seen
@@ -86,8 +106,8 @@ class SnapshotStore:
         seen = dict(self._load_seen())
         for tid, name in self.teachers.names.items():
             seen[tid] = {"name": name, "seen": today.isoformat()}
-        cutoff = (today - dt.timedelta(days=SEEN_KEEP_DAYS)).isoformat()
-        seen = {k: v for k, v in seen.items() if isinstance(v, dict) and v.get("seen", "") >= cutoff}
+        cutoff = today - dt.timedelta(days=SEEN_KEEP_DAYS)
+        seen = {k: v for k, v in seen.items() if self._recent(v, cutoff)}
         self._seen = seen
         try:
             write_json(self.seen_path, seen)
@@ -106,15 +126,17 @@ class SnapshotStore:
                 data = json.loads(path.read_text("utf-8"))
                 snapshot = _from_dict(data["snapshot"])
                 generated = dt.datetime.fromisoformat(data["generated"])
+                snapshot.published_filling = snapshot.count_filling()
             except OSError as exc:
                 log.info("снимок %s не поднялся: %s", path.name, exc)
                 continue
-            except (KeyError, ValueError, TypeError) as exc:
+            except (KeyError, ValueError, TypeError, AttributeError) as exc:
                 log.warning("снимок %s испорчен: %s", path.name, exc)
                 continue
             if path is self.previous:
                 log.warning("основной снимок не поднялся — беру прежний, %s", path.name)
-            self._snapshot, self._generated, self._teachers = snapshot, generated, None
+            with self._lock:
+                self._snapshot, self._generated, self._teachers = snapshot, generated, None
             return True
         return False
 

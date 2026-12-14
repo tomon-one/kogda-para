@@ -183,7 +183,7 @@ data class LessonDto(
 @Serializable
 data class GroupsDto(
     @SerialName("gen") val generatedAt: String,
-    @SerialName("groups") val groups: List<GroupDto> = emptyList(),
+    @SerialName("groups") val groups: List<GroupDto>,
 )
 
 @Serializable
@@ -195,7 +195,7 @@ data class GroupDto(
 @Serializable
 data class TeachersDto(
     @SerialName("gen") val generatedAt: String,
-    @SerialName("teachers") val teachers: List<GroupDto> = emptyList(),
+    @SerialName("teachers") val teachers: List<GroupDto>,
 )
 
 /** Кабинеты дня (docs/api.md, /v1/rooms): что занято на каждой паре, по корпусам, накладки. */
@@ -239,6 +239,18 @@ data class ClashDto(
     @SerialName("room") val room: String,
     @SerialName("lessons") val lessons: List<RoomUseDto> = emptyList(),
 )
+
+@Serializable
+data class ExamsDto(val rows: List<ExamDayDto>)
+
+@Serializable
+data class ExamDayDto(val date: String, val group: String, val events: List<ExamEventDto>)
+
+@Serializable
+data class ExamEventDto(val title: String, val details: List<String>, val time: String, val place: String,
+                        val links: List<String> = emptyList(), val audience: List<String> = emptyList()) {
+    fun caption(line: String): String = links.fold(line) { text, url -> text.replace(url, "") }.trim()
+}
 
 /** Лист пересдач колледжа (docs/api.md, /v1/retakes): по преподавателям, без групп. */
 @Serializable
@@ -285,6 +297,9 @@ data class RetakeRedirectDto(
 )
 
 @Serializable
+data class NoticeDto(val text: String, val until: String)
+
+@Serializable
 data class MetaDto(
     @SerialName("gen") val generatedAt: String,
     @SerialName("status") val status: String = "ok",
@@ -302,6 +317,7 @@ data class MetaDto(
     @SerialName("refresh") val refresh: String? = null,
     /** Самая старая сборка, которой сервер ещё отвечает; нет — отвечает всем. */
     @SerialName("min") val minBuild: Int? = null,
+    val notice: NoticeDto? = null,
     // `err` (почему — словами разборщика) приложение не читает: человеку «формат таблицы изменился» ничего не даёт.
 ) {
     /** Обновляется ли сервер: непрочитанные дни — не общий сбой. */

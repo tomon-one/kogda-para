@@ -9,11 +9,12 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 from collections.abc import Callable, Mapping
 
 from ..domain.models import ChangedAgainstPrevious, a1_column
 from ..parser.calendar import HOLIDAYS as CALENDAR_HOLIDAYS
-from ..parser.calendar import PRACTICE
+from ..parser.calendar import PRACTICE, SESSION
 from ..sources import sheet_index
 
 # Набор групп упал больше чем на 30 % между двумя снимками одного и того же
@@ -34,6 +35,7 @@ DAY_EMPTIED_MIN_GROUPS = 20
 # пары, а не вырезал день. Переносы выходных каждый год свои и сюда не входят:
 # их ловит «день пуст у всех», см. `cleared_ok`.
 HOLIDAYS = {(1, d) for d in range(1, 9)} | {(2, 23), (3, 8), (5, 1), (5, 9), (6, 12), (11, 4)}
+_EXAM_MARK = re.compile(r"(?:^|[\s(])экзамен\)?\s*$", re.IGNORECASE)
 
 
 def _check_group_drop(previous, current) -> str | None:
@@ -61,7 +63,11 @@ def _check_group_drop(previous, current) -> str | None:
     return f"новый лист после перерыва в {gap} дн.: {message}"
 
 
-def _check_days_emptied(previous, current, today: dt.date, dropped: bool = False, cleared_ok=None) -> None:
+def _check_days_emptied(
+    previous, current, today: dt.date, dropped: bool = False, cleared_ok=None, *,
+    calendar: Callable[[str], Mapping[str, str] | None] | None = None,
+    confirm_retyped: Callable[[dt.date, list[str]], bool] | None = None,
+) -> None:
     """Отказ, если на уже выложенном дне (сегодня и дальше) пары пропали
     целиком у многих групп.
 
@@ -71,6 +77,8 @@ def _check_days_emptied(previous, current, today: dt.date, dropped: bool = False
     день. Честно за заход пары убирают у 12 групп из 190 (15.09, архив
     14–28.09). Если колледж правда отменил день — рычаг accept-next.
 
+    Сверка с календарём нужна только у групп, потерявших пары. Отсутствие
+    даты в листе по-прежнему проверяется: календарь не подтверждает вырезанные строки.
     Праздник (`HOLIDAYS`) не проверяется. Будущий день, пустой в новом листе у
     всех групп, пропускается, если `cleared_ok(day)` — решает служба: такой
     день бывает и выходным, и стёртым по ошибке на пять минут. Сегодняшний не
@@ -118,13 +126,35 @@ def _check_days_emptied(previous, current, today: dt.date, dropped: bool = False
         everywhere = not any(current.schedule.get(g.id, {}).get(day) for g in current.groups)
         if everywhere and day > today and cleared_ok is not None and cleared_ok(day):
             continue
-        if refused is None and len(emptied) >= max(DAY_EMPTIED_COUNT, DAY_EMPTIED_SHARE * len(had)):
+        threshold = max(DAY_EMPTIED_COUNT, DAY_EMPTIED_SHARE * len(had))
+        if refused is not None or len(emptied) < threshold:
+            continue
+        lost = emptied
+        if calendar is not None:
+            day_key = day.isoformat()
+            emptied = [
+                gid for gid in emptied
+                if not _calendar_explains_empty(
+                    (calendar(gid) or {}).get(day_key), previous.schedule[gid][day],
+                )
+            ]
+        if len(emptied) >= threshold and (confirm_retyped is None or not confirm_retyped(day, lost)):
             refused = ChangedAgainstPrevious(
                 f"{day} у {len(emptied)} групп из {len(had)} пропали все пары — похоже на "
                 "вырезанный или очищенный день"
             )
     if refused is not None:
         raise refused
+
+
+def _calendar_explains_empty(state, lessons) -> bool:
+    if state in {PRACTICE, CALENDAR_HOLIDAYS}:
+        return True
+    # Сессия объясняет исчезновение обычных занятий. Экзамен мог быть уже назначен.
+    return state == SESSION and not any(
+        _EXAM_MARK.search(lesson.subject) or _EXAM_MARK.search(lesson.kind or "")
+        for lesson in lessons if not lesson.cancelled
+    )
 
 
 def _from_dropped(previous, current, day: dt.date) -> bool:

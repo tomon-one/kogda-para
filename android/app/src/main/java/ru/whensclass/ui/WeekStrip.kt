@@ -65,6 +65,7 @@ internal fun WeekStrip(
     onPick: (LocalDate) -> Unit,
     /** Палец повёл полоску вверх-вниз — листать список под ней. */
     onDrag: (Float) -> Unit,
+    hasPicker: Boolean = false,
 ) {
     val shown = shownDay()
     val monday = shown.minusDays((shown.dayOfWeek.value - 1).toLong())
@@ -90,7 +91,7 @@ internal fun WeekStrip(
     val pillColor = MaterialTheme.colorScheme.primary
     val dark = MaterialTheme.colorScheme.isDark
     // У «Стекла» полоска висит над списком: размыто только под ней, вокруг список виден как есть.
-    Box(modifier = modifier.fillMaxWidth().holdTouches().padding(start = 12.dp, end = 12.dp, top = STRIP_TOP, bottom = 8.dp)) {
+    Box(modifier = modifier.fillMaxWidth().holdTouches().padding(start = 12.dp, end = 12.dp, top = STRIP_TOP, bottom = if (hasPicker) 2.dp else 8.dp)) {
     if (glass != null) {
         Box(
             Modifier
@@ -103,7 +104,10 @@ internal fun WeekStrip(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
-            .then(if (glass != null) Modifier.border(1.dp, if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f), RoundedCornerShape(14.dp)) else Modifier)
+            .then(if (glass != null) {
+                val border = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+                Modifier.border(1.dp, border.copy(alpha = border.alpha * glass.amount.value), RoundedCornerShape(14.dp))
+            } else Modifier)
             .padding(4.dp)
             // Одно касание на всю полоску вместо семи кнопок: при листании она перестраивается
             // дешевле. Чтецу — каждый день отдельно (ниже).

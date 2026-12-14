@@ -3,6 +3,7 @@ package ru.whensclass.data
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.encodeToString
 import ru.whensclass.BuildConfig
 
 // ScheduleStore: что приложение помнит о сервере — состояние, недозвоны,
@@ -39,6 +40,12 @@ suspend fun ScheduleStore.forgetUnreachable(): Boolean {
         it.remove(KEY_SERVER_SINCE)
     }
     return was
+}
+
+suspend fun ScheduleStore.putNotice(notice: NoticeDto?) {
+    context.dataStore.edit {
+        if (notice == null) it.remove(KEY_SERVER_NOTICE) else it[KEY_SERVER_NOTICE] = json.encodeToString(notice)
+    }
 }
 
 /**

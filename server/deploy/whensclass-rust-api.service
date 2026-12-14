@@ -1,0 +1,24 @@
+[Unit]
+Description=WhensClass Rust schedule HTTP
+After=network.target
+
+[Service]
+Type=simple
+User=whensclass
+Group=whensclass
+EnvironmentFile=/etc/whensclass/env
+RuntimeDirectory=whensclass-rust-api
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/opt/whensclass/bin/whensclass-http --http /run/whensclass-rust-api/api.sock /var/lib/whensclass
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/var/lib/whensclass
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target

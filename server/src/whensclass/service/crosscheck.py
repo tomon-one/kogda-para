@@ -6,8 +6,9 @@
 колонку не там: сдвиг блока, неделя не тем способом, стёртая колонка. Так
 ловится то, что шлюзы по объёму пропускают, пока ошибка у одной-двух групп.
 
-Только тревога владельцу: ответы клиентам сверка не меняет. Отсутствие пары
-в листе преподавателей не значит ничего — поток записан одной группой.
+Положительные совпадения также помогают отличить перепечатанную неделю.
+Отсутствие пары в листе преподавателей само по себе ничего не подтверждает:
+поток записан одной группой.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import pathlib
 import re
 import zoneinfo
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -27,8 +28,11 @@ from ..api.published import published
 from ..config import settings
 from ..domain.ids import group_id
 from ..domain.models import Snapshot
+from ..parser.dates import date_rows
+from ..parser.export import read_csv
 from ..parser.groups import split_group_names
-from ..parser.teacher_sheet import TeacherPair, parse_teacher_sheet, same_subject, sheet_week
+from ..parser.native import parse_teacher_sheet
+from ..parser.teacher_sheet import TeacherPair, same_subject, sheet_week
 from ..sources import gsheets, sheet_index
 from ..storage.atomic import write_json
 from . import alerts
@@ -102,7 +106,7 @@ def compare(snapshot: Snapshot, pairs: list[TeacherPair], today: dt.date) -> lis
 
 
 def teacher_evidence(today: dt.date) -> Callable[[dt.date], list[TeacherPair]]:
-    """Листы для спорной шапки: не ходить в Google, пока нет спорного дня."""
+    """Листы для спорного дня: не ходить в Google до запроса доказательств."""
     @lru_cache(maxsize=1)
     def weeks():
         try:
@@ -139,6 +143,58 @@ def teacher_evidence(today: dt.date) -> Callable[[dt.date], list[TeacherPair]]:
         return matching[0] if len(matching) == 1 else []
 
     return for_day
+
+
+def retyped_day_evidence(
+    previous: Snapshot, current: Snapshot, sources: Mapping[str, str],
+    teacher_pairs: Callable[[dt.date], list[TeacherPair]],
+) -> Callable[[dt.date, list[str]], bool]:
+    """Подтверждение замены дня нижней копией того же листа."""
+    known = {g.id for g in previous.groups} & {g.id for g in current.groups}
+
+    @lru_cache(maxsize=2)
+    def first_rows(gid):
+        return date_rows([row[0] if row else "" for row in read_csv(sources[gid])])
+
+    def confirms(day: dt.date, emptied: list[str]) -> bool:
+        old, new = previous.places.get(day), current.places.get(day)
+        if (not known.issuperset(emptied)
+                or old is None or new is None or old.gid != new.gid or old.gid not in sources
+                or not old.row or not new.row or old.row >= new.row
+                or first_rows(old.gid).get(day) != old.row):
+            return False
+
+        evidence = set()
+        for pair in teacher_pairs(day):
+            for name in split_group_names(pair.group):
+                try:
+                    gid = group_id(name)
+                except ValueError:
+                    continue
+                if gid in known:
+                    evidence.add((gid, pair.number, pair.subject))
+
+        # Повторные записи пары у нескольких преподавателей не увеличивают
+        # объём доказательств. Для разрешения нужна существенная часть дня.
+        groups = {gid for gid, _, _ in evidence}
+        if len(evidence) < 40 or len(groups) < 20 or groups.intersection(emptied):
+            return False
+
+        def matches(snapshot):
+            return sum(
+                any(lesson.number == number and not lesson.cancelled and same_subject(subject, lesson.subject)
+                    for lesson in snapshot.schedule.get(gid, {}).get(day, ()))
+                for gid, number, subject in evidence if day not in snapshot.unread.get(gid, {})
+            )
+
+        before, after = matches(previous), matches(current)
+        if after * 100 < 95 * len(evidence) or (after - before) * 5 < len(evidence):
+            return False
+        log.info("новая копия %s подтверждена листом преподавателей: %d против %d из %d",
+                 day, after, before, len(evidence))
+        return True
+
+    return confirms
 
 
 class CrossCheck:

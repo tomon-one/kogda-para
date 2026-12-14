@@ -175,35 +175,35 @@ def resolve_window(
 
     end = start + dt.timedelta(days=days - 1)
     index = SheetIndex(state_dir)
-    covered_to = _covered_to(index, first[0])
-    if covered_to is None or covered_to >= end:
-        return sheets
-
-    # Окно выходит за край текущего листа — ищем следующий.
-    following = index.following(covered_to)
-    if following is None:
-        if not deep:
-            return sheets
-        try:
-            # Глубоко, как и весь заход: без deep промах, записанный меньше
-            # двух часов назад, спрячет только что появившийся лист до ночи.
-            following = resolve_for(covered_to + dt.timedelta(days=1), state_dir, deep=True)
-        except SheetNotFound:
-            log.info("следующий лист ещё не опубликован, отдаём что есть")
-            return sheets
-        except (httpx.HTTPError, OSError) as exc:
-            # И 429 или 5xx от Google, и ошибка чтения кандидата: следующий
-            # лист не главнее текущего, заход не валится.
-            log.info("следующий лист не посмотрелся (%s), отдаём что есть", type(exc).__name__)
-            return sheets
-    if following:
-        same = following[1] == first[1] if first[1] else following[0] == first[0]
-        if not same:
-            sheets.append(following)
-        elif following[0] != first[0]:
-            # Тот же лист, переименованный на месте: тот же gid под новым
-            # именем. Второй раз его не качать — взять свежее имя.
-            sheets[0] = following
+    current = first
+    seen = {first[1] or first[0]}
+    while (edge := _covered_to(index, current[0])) is not None and edge < end:
+        following = index.following(edge, until=end)
+        if following is None:
+            if not deep:
+                break
+            deep = False
+            try:
+                following = resolve_for(edge + dt.timedelta(days=1), state_dir, deep=True)
+            except SheetNotFound:
+                log.info("следующий лист ещё не опубликован, отдаём что есть")
+                break
+            except (httpx.HTTPError, OSError) as exc:
+                log.info("следующий лист не посмотрелся (%s), отдаём что есть", type(exc).__name__)
+                break
+            index = SheetIndex(state_dir)
+        title, gid = following
+        identity = gid or title
+        if identity in seen:
+            if identity == (current[1] or current[0]) and title != current[0]:
+                sheets[-1] = following
+            break
+        known = index.known.get(title, {})
+        if known.get("from", "") > end.isoformat():
+            break
+        sheets.append(following)
+        seen.add(identity)
+        current = following
     return sheets
 
 

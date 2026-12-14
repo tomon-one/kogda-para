@@ -19,13 +19,19 @@ data class SubjectNames(
  * Строка таблицы сокращений: один предмет — одна строка, даже если колледж пишет его с пометкой
  * («Экономика отрасли» и «Экономика отрасли ЗАЧЕТ»). Своё имя из строки пишется всем вариантам.
  */
-data class SubjectLine(
+internal data class SubjectLine(
     /** Полное имя для строки — без пометки таблицы. */
     val subject: String,
     /** Как предмет записан в таблице: по этим именам и сохраняется своё. */
     val variants: List<String>,
     /** Короткое имя службы для подсказки в поле. */
     val short: String?,
+    val sourceId: String?,
+)
+
+internal data class SubjectCatalog(
+    val sources: Map<String, String> = emptyMap(),
+    val lines: List<SubjectLine> = emptyList(),
 )
 
 // Пометка после названия — свойство пары, а не другого предмета (как у службы).
@@ -51,21 +57,65 @@ internal fun rememberSubjects(previous: Map<String, String?>, lessons: List<Less
         }
     }
 
-/** Строки таблицы сокращений: предметы из расписания, по одной строке на предмет. */
-fun subjectLines(
-    lessons: List<LessonDto>,
-    catalog: Map<String, String?> = emptyMap(),
+internal fun subjectSourceId(id: String, teacher: Boolean): String =
+    if (teacher) "teacher:$id" else "group:$id"
+
+internal fun rememberSubjectSources(
+    previous: Map<String, Map<String, String?>>,
+    schedules: Iterable<ScheduleDto>,
+): Map<String, Map<String, String?>> = previous.toMutableMap().apply {
+    schedules.forEach { schedule ->
+        val source = subjectSourceId(schedule.groupId, schedule.isTeacher)
+        val lessons = schedule.days.flatMap { it.lessons }.filterNot(schedule::isNeighbours)
+        put(source, rememberSubjects(get(source).orEmpty(), lessons))
+    }
+}
+
+internal fun subjectCatalog(
+    sources: Map<String, String>,
+    history: Map<String, Map<String, String?>>,
+    legacy: Map<String, String?>,
+    custom: Map<String, String>,
+): SubjectCatalog {
+    val active = sources.keys.associateWith { history[it].orEmpty() }
+    val known = history.values.flatMap { it.keys }.mapTo(mutableSetOf(), ::subjectKey)
+    active.values.forEach { subjects -> subjects.keys.forEach { known.remove(subjectKey(it)) } }
+    // Убранная группа остаётся в истории, но её предметы не попадают в раздел старых записей.
+    return SubjectCatalog(
+        sources = sources,
+        lines = subjectLines(
+            active,
+            legacy.filterKeys { subjectKey(it) !in known },
+            custom.filterKeys { subjectKey(it) !in known },
+        ),
+    )
+}
+
+/** Источники идут в порядке предпочтения: своя группа, выбранные группы, старые записи. */
+internal fun subjectLines(
+    catalogs: Map<String, Map<String, String?>>,
+    legacy: Map<String, String?> = emptyMap(),
     custom: Map<String, String> = emptyMap(),
 ): List<SubjectLine> {
-    val subjects = rememberSubjects(catalog, lessons).toMutableMap()
-    custom.keys.forEach { subjects.putIfAbsent(it, null) }
-    return subjects.entries.groupBy { subjectKey(it.key) }.values.map { group ->
-        val variants = group.map { it.key }
-        val base = subjectBase(variants.first())
+    data class Variant(val title: String, val short: String?, val sourceId: String?)
+
+    val variants = buildList {
+        catalogs.forEach { (source, subjects) ->
+            subjects.forEach { (title, short) -> add(Variant(title, short, source)) }
+        }
+        legacy.forEach { (title, short) -> add(Variant(title, short, null)) }
+        custom.keys.forEach { add(Variant(it, null, null)) }
+    }
+    return variants.groupBy { subjectKey(it.title) }.values.map { group ->
+        val first = group.first()
+        val base = subjectBase(first.title)
+        val preferred = group.filter { it.sourceId == first.sourceId }
         SubjectLine(
             subject = base,
-            variants = variants,
-            short = subjects[base] ?: group.firstNotNullOfOrNull { it.value },
+            variants = group.map { it.title }.distinct(),
+            short = preferred.firstOrNull { it.title == base }?.short
+                ?: preferred.firstNotNullOfOrNull { it.short },
+            sourceId = first.sourceId,
         )
     }.sortedBy { it.subject.lowercase() }
 }

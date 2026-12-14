@@ -1,5 +1,6 @@
 package ru.whensclass.data
 
+import java.net.URI
 import java.time.LocalDate
 
 /**
@@ -10,7 +11,8 @@ import java.time.LocalDate
  * нет — хотя бы строку дня.
  */
 fun sheetLink(schedule: ScheduleDto?, day: LocalDate?, fallback: String?): String? {
-    val base = schedule?.sourceUrl ?: return fallback
+    val base = schedule?.sourceUrl?.takeIf(::isSheetLink)
+        ?: return fallback?.takeIf(::isSheetLink)
     val today = day?.toString()
     val dayDto = today?.let { d -> schedule.days.firstOrNull { it.date == d } }
         // Дня в ответе нет (воскресенье, каникулы) — ближайший следующий: на него и смотрит человек.
@@ -34,6 +36,13 @@ fun sheetLink(schedule: ScheduleDto?, day: LocalDate?, fallback: String?): Strin
         row != null -> "$base&range=A$row"
         else -> base
     }
+}
+
+private fun isSheetLink(value: String): Boolean {
+    val url = runCatching { URI(value) }.getOrNull() ?: return false
+    return url.scheme.equals("https", ignoreCase = true) &&
+        url.host.equals("docs.google.com", ignoreCase = true) &&
+        url.path?.startsWith("/spreadsheets/d/") == true
 }
 
 /** Буквы колонки, сдвинутые на `by`: «EQ» + 4 -> «EU», «Z» + 1 -> «AA». */

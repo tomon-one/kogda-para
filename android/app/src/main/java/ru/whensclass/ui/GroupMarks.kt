@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,20 +27,17 @@ import androidx.compose.ui.unit.sp
 
 /**
  * Значки групп под временем пары — только тех, у кого эта пара есть: своя закрашенным, другие
- * бледным (так видно совмещённые). Подпись — название ([shortLabels]) или номер (место группы в
- * настройках, своя — 1). Номера — по три в ряд, названия — сколько влезет в колонку времени.
+ * бледным (так видно совмещённые). Подпись — короткое название группы ([shortLabels]).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun GroupMarks(slots: List<Int>, names: List<String>, byName: Boolean, modifier: Modifier = Modifier) {
+fun GroupMarks(slots: List<Int>, names: List<String>, modifier: Modifier = Modifier) {
     val whose = slots.sorted().mapNotNull { names.getOrNull(it) }
-    val labels = if (byName) shortLabels(names) else names.indices.map { (it + 1).toString() }
-    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val labels = shortLabels(names)
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
         modifier = modifier
-            .then(if (byName) Modifier else Modifier.widthIn(max = (MARK + 4.dp) * MARKS_IN_ROW * scale))
             .clearAndSetSemantics { contentDescription = "Пара у групп: " + whose.joinToString(", ") },
     ) {
         labels.forEachIndexed { slot, label -> if (slot in slots) GroupMark(label, own = slot == 0) }
@@ -49,7 +46,7 @@ fun GroupMarks(slots: List<Int>, names: List<String>, byName: Boolean, modifier:
 
 /** Один значок: своя группа — закрашенный красный, другая — бледно-красный. */
 @Composable
-fun GroupMark(label: String, own: Boolean, modifier: Modifier = Modifier) {
+fun GroupMark(label: String, own: Boolean, modifier: Modifier = Modifier, wrap: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     // В светлой теме подпись бледного значка темнее фирменного красного, как на сайте (#C20302):
     // иначе на бледно-розовом нет контраста 4,5:1.
@@ -60,10 +57,10 @@ fun GroupMark(label: String, own: Boolean, modifier: Modifier = Modifier) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .height(side)
+            .then(if (wrap) Modifier.heightIn(min = side) else Modifier.height(side))
             .defaultMinSize(minWidth = side)
             .background(if (own) colors.primary else colors.primary.copy(alpha = 0.12f), shape)
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = 4.dp, vertical = if (wrap) 2.dp else 0.dp),
     ) {
         Text(
             label,
@@ -76,8 +73,8 @@ fun GroupMark(label: String, own: Boolean, modifier: Modifier = Modifier) {
                 lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
             ),
             color = if (own) colors.onPrimary else ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            maxLines = if (wrap) Int.MAX_VALUE else 1,
+            overflow = if (wrap) TextOverflow.Clip else TextOverflow.Ellipsis,
         )
     }
 }
@@ -114,6 +111,5 @@ private val SUBGROUP = Regex("""(.+)/(\d+)""")
 
 private val ORDINALS = listOf("Первая", "Вторая", "Третья", "Четвёртая", "Пятая", "Шестая")
 
-private const val MARKS_IN_ROW = 3
 private val MARK = 18.dp
 private val MARK_INK_LIGHT = androidx.compose.ui.graphics.Color(0xFFC20302)

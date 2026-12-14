@@ -7,13 +7,12 @@ import ru.whensclass.data.ScheduleRepository
 import ru.whensclass.data.ScheduleStore
 
 /**
- * Сборка зависимостей руками: в приложении из трёх экранов и одного виджета библиотека внедрения
- * даёт больше возни, чем пользы.
+ * Общие зависимости экранов, виджетов и фоновых задач.
  */
 class AppContainer(context: Context) {
     private val app = context.applicationContext
     val store = ScheduleStore(app)
-    private val api = ScheduleApi(app.cacheDir)
+    private val api = ScheduleApi(app.cacheDir, context = app)
     val repository = ScheduleRepository(app, api, store)
     val updates = AppUpdate(app, api)
 

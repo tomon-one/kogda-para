@@ -31,7 +31,10 @@ def latest_release(state_dir: pathlib.Path, channel: str = "main") -> dict | Non
         return None
 
     required = ("versionCode", "versionName", "file")
-    if not all(key in data for key in required):
-        log.warning("в %s нет обязательных полей %s", path, required)
+    if (not isinstance(data, dict)
+            or type(data.get("versionCode")) is not int
+            or not 1 <= data["versionCode"] <= 2_147_483_647
+            or not all(isinstance(data.get(key), str) and data[key] for key in required[1:])):
+        log.warning("в %s неверное описание сборки", path.name)
         return None
     return data

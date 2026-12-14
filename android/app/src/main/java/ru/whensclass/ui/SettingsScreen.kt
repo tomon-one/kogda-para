@@ -1,5 +1,10 @@
 package ru.whensclass.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
@@ -37,35 +42,32 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ru.whensclass.data.ReleaseDto
 import ru.whensclass.widget.ThemeChoice
 
-/**
- * Настройки и короткий рассказ о данных. Сверху — таблица колледжа, откуда всё берётся; дальше
- * группы, оформление, виджеты, уведомления и всё, что им мешает в телефоне; внизу — версия и
- * «О приложении».
- */
+private enum class SettingsPage(val title: String) {
+    SCHEDULE("Расписание"),
+    NOTIFICATIONS("Уведомления"),
+    APP("Приложение"),
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     groupName: String?,
+    settingsPage: String? = null,
+    onSettingsPage: (String) -> Unit = {},
     /** Остальные выбранные группы по порядку — их пары на экране рядом со своими. */
     extraGroups: List<ru.whensclass.data.ExtraGroup> = emptyList(),
     /** Подгруппы своей группы, которых ещё нет среди выбранных и которые влезают. */
     subgroups: List<ru.whensclass.data.GroupDto> = emptyList(),
-    /** Подписи групп у пар: названиями или номерами. */
-    groupsByName: Boolean = true,
-    onGroupsByName: (Boolean) -> Unit = {},
     /** Короткие названия предметов и своя таблица сокращений. */
     shortSubjects: Boolean = false,
     onShortSubjects: (Boolean) -> Unit = {},
@@ -103,7 +105,7 @@ fun SettingsScreen(
     updateError: String?,
     onCheckUpdate: () -> Unit,
     onTheme: (ThemeChoice) -> Unit,
-    /** «Стекло» (beta) у тёмной темы. */
+    /** «Стекло»: свет за экраном и прозрачные поверхности. */
     glow: Boolean = false,
     onGlow: (Boolean) -> Unit = {},
     /** «Vice» — временная тема заката. Пока она работает, «Стекло» не применяется. */
@@ -111,7 +113,6 @@ fun SettingsScreen(
     onVice: (Boolean) -> Unit = {},
     rowStays: Boolean = false,
     onRowStays: (Boolean) -> Unit = {},
-    /** Компактный вид карточек дней. */
     /** Компактный вид: null — не выбирали, решает ширина экрана. */
     compact: Boolean? = null,
     onCompact: (Boolean) -> Unit = {},
@@ -148,249 +149,292 @@ fun SettingsScreen(
         )
     }
 
-    val scroll = rememberScrollState()
-    var updateOffset by remember { mutableIntStateOf(0) }
-
-    // Пришли по значку обновления — сразу к разделу «Версия» внизу. Один раз за приход: иначе любая
-    // правка выше снова уносила бы экран вниз.
-    LaunchedEffect(focusUpdate, updateOffset) {
-        if (focusUpdate && updateOffset > 0) {
-            scroll.animateScrollTo(updateOffset)
+    val page = SettingsPage.entries.firstOrNull { it.name == settingsPage } ?: SettingsPage.SCHEDULE
+    val scheduleScroll = rememberScrollState()
+    val notificationsScroll = rememberScrollState()
+    val appScroll = rememberScrollState()
+    val pageStates = rememberSaveableStateHolder()
+    LaunchedEffect(focusUpdate) {
+        if (focusUpdate) {
+            onSettingsPage(SettingsPage.APP.name)
+            appScroll.scrollTo(0)
             onUpdateFocused()
         }
     }
 
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        "Настройки",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-            )
+            Column(Modifier.background(MaterialTheme.colorScheme.background)) {
+                TopAppBar(
+                    title = {
+                        Text(
+                            "Настройки",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                    ),
+                )
+                Segmented(
+                    options = SettingsPage.entries.map { it.title to it },
+                    separateTabs = true,
+                    selected = page,
+                    onPick = { onSettingsPage(it.name) },
+                    modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 4.dp),
+                )
+            }
         },
     ) { padding ->
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .verticalScroll(scroll)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        Section("Исходная таблица") {
-            Text(
-                // Куда ведёт ссылка — см. sheetLink.
-                "Ваше устройство обращается к серверу каждый час и при каждом открытии, " +
-                    "забирая разобранные данные таблицы. Также можно открыть таблицу на своей " +
-                    "группе и текущем дне кнопкой ниже.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            // Постоянное место для ссылки: её хотят и в обычный день — сверить, посмотреть соседей.
-            val context = LocalContext.current
-            ActionButton(
-                label = "Открыть таблицу колледжа",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    val url = sheetUrl()
-                    if (url == null) {
-                        Toast.makeText(context, "Адрес таблицы ещё не получен от сервера", Toast.LENGTH_SHORT).show()
-                    } else {
-                        openLink(context, url)
+        AnimatedContent(
+            targetState = page,
+            modifier = Modifier.fillMaxSize().padding(padding),
+            transitionSpec = { fadeIn(tween(160, delayMillis = 65)) togetherWith fadeOut(tween(90)) },
+            label = "settings page",
+        ) { target ->
+            val scroll = when (target) {
+                SettingsPage.SCHEDULE -> scheduleScroll
+                SettingsPage.NOTIFICATIONS -> notificationsScroll
+                SettingsPage.APP -> appScroll
+            }
+            pageStates.SaveableStateProvider(target.name) {
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    when (target) {
+                        SettingsPage.SCHEDULE -> {
+                            Section("Исходная таблица") {
+                                Text(
+                                    // Куда ведёт ссылка — см. sheetLink.
+                                    "Ваше устройство обращается к серверу каждый час и при каждом открытии, " +
+                                        "забирая разобранные данные таблицы. Также можно открыть таблицу на своей " +
+                                        "группе и текущем дне кнопкой ниже.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                // Постоянное место для ссылки: её хотят и в обычный день — сверить, посмотреть соседей.
+                                val context = LocalContext.current
+                                ActionButton(
+                                    label = "Открыть таблицу колледжа",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        val url = sheetUrl()
+                                        if (url == null) {
+                                            Toast.makeText(context, "Адрес таблицы ещё не получен от сервера", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            openLink(context, url)
+                                        }
+                                    },
+                                )
+                            }
+
+                            GroupSection(
+                                teacherMode = teacherMode,
+                                groupName = groupName,
+                                extraGroups = extraGroups,
+                                subgroups = subgroups,
+                                onChangeGroup = onChangeGroup,
+                                onAddGroup = onAddGroup,
+                                onAddSubgroup = onAddSubgroup,
+                                onRemoveGroup = onRemoveGroup,
+                            )
+
+                            Section("Названия предметов") {
+                                SwitchRow(
+                                    "Короткие названия предметов",
+                                    shortSubjects,
+                                    onShortSubjects,
+                                    hint = "Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы " +
+                                        "алгоритмизации и программирования».",
+                                )
+                                ActionButton("Таблица сокращений", onSubjects, modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                        SettingsPage.NOTIFICATIONS -> {
+                            NotificationsSection(
+                                teacherMode = teacherMode,
+                                extraGroups = extraGroups,
+                                notifications = notifications,
+                                phone = phone,
+                                notifyBefore = notifyBefore,
+                                onAskMinutes = { askMinutes = true },
+                                notifyEnabled = notifyEnabled,
+                                onNotifyEnabled = onNotifyEnabled,
+                                notifyChanges = notifyChanges,
+                                onNotifyChanges = onNotifyChanges,
+                                notifyServer = notifyServer,
+                                onNotifyServer = onNotifyServer,
+                                notifyGroupsGone = notifyGroupsGone,
+                                onNotifyGroupsGone = onNotifyGroupsGone,
+                                digestMinutes = digestMinutes,
+                                onDigest = onDigest,
+                                onAskDigest = { askDigest = true },
+                                notifyUpdates = notifyUpdates,
+                                onNotifyUpdates = onNotifyUpdates,
+                            )
+
+                            Section("Перед первой парой") {
+                                val colors = MaterialTheme.colorScheme
+                                listOf("Во сколько выйти", "Пропускать гимн").forEach { label ->
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        itemVerticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            label,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                        Text(
+                                            "скоро, 2027",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .background(colors.surfaceVariant, androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            BackgroundWork(phone, exactAlarms, notifyEnabled)
+
+                        }
+                        SettingsPage.APP -> {
+                            VersionSection(
+                                update = update,
+                                phone = phone,
+                                installing = installing,
+                                updateError = updateError,
+                                onUpdate = onUpdate,
+                                checkingUpdate = checkingUpdate,
+                                updateChecked = updateChecked,
+                                updateFailed = updateFailed,
+                                onCheckUpdate = onCheckUpdate,
+                            )
+
+                            Section("Оформление") {
+                                // «Как в системе» в треть строки не влезает.
+                                Segmented(
+                                    options = listOf(
+                                        "Системная" to ThemeChoice.SYSTEM,
+                                        "Тёмная" to ThemeChoice.DARK,
+                                        "Светлая" to ThemeChoice.LIGHT,
+                                    ),
+                                    selected = theme,
+                                    onPick = onTheme,
+                                )
+                                if (viceOffered(ru.whensclass.widget.collegeToday())) ViceToggle(vice, onVice)
+                                GlassToggle(glow, onGlow)
+                                SwitchRow(
+                                    "Компактный вид",
+                                    checked = compactView(compact, LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale),
+                                    onCheckedChange = onCompact,
+                                    hint = "Тесные карточки: время и место с преподавателем в одну строку. Включается сам, " +
+                                        "если экран у́же 360 dp.",
+                                )
+                                SwitchRow(
+                                    "Второй ряд вкладок остаётся на месте",
+                                    checked = rowStays,
+                                    onCheckedChange = onRowStays,
+                                    hint = "Стоят, пока листаете расписание. В альбомном и компактном всё равно скрываются.",
+                                )
+                            }
+
+                            PinWidgets()
+
+                            AboutSections(teacherMode, loadDiagnostics)
+                        }
                     }
-                },
-            )
+                }
+            }
         }
-
-        GroupSection(
-            teacherMode = teacherMode,
-            groupName = groupName,
-            extraGroups = extraGroups,
-            subgroups = subgroups,
-            groupsByName = groupsByName,
-            onGroupsByName = onGroupsByName,
-            onChangeGroup = onChangeGroup,
-            onAddGroup = onAddGroup,
-            onAddSubgroup = onAddSubgroup,
-            onRemoveGroup = onRemoveGroup,
-        )
-
-        Section("Оформление") {
-            // «Как в системе» в треть строки не влезает.
-            Segmented(
-                options = listOf(
-                    "Системная" to ThemeChoice.SYSTEM,
-                    "Тёмная" to ThemeChoice.DARK,
-                    "Светлая" to ThemeChoice.LIGHT,
-                ),
-                selected = theme,
-                onPick = onTheme,
-            )
-            // «Vice» живёт до срока: после него плашки нет, а «Стекло» снова по своему флагу. Пока
-            // «Vice» включён, плашка «Стекла» скрыта — оно в это время не применяется.
-            if (viceOffered(ru.whensclass.widget.collegeToday())) ViceToggle(vice, onVice)
-            if (!vice) GlassToggle(glow, onGlow)
-            SwitchRow(
-                "Компактный вид",
-                checked = compactView(compact, LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale),
-                onCheckedChange = onCompact,
-                hint = "Тесные карточки: время и место с преподавателем в одну строку. Включается сам, " +
-                    "если экран у́же 360 dp.",
-            )
-            SwitchRow(
-                "Второй ряд вкладок остаётся на месте",
-                checked = rowStays,
-                onCheckedChange = onRowStays,
-                hint = "Стоят, пока листаете расписание. В альбомном и компактном всё равно скрываются.",
-            )
-            // Сокращать имена — такой же вид, как тема и компактность.
-            SwitchRow(
-                "Короткие названия предметов",
-                shortSubjects,
-                onShortSubjects,
-                hint = "Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы " +
-                    "алгоритмизации и программирования».",
-            )
-            ActionButton("Таблица сокращений", onSubjects)
-        }
-
-        PinWidgets()
-
-        NotificationsSection(
-            teacherMode = teacherMode,
-            extraGroups = extraGroups,
-            notifications = notifications,
-            phone = phone,
-            notifyBefore = notifyBefore,
-            onAskMinutes = { askMinutes = true },
-            notifyEnabled = notifyEnabled,
-            onNotifyEnabled = onNotifyEnabled,
-            notifyChanges = notifyChanges,
-            onNotifyChanges = onNotifyChanges,
-            notifyServer = notifyServer,
-            onNotifyServer = onNotifyServer,
-            notifyGroupsGone = notifyGroupsGone,
-            onNotifyGroupsGone = onNotifyGroupsGone,
-            digestMinutes = digestMinutes,
-            onDigest = onDigest,
-            onAskDigest = { askDigest = true },
-            notifyUpdates = notifyUpdates,
-            onNotifyUpdates = onNotifyUpdates,
-        )
-
-        // Всё, что упирается в настройки телефона, — одним разделом сразу под уведомлениями:
-        // ограничения режут и их, и виджеты.
-        BackgroundWork(phone, exactAlarms, notifyEnabled)
-
-        VersionSection(
-            update = update,
-            phone = phone,
-            installing = installing,
-            updateError = updateError,
-            onUpdate = onUpdate,
-            checkingUpdate = checkingUpdate,
-            updateChecked = updateChecked,
-            updateFailed = updateFailed,
-            onCheckUpdate = onCheckUpdate,
-            modifier = Modifier.onGloballyPositioned { updateOffset = it.positionInParent().y.toInt() },
-        )
-
-        AboutSections(teacherMode, loadDiagnostics)
-    }
     }
 }
 
 /** Уже этого (ширина экрана в dp, делённая на шрифт) — плашка «Стекла» без картинки. */
 private const val GLASS_PREVIEW_MIN_DP = 250
 
-/**
- * Плашка «Стекла»: слева — как оно выглядит (лист со светом, матовая полоска, карточки), справа —
- * название с меткой beta, пояснение и тумблер. Нажимается целиком.
- */
 @Composable
-private fun GlassToggle(on: Boolean, onChange: (Boolean) -> Unit) {
-    val dark = MaterialTheme.colorScheme.isDark
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
-    val tight = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < GLASS_PREVIEW_MIN_DP
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 12.dp)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .toggleable(value = on, onValueChange = onChange, role = androidx.compose.ui.semantics.Role.Switch)
-            .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+private fun ThemePreviewCheck() {
+    Box(
+        modifier = Modifier.padding(4.dp).size(18.dp)
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .background(Color.Black.copy(alpha = 0.55f)),
+        contentAlignment = Alignment.Center,
     ) {
-        // Тесно (крупный шрифт на узком экране) — без картинки: иначе тексту остаётся столбик в несколько букв.
-        if (!tight) {
-            val glass = if (dark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.75f)
-            Box(
-                modifier = Modifier
-                    .size(width = 56.dp, height = 64.dp)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
-                    .drawBehind {
-                        glowBackdrop(dark)
-                        val side = 6.dp.toPx()
-                        val corner = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx())
-                        listOf(10.dp to 10.dp, 26.dp to 14.dp, 44.dp to 14.dp).forEach { (top, height) ->
-                            drawRoundRect(
-                                glass,
-                                topLeft = androidx.compose.ui.geometry.Offset(side, top.toPx()),
-                                size = androidx.compose.ui.geometry.Size(size.width - side * 2, height.toPx()),
-                                cornerRadius = corner,
-                            )
-                        }
-                    },
-            )
-            Spacer(Modifier.width(12.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            // Тесно — метка уходит строкой ниже целиком, а не буквами столбиком.
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Стекло", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "beta",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 1.dp),
-                )
-            }
-            Text(
-                "Почти как Liquid Glass на iPhone.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        MinimalSwitch(checked = on, onCheckedChange = null)
+        Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
     }
 }
 
-/**
- * Плашка «Vice»: слева — квадрат с закатным градиентом и галочкой, когда тема включена; справа —
- * название с меткой срока, пояснение и тумблер. Нажимается целиком.
- */
+@Composable
+private fun GlassToggle(on: Boolean, onChange: (Boolean) -> Unit) {
+    val dark = MaterialTheme.colorScheme.isDark
+    ThemeToggle(on, onChange, "Почти как Liquid Glass на iPhone.", preview = {
+        val glass = if (dark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.75f)
+        glowBackdrop(dark)
+        val side = 6.dp.toPx()
+        val corner = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx())
+        listOf(7.dp to 7.dp, 18.dp to 8.dp, 30.dp to 8.dp).forEach { (top, height) ->
+            drawRoundRect(
+                glass,
+                topLeft = androidx.compose.ui.geometry.Offset(side, top.toPx()),
+                size = androidx.compose.ui.geometry.Size(size.width - side * 2, height.toPx()),
+                cornerRadius = corner,
+            )
+        }
+    }) {
+        Text("Стекло", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+    }
+}
+
 @Composable
 private fun ViceToggle(on: Boolean, onChange: (Boolean) -> Unit) {
+    ThemeToggle(on, onChange, "Тёплый свет города, где не бывает зимы.", preview = {
+        drawRect(
+            androidx.compose.ui.graphics.Brush.linearGradient(
+                VICE_SUNSET,
+                start = androidx.compose.ui.geometry.Offset.Zero,
+                end = androidx.compose.ui.geometry.Offset(size.width, size.height),
+            ),
+        )
+    }) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Vice", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Text(
+                "до 1 января",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThemeToggle(
+    on: Boolean,
+    onChange: (Boolean) -> Unit,
+    description: String,
+    preview: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit,
+    title: @Composable () -> Unit,
+) {
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
     val tight = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < GLASS_PREVIEW_MIN_DP
     Row(
@@ -403,59 +447,19 @@ private fun ViceToggle(on: Boolean, onChange: (Boolean) -> Unit) {
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // При крупном шрифте оставляем ширину подписи.
         if (!tight) {
             Box(
-                modifier = Modifier
-                    .size(width = 56.dp, height = 64.dp)
-                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
-                    .drawBehind {
-                        drawRect(
-                            androidx.compose.ui.graphics.Brush.linearGradient(
-                                VICE_SUNSET,
-                                start = androidx.compose.ui.geometry.Offset.Zero,
-                                end = androidx.compose.ui.geometry.Offset(size.width, size.height),
-                            ),
-                        )
-                    },
+                Modifier.size(44.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).drawBehind(preview),
                 contentAlignment = Alignment.TopEnd,
             ) {
-                if (on) {
-                    Box(
-                        modifier = Modifier
-                            .padding(4.dp)
-                            .size(18.dp)
-                            .clip(androidx.compose.foundation.shape.CircleShape)
-                            .background(Color.Black.copy(alpha = 0.35f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
-                    }
-                }
+                if (on) ThemePreviewCheck()
             }
             Spacer(Modifier.width(12.dp))
         }
-        Column(modifier = Modifier.weight(1f)) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Vice", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "до 1 января",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 1.dp),
-                )
-            }
-            Text(
-                "Тёплый свет города, где не бывает зимы.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Column(Modifier.weight(1f)) {
+            title()
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(8.dp))
         MinimalSwitch(checked = on, onCheckedChange = null)

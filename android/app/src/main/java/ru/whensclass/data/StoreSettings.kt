@@ -15,7 +15,12 @@ suspend fun ScheduleStore.setNotifyUpdates(enabled: Boolean) = setFlag(KEY_NOTIF
 
 suspend fun ScheduleStore.notifyChangesEnabled(): Boolean = notifyChanges.first()
 
-suspend fun ScheduleStore.setNotifyChanges(enabled: Boolean) = setFlag(KEY_NOTIFY_CHANGES, enabled)
+suspend fun ScheduleStore.setNotifyChanges(enabled: Boolean) {
+    context.dataStore.edit { prefs ->
+        prefs[KEY_NOTIFY_CHANGES] = if (enabled) "1" else "0"
+        if (!enabled) prefs.remove(KEY_EXAM_LINKS)
+    }
+}
 
 suspend fun ScheduleStore.notifyServerEnabled(): Boolean = notifyServer.first()
 

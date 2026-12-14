@@ -20,7 +20,6 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import ru.whensclass.BuildConfig
 import ru.whensclass.notify.LessonAlarms
@@ -32,6 +31,9 @@ class ScheduleRepository(
     internal val api: ScheduleApi,
     internal val store: ScheduleStore,
 ) {
+    internal val examLock = Mutex()
+    internal val examSchedule = kotlinx.coroutines.flow.MutableStateFlow<ExamsDto?>(null)
+    internal var examsFetchedAt = 0L
     internal val json = Json { ignoreUnknownKeys = true }
 
     /** Живёт с процессом, как и сам репозиторий (AppContainer). */
@@ -65,17 +67,17 @@ class ScheduleRepository(
     /** Их расписания, id → снимок. */
     private val extraSchedules: Flow<Map<String, ScheduleDto>> = store.extraSchedulesJson
         .distinctUntilChanged()
-        .map { body ->
-            body?.let { runCatching { json.decodeFromString<Map<String, ScheduleDto>>(it) }.getOrNull() }
-                .orEmpty()
-        }
+        .map { store.decodeExtraSchedules(it) }
         .flowOn(Dispatchers.Default)
+
+    internal val comparisonSchedules = extraSchedules
+        .shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 1)
 
     /**
      * Для экрана: своё расписание вместе с парами остальных групп ([combineGroups]).
      * Пропавшая из таблицы группа держит место в значках, но её прежних пар не показываем: они могли поменяться.
      */
-    val shownSchedule: Flow<ScheduleDto?> = combine(schedule, extraGroups, extraSchedules) { main, extras, saved ->
+    val shownSchedule: Flow<ScheduleDto?> = combine(schedule, extraGroups, comparisonSchedules) { main, extras, saved ->
         main?.let {
             // Своя среди остальных бывает только из старого выбора.
             val others = extras.filter { group -> group.id != it.groupId }
@@ -84,20 +86,6 @@ class ScheduleRepository(
     }.flowOn(Dispatchers.Default)
 
     val fetchedAt: Flow<Long> = store.fetchedAt
-
-    /**
-     * Чьё расписание сейчас просим: роль, выбранный и остальные группы.
-     * Пока идёт запрос, выбор могли сменить, и чужой ответ вернул бы на экран прежние пары:
-     * поэтому перед записью спрашиваем ещё раз и сверяем целиком.
-     */
-    private suspend fun subject(): Subject {
-        val teacher = store.teacherMode()
-        return Subject(
-            teacher = teacher,
-            id = if (teacher) store.teacherId.first() else store.currentGroupId(),
-            extras = store.currentExtraGroups().map { it.id },
-        )
-    }
 
     /**
      * Лежит ли сегодня внутри сохранённого: дни есть и до, и начиная с него. Воскресенья в ответе
@@ -163,11 +151,6 @@ class ScheduleRepository(
     }
 
     /**
-     * Сервер лежит дольше двух часов — сказать уведомлением, один раз на сбой. Плашку видит только
-     * открывший приложение; задержка отсекает чихи Google, которые сервер лечит к следующему
-     * заходу.
-     */
-    /**
      * `countFrom` — с какого момента считать срок, если не с `sinceIso`: у «не отвечает» — с начала серии неудач,
      * иначе вечерняя неудача и утренние полчаса сложились бы через ночь в «два часа».
      */
@@ -225,6 +208,7 @@ class ScheduleRepository(
             async { group to runCatching { api.schedule(group.id, from = from, days = DAYS) } }
         }.awaitAll()
         val result = Extras()
+        if (answers.isEmpty()) return@coroutineScope result
         val saved = extraSchedules.first()
         for ((group, answer) in answers) {
             val schedule = answer.getOrElse { error ->
@@ -292,13 +276,7 @@ class ScheduleRepository(
             if (shown) store.markExtrasTold(untold.map { it.id }.toSet())
         }
         if (extras.schedules.isEmpty()) return
-        val keep = store.currentExtraGroups().map { it.id }.toSet()
-        val saved = extraSchedules.first().toMutableMap()
-        extras.schedules.forEach { (id, schedule) ->
-            saved.remove(id)
-            saved[extras.renamed[id]?.first ?: id] = schedule
-        }
-        store.putExtraSchedules(json.encodeToString(saved.filterKeys { it in keep }))
+        store.putExtraSchedules(extras.schedules.values)
     }
 
     /** Что принесли остальные группы. */
@@ -316,27 +294,6 @@ class ScheduleRepository(
         val fresh = mutableSetOf<String>()
     }
 
-    /**
-     * Расписание сервер этой сборке не отдаст: «обновите» на экране, в виджетах и одним
-     * уведомлением, а не сбой сервера.
-     */
-    /**
-     * Закреплённые преподаватели — за исправленным именем. Id, которого нет в свежем списке,
-     * спрашиваем у сервера: он отвечает расписанием исправленного (docs/api.md).
-     */
-    /**
-     * Добавить группы к остальным — в конец, без своей и без повторов, пока влезает [MAX_GROUPS].
-     * Виджеты и напоминания они не трогают.
-     */
-    /**
-     * После смены выбора: перерисовать, переставить напоминания по лежащему на телефоне и сходить
-     * за новым; не вышло — повторит фон.
-     */
-    /** Итог загрузки — для значка ⟳ на экране. */
-    /**
-     * Виджеты и будильники — за записанным выбором, неотменяемым куском: иначе остались бы
-     * напоминания прежней группы.
-     */
     /** Обновления — по одному: параллельные затирали бы флаги друг друга, а старый ответ мог лечь поверх нового. */
     private val refreshLock = Mutex()
     // Сверка выбора и запись ответа — одним куском: иначе выбор, записанный между ними, получил бы
@@ -375,7 +332,7 @@ class ScheduleRepository(
         store.migrateGroups()
         store.migrateFormat()
         store.forgetUnsupportedAfterUpdate()
-        val asked = subject()
+        val asked = store.subject()
         val teacherMode = asked.teacher
         val subject = asked.id
         val extraGroups = if (teacherMode) emptyList() else store.currentExtraGroups().filter { it.id in asked.extras }
@@ -392,8 +349,13 @@ class ScheduleRepository(
                 store.windowFrom() != windowMark(from) ||
                 // снимок какой-то из остальных групп не дошёл.
                 extrasMissing(extraGroups, from.toString())
-            // Состояние сервера спрашиваем всегда, и при ручном обновлении: тогда оно и нужно.
-            val metaAnswer = runCatching { api.meta() }
+            // При холодном старте или ручном обновлении получаем состояние вместе с парами.
+            val homeAnswer = runCatching {
+                if (outdated || force) api.home(subject, teacherMode, from, DAYS) else null
+            }
+            val home = homeAnswer.getOrNull()
+            val metaAnswer = if (homeAnswer.isFailure || home != null) homeAnswer.map { it?.meta }
+                else runCatching { api.meta() }
             val meta = metaAnswer.getOrNull()
             // 429 — сервер занят (лимит nginx на адрес оператора), это не «не отвечает».
             val busy = (metaAnswer.exceptionOrNull() as? HttpFailure)?.code == 429
@@ -406,6 +368,7 @@ class ScheduleRepository(
             if (meta != null) {
                 store.clearUnreachable()
                 store.putServerState(meta.health, meta.sourceUrl, meta.since, meta.checked)
+                store.putNotice(meta.notice)
                 announceStale(meta.health, meta.since)
             } else if (!busy && networkUp()) {
                 val now = java.time.Instant.now()
@@ -431,7 +394,9 @@ class ScheduleRepository(
                 // Другие группы — вместе со своей: иначе своё ждало бы лишний круг сети и терялось при отмене.
                 val extrasAsked = async { fetchExtras(extraGroups, serverOk = meta?.health == "ok", from = from) }
                 val fresh = try {
-                    if (teacherMode) {
+                    if (home != null) {
+                        home.schedule
+                    } else if (teacherMode) {
                         api.teacher(subject, from = from, days = DAYS)
                     } else {
                         api.schedule(subject, from = from, days = DAYS)
@@ -442,7 +407,7 @@ class ScheduleRepository(
                     // разделили, убрали); не с первого раза ([ScheduleStore.gone]).
                     if (error.code == 404 && meta?.health == "ok") {
                         val confirmed = choiceLock.withLock {
-                            writeIfStillAsked(asked.own(), { subject().own() }) {
+                            writeIfStillAsked(asked.own(), { store.subject().own() }) {
                                 store.noteNotFound(System.currentTimeMillis())
                             }
                         } ?: return@coroutineScope RefreshResult.AlreadyFresh
@@ -462,7 +427,7 @@ class ScheduleRepository(
 
                 // Сверка выбора ([subject]) — внутри writeIfStillAsked, чтобы её нельзя было забыть
                 // или переставить за запись. Другие группы пишет writeExtras.
-                choiceLock.withLock { writeIfStillAsked(asked.own(), { subject().own() }) {
+                choiceLock.withLock { writeIfStillAsked(asked.own(), { store.subject().own() }) {
                     store.clearNotFound()
                     // Ответ под другим id: группу или преподавателя переименовали, сервер ответил
                     // по памяти о старом имени.
@@ -481,7 +446,7 @@ class ScheduleRepository(
                     // будильник об отменённой паре.
                     withContext(NonCancellable) {
                         store.putSchedule(
-                            json.encodeToString(fresh), fresh.generatedAt, windowFrom = windowMark(from),
+                            fresh, windowFrom = windowMark(from),
                             calendar = meta?.calendar?.takeIf { extras.missed.isEmpty() },
                         )
                         updateWidgets()

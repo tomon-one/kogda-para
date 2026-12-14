@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -20,10 +19,6 @@ import ru.whensclass.data.cachedGroups
 import ru.whensclass.data.cachedTeachers
 import ru.whensclass.data.retakes
 
-// То, что экран забирает с сервера помимо расписания: списки групп и преподавателей и лист
-// пересдач. Держится отдельно от App.kt: у экранов своих забот хватает.
-
-/** Списки групп и преподавателей: сохранённый — сразу, свежий — следом. */
 internal class ListsUi(private val container: AppContainer) {
     var groups by mutableStateOf<List<GroupDto>?>(null)
         private set
@@ -34,7 +29,6 @@ internal class ListsUi(private val container: AppContainer) {
     var reloadKey by mutableIntStateOf(0)
         private set
 
-    private var fresh = false
     private var retry = false
 
     /**
@@ -42,19 +36,12 @@ internal class ListsUi(private val container: AppContainer) {
      */
     suspend fun load(picking: Boolean) {
         val repository = container.repository
-        // Сохранённые — сразу, без сети: экран открывается и в метро. Свежие — следом и оба разом.
         if (groups.isNullOrEmpty()) repository.cachedGroups().takeIf { it.isNotEmpty() }?.let { groups = it }
         if (teachers.isNullOrEmpty()) repository.cachedTeachers().takeIf { it.isNotEmpty() }?.let { teachers = it }
-        if (fresh && !picking) return
-        // Свежие — не чаще LISTS_FRESH_MILLIS, если сохранённые есть, как на сайте; «Повторить» и
-        // пустой список — сразу.
         val age = System.currentTimeMillis() - container.store.listsFetchedAt()
         if (!picking && !retry && !groups.isNullOrEmpty() && !teachers.isNullOrEmpty() &&
             age in 0 until LISTS_FRESH_MILLIS
-        ) {
-            fresh = true
-            return
-        }
+        ) return
         retry = false
         val (freshGroups, freshTeachers) = coroutineScope {
             val g = async { repository.freshGroups() }
@@ -67,15 +54,13 @@ internal class ListsUi(private val container: AppContainer) {
         if (groups == null) groups = emptyList()
         if (teachers == null) teachers = emptyList()
         if (freshGroups != null && freshTeachers != null) {
-            fresh = true
             container.store.setListsFetchedAt(System.currentTimeMillis())
-            repository.followRenamedPins(freshGroups, freshTeachers)
+            repository.followRenamedPins(freshTeachers)
         }
     }
 
     /** «Повторить» — в сеть, даже если свежие уже приходили. */
     fun retryNow() {
-        fresh = false
         retry = true
         reloadKey++
     }
@@ -101,10 +86,10 @@ internal class RetakesUi(private val container: AppContainer) {
     var retryKey by mutableIntStateOf(0)
         private set
 
-    private var at by mutableLongStateOf(0L)
+    private var at = 0L
 
     suspend fun load() {
-        if (body != null && System.currentTimeMillis() - at < RETAKES_FRESH_MILLIS) return
+        if (body != null && System.currentTimeMillis() - at in 0 until RETAKES_FRESH_MILLIS) return
         failed = false
         val answer = container.repository.retakes()
         val fresh = answer.body

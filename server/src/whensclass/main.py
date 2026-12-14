@@ -19,12 +19,16 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from fastapi import FastAPI
 from fastapi.middleware.gzip import GZipMiddleware
+from starlette.datastructures import Headers
 
+from .api import attestation, native_schedule
+from .api.home import accepted_encoding
 from .api.routes import router
 from .config import settings
 from .push.service import Push, load_vapid
 from .service.bells import BELLS
 from .service.calendar import CalendarSource
+from .service.exams import ExamsSource
 from .service.crosscheck import CrossCheck
 from .service.refresher import Refresher, state_dir
 from .service.retakes import RetakesSource
@@ -116,10 +120,15 @@ async def lifespan(app: FastAPI):
 
     store, refresher, push = build_state(directory)
     app.state.store = store
+    app.state.native_schedule = (
+        native_schedule.NativeSchedule(directory) if native_schedule.BINARY.is_file() else None
+    )
     app.state.refresher = refresher
     app.state.push = push
     retakes = RetakesSource(directory, lambda: store.teachers)
     app.state.retakes = retakes
+    exams = ExamsSource(directory, store, push.exam_links)
+    app.state.exams = exams
     # Имена групп в листе графика — id в расписании: график отдаётся по id.
     calendar = CalendarSource(
         directory,
@@ -206,6 +215,10 @@ async def lifespan(app: FastAPI):
     scheduler.add_job(retakes.refresh, "date",
                       run_date=dt.datetime.now(zone) + dt.timedelta(seconds=30))
 
+    scheduler.add_job(exams.refresh, cron(hour=f"{first}-{last}", minute=12),
+                      id="exams", max_instances=1, coalesce=True)
+    scheduler.add_job(exams.refresh, "date", run_date=dt.datetime.now(zone) + dt.timedelta(seconds=35))
+
     # Календарный график меняется редко: раз в сутки утром, раз при старте и
     # повтор каждый час, пока не прочитается: каждая лишняя выгрузка листа
     # приближает отказ Google и для расписания.
@@ -227,13 +240,15 @@ async def lifespan(app: FastAPI):
     # обычный сервис, без лишнего потока и без обращений к VK.
     vk_bot = None
     if settings.vk_token:
-        vk_bot = VkBot(store)
+        vk_bot = VkBot(store, calendar_states=calendar.states, notice_dir=directory, retakes=retakes)
         vk_bot.start()
         log.info("бот ВК запущен")
 
     try:
         yield
     finally:
+        if app.state.native_schedule is not None:
+            app.state.native_schedule.close()
         if vk_bot is not None:
             vk_bot.shutdown()
         scheduler.shutdown(wait=False)
@@ -252,5 +267,20 @@ app = FastAPI(
     openapi_url=None,
 )
 # Ответы небольшие, но телефон часто сидит на мобильном интернете.
-app.add_middleware(GZipMiddleware, minimum_size=500)
+class NegotiatedGZip(GZipMiddleware):
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            # v2 сам выбирает кодировку и укладывает страницу в лимит.
+            if scope["path"].startswith("/v2/home/"):
+                await self.app(scope, receive, send)
+                return
+            encoding = accepted_encoding(Headers(scope=scope).get("accept-encoding", ""))
+            headers = [(key, value) for key, value in scope["headers"] if key != b"accept-encoding"]
+            headers.append((b"accept-encoding", b"gzip" if encoding == "gzip" else b"identity"))
+            scope = {**scope, "headers": headers}
+        await super().__call__(scope, receive, send)
+
+
+app.add_middleware(NegotiatedGZip, minimum_size=500)
 app.include_router(router)
+app.include_router(attestation.router)

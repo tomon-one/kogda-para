@@ -2,7 +2,10 @@ package ru.whensclass.data
 
 import java.io.IOException
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Cache
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -25,6 +28,20 @@ internal fun appBuild(versionCode: Int, channel: String): Int =
 /** Файл обновления оказался больше объявленного — загрузка остановлена. */
 class TooLarge(limit: Long) : IOException("файл больше объявленных $limit байт")
 
+internal data class HomeAnswer(val meta: MetaDto, val schedule: ScheduleDto)
+
+@Serializable
+private data class HomeContinuation(val from: String, val days: Int, val rev: String)
+
+@Serializable
+private data class HomePage(
+    val meta: MetaDto,
+    val schedule: JsonObject,
+    val rev: String,
+    val notice: NoticeDto? = null,
+    val next: HomeContinuation? = null,
+)
+
 /**
  * Обращения к серверу. Условные запросы делает кэш OkHttp сам (ETag, If-None-Match, 304), поэтому
  * неизменное расписание почти ничего не стоит.
@@ -36,11 +53,24 @@ class ScheduleApi(
     /** «main» — основное приложение, «tested» — сборка для проверки нового (build.gradle.kts). */
     private val channel: String = BuildConfig.CHANNEL,
     private val fallbackBaseUrl: String? = FALLBACK_API.takeIf { baseUrl.trimEnd('/') == PRIMARY_API },
+    context: android.content.Context? = null,
 ) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    private val attestation = context?.takeIf { !BuildConfig.DEBUG && baseUrl.trimEnd('/') == PRIMARY_API }
+        ?.let { AttestationSession(it, PRIMARY_API) }
+
     private val client = OkHttpClient.Builder()
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url
+            val token = if (url.isHttps && url.host == "kogda-para-nsk.ru" && url.port == 443 &&
+                (url.encodedPath.startsWith("/v1/") || url.encodedPath.startsWith("/v2/home/"))
+            ) attestation?.token() else null
+            chain.proceed(if (token == null) request else
+                request.newBuilder().header(AttestationSession.HEADER, token).build())
+        }
         .cache(Cache(cacheDir.resolve("http"), CACHE_BYTES))
         // Без явных сроков запрос в плохой сети висит минутами.
         .connectTimeout(java.time.Duration.ofSeconds(10))
@@ -49,6 +79,41 @@ class ScheduleApi(
         .build()
 
     fun meta(): MetaDto = get("/v1/meta")
+
+    internal fun home(id: String, teacher: Boolean, from: java.time.LocalDate, days: Int): HomeAnswer? {
+        val kind = if (teacher) "teacher" else "group"
+        val path = "/v2/home/$id?kind=$kind"
+        fun HomePage.decoded(): ScheduleDto = json.decodeFromJsonElement(
+            ScheduleDto.serializer(), JsonObject(schedule + ("gen" to JsonPrimitive(meta.generatedAt))),
+        )
+        return try {
+            val first = get<HomePage>("$path&from=$from&days=$days")
+            var combined = first.decoded()
+            var next = first.next
+            var remaining = days
+            while (next != null) {
+                if (next.days !in 1 until remaining || next.rev != first.rev ||
+                    !next.rev.matches(Regex("[a-f0-9]{24}")) ||
+                    next.from != from.plusDays((days - next.days).toLong()).toString()
+                ) return null
+                val page = get<HomePage>("$path&from=${next.from}&days=${next.days}&rev=${next.rev}")
+                if (page.rev != first.rev) return null
+                val extra = page.decoded()
+                if (extra.groupId != combined.groupId || extra.kind != combined.kind) return null
+                val tail = if (combined.sourceUrl == extra.sourceUrl) extra.days
+                    else extra.days.map { it.copy(row = null) }
+                combined = combined.copy(days = combined.days + tail)
+                remaining = next.days
+                next = page.next
+            }
+            HomeAnswer(first.meta.copy(notice = first.notice), combined)
+        } catch (error: HttpFailure) {
+            // Старая служба и запись, которую вторая версия не может отдать целиком.
+            if (error.code in setOf(404, 409, 413, 503)) null else throw error
+        } catch (_: SerializationException) {
+            null
+        }
+    }
 
     fun release(): ReleaseDto =
         get(if (channel == MAIN) "/v1/app" else "/v1/app?channel=$channel", useFallback = false)
@@ -78,6 +143,8 @@ class ScheduleApi(
     )
 
     fun teachers(): TeachersDto = get("/v1/teachers")
+
+    fun exams(): ExamsDto = get("/v1/exams")
 
     fun retakes(): RetakesDto = get("/v1/retakes")
 
@@ -154,6 +221,7 @@ class ScheduleApi(
     }
 
     private inline fun <reified T> get(path: String, useFallback: Boolean = true): T {
+        if (useFallback) attestation?.renewWhenNeeded(client)
         val failure = try {
             return json.decodeFromString<T>(fetch(baseUrl, path))
         } catch (error: IOException) {

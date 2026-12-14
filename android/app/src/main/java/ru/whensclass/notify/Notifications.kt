@@ -2,6 +2,7 @@ package ru.whensclass.notify
 
 import androidx.core.net.toUri
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -50,6 +51,7 @@ object Notifications {
     private const val ID_SERVER = 4
     private const val ID_SUBGROUP = 5
     private const val ID_DIGEST = 6
+    private const val ID_EXAMS = 7
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -125,73 +127,31 @@ object Notifications {
         show(context, CHANNEL_LESSON, ID_LESSON, title, text, day, until = until, extras = extras, join = join)
     }
 
-    /** Ссылка, с которой показано висящее напоминание о паре; null — без кнопки. */
-    fun shownLessonUrl(context: Context): String? = runCatching {
-        context.getSystemService(NotificationManager::class.java)
-            ?.activeNotifications?.firstOrNull { it.id == ID_LESSON }
-            ?.notification?.extras?.getString(EXTRA_LESSON_URL)
-    }.getOrNull()
-
-    /**
-     * Ссылку на вебинар дописали после напоминания (её часто дают в день пары), сменили или убрали:
-     * то же напоминание с новой кнопкой «Войти» или без неё, без нового звука. `url` null — снять
-     * кнопку.
-     */
+    /** Обе правки отправляем одним обновлением: повторный показ старого текста мог вернуть прежнюю ссылку. */
     @android.annotation.SuppressLint("MissingPermission")
-    fun addJoin(context: Context, url: String?) {
+    fun updateLesson(context: Context, key: String, url: String?, text: String?) {
         if (!allowed(context)) return
         runCatching {
-            val shown = context.getSystemService(NotificationManager::class.java)
-                ?.activeNotifications?.firstOrNull { it.id == ID_LESSON }?.notification ?: return
-            val until = shown.extras.getLong(EXTRA_LESSON_UNTIL, 0L)
-            val left = until - System.currentTimeMillis()
-            // Пара уже кончилась — напоминание снять, а не перепоказывать.
-            if (until > 0 && left <= 0) {
-                NotificationManagerCompat.from(context).cancel(ID_LESSON)
-                return
-            }
-            val builder = android.app.Notification.Builder.recoverBuilder(context, shown)
-            // Прежняя кнопка (ссылку поменяли) — убрать, чтобы не было двух «Войти».
-            builder.setActions()
-            url?.let {
-                builder.addAction(android.app.Notification.Action.Builder(null, JOIN, joinIntent(context, it)).build())
-            }
-            builder.setOnlyAlertOnce(true)
-            // Срок снятия система отсчитывает от каждого показа: задать оставшееся до конца пары,
-            // иначе напоминание провисит лишнюю пару.
-            if (until > 0) builder.setTimeoutAfter(left)
-            builder.addExtras(android.os.Bundle().apply { putString(EXTRA_LESSON_URL, url) })
-            NotificationManagerCompat.from(context).notify(ID_LESSON, builder.build())
-        }
-    }
-
-    /** Текст висящего напоминания о паре; null — его нет. */
-    fun shownLessonText(context: Context): String? = runCatching {
-        context.getSystemService(NotificationManager::class.java)
-            ?.activeNotifications?.firstOrNull { it.id == ID_LESSON }
-            ?.notification?.extras?.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()
-    }.getOrNull()
-
-    /**
-     * Пару перевели в другой кабинет (или сменился преподаватель) после напоминания: то же
-     * напоминание с новым текстом, без звука, иначе в шторке висел бы старый кабинет.
-     */
-    @android.annotation.SuppressLint("MissingPermission")
-    fun replaceLessonText(context: Context, text: String) {
-        if (!allowed(context)) return
-        runCatching {
-            val shown = context.getSystemService(NotificationManager::class.java)
-                ?.activeNotifications?.firstOrNull { it.id == ID_LESSON }?.notification ?: return
-            val until = shown.extras.getLong(EXTRA_LESSON_UNTIL, 0L)
+            val shown = activeLesson(context) ?: return
+            val extras = shown.extras
+            if (extras.getString(EXTRA_LESSON_KEY) != key) return
+            val until = extras.getLong(EXTRA_LESSON_UNTIL)
             val left = until - System.currentTimeMillis()
             if (until > 0 && left <= 0) {
-                NotificationManagerCompat.from(context).cancel(ID_LESSON)
+                lessonGone(context)
                 return
             }
-            val builder = android.app.Notification.Builder.recoverBuilder(context, shown)
-                .setContentText(text)
-                .setStyle(android.app.Notification.BigTextStyle().bigText(text))
-                .setOnlyAlertOnce(true)
+            val changeUrl = url != extras.getString(EXTRA_LESSON_URL)
+            val changeText = text != null && text != extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            if (!changeUrl && !changeText) return
+            val builder = Notification.Builder.recoverBuilder(context, shown).setOnlyAlertOnce(true)
+            if (changeUrl) {
+                builder.setActions()
+                url?.let { builder.addAction(Notification.Action.Builder(null, JOIN, joinIntent(context, it)).build()) }
+                builder.addExtras(android.os.Bundle().apply { putString(EXTRA_LESSON_URL, url) })
+            }
+            if (changeText) builder.setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
+            // Android отсчитывает срок заново при каждом показе.
             if (until > 0) builder.setTimeoutAfter(left)
             NotificationManagerCompat.from(context).notify(ID_LESSON, builder.build())
         }
@@ -211,6 +171,10 @@ object Notifications {
     /** `until` — когда снять само: новость о дне к его концу устаревает. */
     fun changes(context: Context, title: String, text: String, until: Long? = null) {
         show(context, CHANNEL_CHANGES, ID_CHANGES, title, text, day = null, until = until)
+    }
+
+    fun examLinks(context: Context, text: String) {
+        show(context, CHANNEL_CHANGES, ID_EXAMS, "Ссылка на экзамен", text, day = null)
     }
 
     /** true — показано: канал включён и уведомления разрешены. */
@@ -246,11 +210,13 @@ object Notifications {
 
     private const val EXTRA_LESSON_KEY = "ru.whensclass.lesson"
 
+    private fun activeLesson(context: Context): Notification? =
+        context.getSystemService(NotificationManager::class.java)?.activeNotifications
+            ?.firstOrNull { it.id == ID_LESSON }?.notification
+
     /** Какую пару называет висящее напоминание ([lessonSoon], `key`). */
     fun shownLessonKey(context: Context): String? = runCatching {
-        context.getSystemService(android.app.NotificationManager::class.java)
-            ?.activeNotifications?.firstOrNull { it.id == ID_LESSON }
-            ?.notification?.extras?.getString(EXTRA_LESSON_KEY)
+        activeLesson(context)?.extras?.getString(EXTRA_LESSON_KEY)
     }.getOrNull()
 
     /** Снять напоминание о паре: её отменили или убрали. */
@@ -305,6 +271,7 @@ object Notifications {
             )
             .putExtra(MainActivity.EXTRA_DAY, day)
             .putExtra(MainActivity.EXTRA_UPDATE, update)
+            .putExtra(MainActivity.EXTRA_EXAMS, id == ID_EXAMS)
         val pending = PendingIntent.getActivity(
             context,
             id,

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -72,32 +71,6 @@ internal fun tileLabel(minutes: Int): Pair<String, String> = when {
     minutes % 60 == 0 -> "${minutes / 60}" to "часа"
     minutes % 30 == 0 -> "${minutes / 60},5" to "часа"
     else -> formatDurationShort(minutes) to ""
-}
-
-/**
- * Строка «За сколько предупредить» с кнопкой, где написано выбранное. Кнопка той же ширины, что
- * «Сменить» и «Убрать»: «1 ч 30 мин» и «20 мин» её не двигают.
- */
-@Composable
-internal fun MinutesRow(current: Int, onOpen: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "За сколько предупредить",
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f).padding(end = 8.dp),
-        )
-        ActionButton(
-            label = formatDurationShort(current),
-            onClick = onOpen,
-            modifier = Modifier.width(ROW_BUTTON),
-            top = 0.dp,
-            side = 8.dp,
-            spoken = "За сколько предупредить: ${formatDurationLong(current)}. Изменить",
-        )
-    }
 }
 
 /**

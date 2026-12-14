@@ -116,7 +116,7 @@ internal fun <T> LazyListScope.lettered(
                 if (index != rows.lastIndex) {
                     HorizontalDivider(
                         modifier = Modifier.padding(start = 16.dp),
-                        color = MaterialTheme.colorScheme.divider,
+                        color = LocalDivider.current ?: MaterialTheme.colorScheme.divider,
                     )
                 }
             }

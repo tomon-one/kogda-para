@@ -63,11 +63,14 @@ def changes_message(sub: dict, lines: list[list[str]]) -> dict:
     # Строка — одной строкой: перевод строки в имени группы из таблицы
     # («ГД⏎-1124») сдвинул бы строки против их дней у сервис-воркера.
     kept = [[day, " ".join(text.split())[:MAX_LINE]] for day, text in lines]
+    only_exams = all(text.startswith("Ссылка на экзамен · ") for _, text in kept)
     while True:
         # who — чьё расписание: сервис-воркер склеивает с висящим только
         # строки того же.
-        out = message(sub, "changes", "Расписание изменилось", "\n".join(t for _, t in kept),
-                      {"days": [d for d, _ in kept], "who": f"{sub['kind']}:{sub['id']}"})
+        out = message(sub, "exam-link" if only_exams else "changes",
+                      "Ссылка на экзамен" if only_exams else "Расписание изменилось", "\n".join(t for _, t in kept),
+                      {"days": [d for d, _ in kept], "who": f"{sub['kind']}:{sub['id']}"},
+                      query="#exams" if only_exams else "")
         if len(kept) == 1 or len(json.dumps(out, ensure_ascii=False).encode("utf-8")) <= MAX_PAYLOAD:
             return out
         kept = kept[:-1]

@@ -22,7 +22,7 @@
 Архив: `<архив>/<gid>/<дата>-<время>-<хеш>[-rejected].csv.gz`, время —
 Новосибирск. Отвергнутые лежат с `.txt` причины рядом. Каталог только для
 чтения. Где он: `WHENSCLASS_ARCHIVE`, иначе копия состояния сервера
-`~/WhensClass-state/history`.
+`.local/state/history`.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ def _archive() -> pathlib.Path:
     chosen = os.environ.get("WHENSCLASS_ARCHIVE")
     if chosen:
         return pathlib.Path(chosen)
-    return pathlib.Path.home() / "WhensClass-state" / "history"
+    return REPO / ".local" / "state" / "history"
 
 
 ARCHIVE = _archive()
@@ -77,14 +77,14 @@ def stamp(path: pathlib.Path) -> tuple[dt.date, str]:
 
 # Каталог состояния стенда — на диске и с уборкой: /tmp — это tmpfs, то есть
 # память, и снимки займут её гигабайтами.
-SCRATCH = pathlib.Path.home() / ".cache" / "whensclass-replay"
+SCRATCH = REPO / ".local" / "scratch" / "replay"
 
 
 class Bench:
     """Служба в пробирке: один лист, текст подаётся руками."""
 
     def __init__(self) -> None:
-        SCRATCH.mkdir(exist_ok=True)
+        SCRATCH.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Убитый процесс atexit не зовёт: хвосты старше
         # часа подметает следующий запуск.
         for old in SCRATCH.glob("replay-*"):

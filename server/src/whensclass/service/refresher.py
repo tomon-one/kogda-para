@@ -21,17 +21,18 @@ from ..config import settings
 from ..domain.models import ChangedAgainstPrevious, SheetTooSmall, SourceFormatChanged
 from ..domain.teachers import build_index
 from ..parser.csv_schedule import Limits
-from ..parser.export import parse_export
 from ..parser.groups import SUBGROUP_RE
+from ..parser.native import parse_group_sheet
 from ..parser.sections import fill_subgroup
 from ..parser.shift import check_shift, shift_seed
 from ..sources import gsheets, sheet_index
 from ..sources.sheet_memory import SheetIndex
 from ..storage import history
+from ..storage.atomic import write_json
 from ..storage.snapshot_store import SnapshotStore
 from . import alerts
 from .clock import _today
-from .crosscheck import teacher_evidence
+from .crosscheck import retyped_day_evidence, teacher_evidence
 from .failing import CRASHES_TO_ALERT, Failing
 from .gates import (
     _check_days_emptied,
@@ -69,7 +70,6 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         # Тревога «диск» уже ушла: следующая — только после окна тишины
         # (окна помнятся между перезапусками).
         alerts.keep_in(state_dir / "alerts.json")
-        self._disk_alerted = alerts.sent_recently("disk")
         self._load_failing()
         # Сколько заходов подряд начались и не кончились: служба умерла
         # посреди разбора (память — MemoryMax) и перезапустилась. Без счётчика
@@ -126,6 +126,7 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         with self._lock:
             if settings.freeze:
                 self._freeze()
+                self._publish_refresh_status()
                 return False
             if self._crashes >= CRASHES_TO_ALERT:
                 self._fail(
@@ -153,7 +154,20 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
                 return False
             finally:
                 self._clear_running()
+                self._publish_refresh_status()
 
+
+    def _publish_refresh_status(self) -> None:
+        try:
+            write_json(self.state_dir / "refresh-status.json", {
+                "status": self.status,
+                "checked": self.checked_at.isoformat(timespec="seconds").replace("+00:00", "Z")
+                if self.checked_at else None,
+                "since": self.failing_since.isoformat(timespec="seconds").replace("+00:00", "Z")
+                if self.failing_since else None,
+            })
+        except OSError as exc:
+            log.warning("не удалось сохранить статус обновления: %s", exc)
 
     def _refresh(self, today: dt.date, force: bool, retried: bool = False) -> bool:
         self.checked_at = dt.datetime.now(dt.UTC)
@@ -320,7 +334,6 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
                 if days and known and known.get("to", "") >= today.isoformat() > max(days).isoformat():
                     memory.remember(title, gid, min(days), max(days))
 
-        self._accepted()
         old = self.store.snapshot
         if snapshot.unread:
             snapshot.unread_since = (
@@ -331,33 +344,13 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         try:
             self.store.put(snapshot, dt.datetime.now(dt.UTC), teachers=teachers)
         except OSError as exc:
-            # Диск: в памяти снимок уже свежий, телефоны его получат, но
-            # перезапуск поднимет прежний. Хеши не запоминаем — следующий
-            # заход попробует записать снова. Тревога — сразу, но один раз,
-            # дальше обычное окно тишины.
-            log.error("снимок не записался на диск: %s", exc)
-            sent = alerts.notify(
-                "disk",
-                f"Снимок не записался на диск: {type(exc).__name__}. В памяти свежее "
-                "расписание, после перезапуска поднимется прежнее.",
-                force=not self._disk_alerted,
+            self._fail(
+                f"Снимок не записался на диск: {type(exc).__name__}",
+                kind="disk",
+                public="снимок не записался на диск",
             )
-            self._disk_alerted = self._disk_alerted or sent
-            # Лист разобран и принят — прежний сбой закрыт, хоть снимок и
-            # не лёг на диск: о диске своя тревога выше.
-            self.status = "ok"
-            self._recovered()
-            self._tell_unread(old, snapshot, today)
-            self._tell_bells(old, snapshot)
-            self._tell_emptied(old, snapshot, today)
-            self._announce(before, snapshot, teachers, today)
-            return True
-        if self._disk_alerted:
-            self._disk_alerted = False
-            alerts.forget("disk")
-            alerts.notify(
-                "disk-ok", "Снимок снова записывается на диск.", force=True, good=True
-            )
+            return False
+        self._accepted()
         self._source_hashes = {title: digest for title, _, _, digest in texts}
         for title, gid, text, digest in texts:
             dropped = self._dropped.get(title)
@@ -422,7 +415,7 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             for title, gid, text, _ in texts:
                 name = title or f"gid {gid}"
                 try:
-                    current = parse_export(
+                    current = parse_group_sheet(
                         text, name, gid, limits=_limits(), around=today, previous=self.store.snapshot,
                         teacher_pairs=teacher_pairs,
                     )
@@ -501,8 +494,12 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             dropped = _check_group_drop(previous, snapshot)
             if dropped:
                 self._suspicions.append(dropped)
+            confirm_retyped = retyped_day_evidence(
+                previous, snapshot, {gid: text for _, gid, text, _ in texts if gid}, teacher_pairs,
+            ) if previous is not None else None
             _check_days_emptied(previous, snapshot, today, dropped=bool(self._dropped),
-                                cleared_ok=cleared_ok)
+                                cleared_ok=cleared_ok, calendar=self.calendar_states,
+                                confirm_retyped=confirm_retyped)
             teachers = build_index(snapshot)
         except ValueError as exc:
             raise SourceFormatChanged(f"разбор споткнулся о значение: {exc}") from exc
