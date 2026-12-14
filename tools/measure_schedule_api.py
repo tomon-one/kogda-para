@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import uvicorn
 from fastapi import FastAPI
+
 from whensclass.api.native_schedule import NativeSchedule
 from whensclass.api.routes import router
 from whensclass.main import NegotiatedGZip

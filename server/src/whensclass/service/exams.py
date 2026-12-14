@@ -16,7 +16,7 @@ from ..storage.atomic import write_json
 
 log = logging.getLogger(__name__)
 DATE = re.compile(r"^(\d{2}\.\d{2}\.\d{4})(?:\s|$)")
-GROUP = re.compile(r"[А-ЯЁA-Z]+[-–]\d+", re.I)
+GROUP = re.compile(r"[А-ЯЁA-Z]+[-–]\d+", re.IGNORECASE)
 
 
 TIME = re.compile(r"^([01]?\d|2[0-3])[:-]([0-5]\d)(?=[,\s]|$)[,\s]*")
@@ -87,7 +87,7 @@ def parse_exams(text):
             for (d, g), parts in sorted(blocks.items())]
 
 
-EXAM_URL = re.compile(r'https?://[^\s<>"«»]+', re.I)
+EXAM_URL = re.compile(r'https?://[^\s<>"«»]+', re.IGNORECASE)
 
 
 def prepare_links(rows, snapshot=None, teachers=None):
@@ -108,9 +108,8 @@ def prepare_links(rows, snapshot=None, teachers=None):
                             continue
                         tid = teacher_id(name)
                         people.add(tid)
-                        if teachers and tid not in teachers.names:
-                            if full := same_person(teachers, name):
-                                people.add(full)
+                        if teachers and tid not in teachers.names and (full := same_person(teachers, name)):
+                            people.add(full)
                 event["links"] = links
                 event["audience"] = sorted(["group:" + g for g in group_ids] + ["teacher:" + t for t in people])
 

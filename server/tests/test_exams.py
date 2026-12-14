@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from whensclass.service.exams import parse_exams
 from whensclass.main import app
+from whensclass.service.exams import parse_exams
 
 
 def sheet():
@@ -48,8 +48,9 @@ def test_exams_endpoint(monkeypatch):
 
 def test_exam_link_refresh_and_opt_in(tmp_path, monkeypatch):
     import datetime as dt
-    from whensclass.service import exams
+
     from whensclass.push.service import Push
+    from whensclass.service import exams
 
     url = "https://example.org/exam-test"
     raw = sheet().replace("2026", "2099")
@@ -85,8 +86,9 @@ def test_exam_link_refresh_and_opt_in(tmp_path, monkeypatch):
 
 def test_exam_link_for_teacher_waits_until_morning(tmp_path, monkeypatch):
     import datetime as dt
-    from whensclass.service.exams import linked_events, prepare_links
+
     from whensclass.push.service import Push
+    from whensclass.service.exams import linked_events, prepare_links
 
     rows = parse_exams(sheet().replace("Преподаватель", "Кварц Ян Ильич").replace("каб. 101", "каб. 101 https://example.org/exam"))
     prepare_links(rows)

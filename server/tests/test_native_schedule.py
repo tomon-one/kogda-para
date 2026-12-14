@@ -145,6 +145,7 @@ def test_native_home_paginates_teacher_and_enforces_wire_limit(fixture_csv, tmp_
 
 def test_teacher_sheet_native_matches_reference(native, monkeypatch):
     from test_crosscheck import SHEET
+
     from whensclass.parser import native as parser
 
     expected = parser.parse_teacher_python(SHEET)
