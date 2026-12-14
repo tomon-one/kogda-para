@@ -5,7 +5,8 @@ import datetime as dt
 import io
 
 from whensclass.domain.models import GroupRef, Lesson, Snapshot
-from whensclass.parser.teacher_sheet import parse_teacher_sheet, sheet_week
+from whensclass.parser.native import parse_teacher_sheet
+from whensclass.parser.teacher_sheet import sheet_week
 from whensclass.service import crosscheck as crosscheck_service
 from whensclass.service.crosscheck import compare
 

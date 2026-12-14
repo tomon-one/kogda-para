@@ -1,16 +1,26 @@
+import csv
 import gzip
+import io
 import pathlib
 
 import pytest
 
 from whensclass.config import settings
-from whensclass.parser.csv_schedule import FIXTURE
+from whensclass.parser.csv_schedule import FIXTURE, FULL_SHEET
+from whensclass.parser.native import parse_group_sheet
 from whensclass.service import alerts
 from whensclass.service import refresher as refresher_mod
 from whensclass.sources import gsheets, sheet_index
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 GOLDEN = pathlib.Path(__file__).parent / "golden"
+
+
+def parse_sheet(rows, title, limits=FULL_SHEET, around=None, previous=None, teacher_pairs=None):
+    """Отредактированные строки фикстуры отправляем в тот же разбор, что и сырой CSV."""
+    buffer = io.StringIO()
+    csv.writer(buffer).writerows(rows)
+    return parse_group_sheet(buffer.getvalue(), title, None, limits, around, previous, teacher_pairs)
 
 
 @pytest.fixture(scope="session")

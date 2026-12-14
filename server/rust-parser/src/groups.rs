@@ -208,7 +208,24 @@ fn check_repeated(
                 .filter(|&&c| names(cell(row, c)).is_empty())
                 .copied(),
         );
-    } else if let Some(&col) = split.first() {
+    } else {
+        for (col, names, _) in &strangers {
+            eprintln!(
+                "повторный заголовок: {} в колонке {} считаю опечаткой",
+                list(names),
+                letters(*col)
+            );
+        }
+        for col in renamed {
+            eprintln!(
+                "повторный заголовок: группа в колонке {} переименована",
+                letters(col)
+            );
+        }
+    }
+    if why.is_empty()
+        && let Some(&col) = split.first()
+    {
         why = format!(
             "повторный заголовок в строке {line} листа: в колонке {} подгруппы {} вместо {}",
             letters(col),
@@ -332,6 +349,10 @@ pub fn layout(rows: &[Row], numbers: &[usize], min: usize) -> Result<Layout, Fai
     let mut known: Set<_> = groups.iter().map(|g| g.id.clone()).collect();
     for (col, ns) in adopt {
         if !blocks.remove(&col) {
+            eprintln!(
+                "повторный заголовок: в колонке {} считаю блок безымянным",
+                letters(col)
+            );
             continue;
         }
         for name in ns {

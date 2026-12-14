@@ -8,6 +8,7 @@
 
 import datetime as dt
 import json
+from dataclasses import replace
 
 import pytest
 from conftest import GOLDEN
@@ -50,21 +51,19 @@ def test_empty_fields_are_absent(snapshot):
             assert set(lesson) <= LESSON_FIELDS
 
 
-def test_moved_day_may_carry_its_column(fixture_csv, monkeypatch):
+def test_moved_day_may_carry_its_column(fixture_csv):
     """`col` у пары — по контракту, а не лишнее поле.
 
     День, прочитанный по повторному заголовку с другой раскладкой, ставит
     `col` и дню, и каждой паре; список полей, заведённый раньше поля,
     ронял бы верный ответ на первом же таком дне.
     """
+    from conftest import parse_sheet
     from test_sections import _week_from_another_template
 
-    from whensclass.parser import sections
-    from whensclass.parser.csv_schedule import parse_sheet
-
-    monkeypatch.setattr(sections, "SETTLE_MIN_LESSONS", 8)
+    limits = replace(FIXTURE, settle_min_lessons=8)
     _honest, rows, _below = _week_from_another_template(fixture_csv, days=2)
-    snap = parse_sheet(rows, "фикстура", FIXTURE)
+    snap = parse_sheet(rows, "фикстура", limits)
     checked = 0
     for group_id, days in snap.day_columns.items():
         for day in days:

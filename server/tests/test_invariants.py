@@ -9,10 +9,11 @@
 import datetime as dt
 
 import pytest
+from conftest import parse_sheet
 
 from whensclass.domain.models import SourceFormatChanged
 from whensclass.parser.cells import parse_lesson
-from whensclass.parser.csv_schedule import FIXTURE, parse_sheet
+from whensclass.parser.csv_schedule import FIXTURE
 from whensclass.parser.export import collapse_export, read_csv
 
 
@@ -526,9 +527,9 @@ def test_messages_point_to_the_sheet_row(fixture_csv):
     rows, numbers = collapse_with_rows(raw, FIXTURE.min_groups)
     target = date_rows(rows)[1]
     assert raw[numbers[target] - 1] is rows[target], "номер ведёт в ту же строку сырого листа"
-    rows[target][0] = "03.13.2026 четверг"
+    raw[numbers[target] - 1][0] = "03.13.2026 четверг"
     with pytest.raises(SourceFormatChanged, match=f"строке {numbers[target]} листа"):
-        parse_sheet(rows, "фикстура", FIXTURE, sheet_rows=numbers)
+        parse_sheet(raw, "фикстура", FIXTURE)
 
 
 def test_winter_holidays_inside_a_sheet_are_not_a_typo(fixture_csv):

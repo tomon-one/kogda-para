@@ -4,9 +4,10 @@ import datetime as dt
 import itertools
 
 import pytest
+from conftest import parse_sheet
 
 from whensclass.domain.models import SourceFormatChanged
-from whensclass.parser.csv_schedule import FIXTURE, parse_sheet
+from whensclass.parser.csv_schedule import FIXTURE
 from whensclass.parser.dates import _parse_date
 from whensclass.parser.export import collapse_export, parse_csv, read_csv
 from whensclass.parser.groups import (
@@ -284,7 +285,7 @@ def test_repeated_header_with_renamed_group_is_tolerated(fixture_csv, caplog):
     target = next(c for c in columns if c in by_column and c < len(names_row))
     names_row[target] = by_column[target] + "-НСК"
 
-    with caplog.at_level("WARNING", logger="whensclass.parser.groups"):
+    with caplog.at_level("WARNING", logger="whensclass.parser.native"):
         snapshot = parse_sheet(rows, "фикстура", FIXTURE)
 
     assert snapshot.schedule == untouched.schedule, "пары должны остаться прежними"

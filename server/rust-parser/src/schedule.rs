@@ -279,16 +279,22 @@ pub fn parse(req: Request, missing_evidence: &mut Set<Date>) -> Result<Snapshot,
             letters(col)
         ));
     }
-    sections::settle(&mut snap, doubt, req.previous.as_ref(), |day| {
-        if let Some(pairs) = req.teacher_pairs.get(&day) {
-            pairs.as_slice()
-        } else {
-            if req.request_teacher_pairs {
-                missing_evidence.insert(day);
+    sections::settle(
+        &mut snap,
+        doubt,
+        req.previous.as_ref(),
+        limits.settle_min_lessons,
+        |day| {
+            if let Some(pairs) = req.teacher_pairs.get(&day) {
+                pairs.as_slice()
+            } else {
+                if req.request_teacher_pairs {
+                    missing_evidence.insert(day);
+                }
+                &[]
             }
-            &[]
-        }
-    });
+        },
+    );
     for (d, line, s) in missing {
         for g in &snap.groups {
             if let Some(by) = snap.schedule.get_mut(&g.id) {
