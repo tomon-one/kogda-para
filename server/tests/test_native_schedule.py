@@ -143,12 +143,11 @@ def test_native_home_paginates_teacher_and_enforces_wire_limit(fixture_csv, tmp_
         assert cached.status_code == 304 and not cached.content
 
 
-def test_teacher_sheet_native_matches_reference(native, monkeypatch):
+def test_teacher_sheet_reports_an_unavailable_rust_binary(tmp_path, monkeypatch):
     from test_crosscheck import SHEET
 
     from whensclass.parser import native as parser
 
-    expected = parser.parse_teacher_python(SHEET)
-    monkeypatch.setattr(parser, "BINARY", native.binary)
-    monkeypatch.setattr(parser, "parse_teacher_python", lambda *_: pytest.fail("ожидался Rust"))
-    assert parser.parse_teacher_sheet(SHEET) == expected
+    monkeypatch.setattr(parser, "BINARY", tmp_path / "missing-parser")
+    with pytest.raises(parser.ParserUnavailable):
+        parser.parse_teacher_sheet(SHEET)

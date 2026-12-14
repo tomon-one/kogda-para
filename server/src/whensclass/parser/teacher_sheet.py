@@ -13,13 +13,9 @@
 
 from __future__ import annotations
 
-import csv
 import datetime as dt
-import io
 import re
 from dataclasses import dataclass
-
-from ..domain.models import SourceFormatChanged
 
 _DATE = re.compile(r"(\d{2})\.(\d{2})\.(\d{4})")
 
@@ -32,43 +28,6 @@ class TeacherPair:
     subject: str
     room: str
     group: str
-
-
-def parse_teacher_sheet(text: str) -> list[TeacherPair]:
-    rows = list(csv.reader(io.StringIO(text.lstrip("﻿"))))
-    header = next(
-        ((i, col) for i, row in enumerate(rows) for col, name in enumerate(row[:-1])
-         if name.strip() == "Преподаватель" and row[col + 1].strip() == "Пара"),
-        None,
-    )
-    if header is None:
-        raise SourceFormatChanged("лист преподавателей: нет строки «Преподаватель | Пара | …»")
-    head, teacher_col = header
-    pair_col = teacher_col + 1
-    days = []
-    for col, cell in enumerate(rows[head]):
-        if m := _DATE.match(cell.strip()):
-            days.append((col, dt.date(int(m[3]), int(m[2]), int(m[1]))))
-    if not days:
-        raise SourceFormatChanged("лист преподавателей: в заголовке нет дат")
-
-    def cell(row: list[str], col: int) -> str:
-        return " ".join(row[col].split()) if col < len(row) else ""
-
-    out: list[TeacherPair] = []
-    teacher = ""
-    for i in range(head + 1, len(rows)):
-        row = rows[i]
-        teacher = cell(row, teacher_col) or teacher
-        number = cell(row, pair_col)
-        if not teacher or not number.isdigit():
-            continue
-        below = rows[i + 1] if i + 1 < len(rows) else []
-        for col, day in days:
-            subject = cell(row, col)
-            if subject:
-                out.append(TeacherPair(teacher, day, int(number), subject, cell(row, col + 3), cell(below, col)))
-    return out
 
 
 def _norm(text: str) -> str:

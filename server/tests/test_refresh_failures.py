@@ -38,6 +38,30 @@ def a_teacher(fixture_csv) -> str:
                 for t in x.teachers)
 
 
+def test_rust_failure_keeps_snapshot_and_retry_publishes_changes(tmp_path, sheet, sent, monkeypatch):
+    from whensclass.parser import native
+
+    store = SnapshotStore(tmp_path)
+    refresher = Refresher(store, tmp_path)
+    assert refresher.refresh(today=TODAY)
+    old = store.snapshot
+    old_file = (tmp_path / "snapshot.json").read_bytes()
+    sheet["text"] = cell_replace(sheet["text"], "Математика", "Алгебра")
+    changed = []
+    refresher.on_update = lambda *args: changed.append(args[2])
+    with monkeypatch.context() as patch:
+        patch.setattr(native, "BINARY", tmp_path / "missing-parser")
+        assert not refresher.refresh(today=TODAY, force=True)
+    assert refresher.status == "stale"
+    assert store.snapshot is old
+    assert (tmp_path / "snapshot.json").read_bytes() == old_file
+    assert not changed
+    assert refresher.refresh(today=TODAY, force=True)
+    assert refresher.status == "ok"
+    assert store.snapshot.schedule != old.schedule
+    assert changed == [store.snapshot]
+
+
 def test_unexpected_error_in_refresh_is_loud(tmp_path, sheet, sent, monkeypatch):
     """Любое исключение захода — stale и тревога, а не тишина в планировщике."""
     store = SnapshotStore(tmp_path)

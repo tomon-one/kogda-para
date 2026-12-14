@@ -13,11 +13,11 @@ import gzip
 import io
 
 import pytest
-from conftest import FIXTURES
+from conftest import FIXTURES, parse_sheet
 from test_invariants import synthetic_sheet
 
 from whensclass.domain.models import Lesson, SourceFormatChanged
-from whensclass.parser.csv_schedule import FIXTURE, parse_sheet
+from whensclass.parser.csv_schedule import FIXTURE
 from whensclass.parser.export import collapse_export, parse_export, read_csv
 from whensclass.parser.shift import check_shift, shift_seed
 
@@ -191,37 +191,6 @@ def test_left_half_alone_is_one_lesson_with_its_room(fixture_csv):
         if any(l.room == "55/1" for l in lessons)
     ]
     assert found and found[0] == [("Иностранный язык, немецкий", "55/1", ("Миллер Д. Х.",))]
-
-
-@pytest.mark.parametrize("cells, teacher, halved", [
-    # Аудитория справа есть — половинки, даже без ФИО и без левой половины.
-    (["Немецкий (Пр)", "55/1", "Английский (Пр)", "467"], ["", "", "", ""], True),
-    (["", "", "Английский (Пр)", "467"], ["", "", "Уэллс Д. Р.", ""], True),
-    # Аудитории справа ещё нет — половинки узнаются по ФИО под правым названием.
-    (["Немецкий (Пр)", "55/1", "Английский (Пр)", ""], ["Миллер Д. Х.", "", "Уэллс Д. Р.", ""], True),
-    # Без ФИО справа и без аудитории — не половинки.
-    (["Немецкий (Пр)", "55/1", "Английский (Пр)", ""], ["Миллер Д. Х.", "", "", ""], False),
-    # Левой половины нет и аудитории справа нет — так выглядит вставка на две ячейки.
-    (["", "", "Английский (Пр)", ""], ["", "", "Уэллс Д. Р.", ""], False),
-    # В +2 номер аудитории — это кабинет соседа, а не название.
-    (["Немецкий (Пр)", "", "467", "55"], ["Миллер Д. Х.", "", "", ""], False),
-    # В +0 кабинет — колонка предмета съехала.
-    (["467", "", "Английский (Пр)", "55"], ["", "", "Уэллс Д. Р.", ""], False),
-    # Одна левая половинка: название и аудитория рядом, справа пусто.
-    (["Немецкий (Пр)", "55/1", "", ""], ["Миллер Д. Х.", "", "", ""], True),
-    (["Немецкий (Пр)", "55/1", "", ""], ["", "", "", ""], True),
-    # Справа под пустым названием ФИО или аудитория — запись незнакомая.
-    (["Немецкий (Пр)", "55/1", "", ""], ["Миллер Д. Х.", "", "Уэллс Д. Р.", ""], False),
-    (["Немецкий (Пр)", "55/1", "", "467"], ["Миллер Д. Х.", "", "", ""], False),
-    # В +1 не аудитория, а название — так выглядит вставка на одну ячейку.
-    (["Спортзал", "Немецкий (Пр)", "", ""], ["", "Миллер Д. Х.", "", ""], False),
-    (["269", "Немецкий (Пр)", "", ""], ["", "Миллер Д. Х.", "", ""], False),
-    (["", "55/1", "", ""], ["", "", "", ""], False),
-])
-def test_each_condition_of_a_halved_block(cells, teacher, halved):
-    from whensclass.parser.rows import _halves
-
-    assert _halves(cells, 0, teacher) is halved
 
 
 def test_two_cell_insertion_is_still_a_shift(fixture_csv):

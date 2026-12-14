@@ -12,12 +12,25 @@ from time import perf_counter
 from ..domain.models import SheetTooSmall, SourceFormatChanged
 from ..storage.snapshot_store import _from_dict, _to_dict
 from .csv_schedule import FULL_SHEET
-from .export import parse_export
+from .groups import _warn_once
 from .teacher_sheet import TeacherPair
-from .teacher_sheet import parse_teacher_sheet as parse_teacher_python
 
 log = logging.getLogger(__name__)
-BINARY = Path(__file__).resolve().parents[4] / "bin" / "whensclass-parser"
+_ROOT = Path(__file__).resolve().parents[4]
+BINARY = _ROOT / "bin" / "whensclass-parser"
+if not BINARY.is_file():
+    BINARY = _ROOT / "server/rust-parser/target/release/whensclass-parser"
+
+
+class ParserUnavailable(RuntimeError):
+    """Отказ процесса, при котором служба держит последний принятый снимок."""
+
+
+def _run(binary, args, data):
+    try:
+        return subprocess.run([binary, *args], input=data, capture_output=True, check=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ParserUnavailable(f"Rust-парсер недоступен ({type(exc).__name__})") from exc
 
 
 def parse_native(text, sheet_title, gid, limits, around, previous, teacher_pairs, binary):
@@ -33,14 +46,11 @@ def parse_native(text, sheet_title, gid, limits, around, previous, teacher_pairs
         "teacher_pairs": evidence,
     }
     while True:
-        run = subprocess.run(
-            [binary],
-            input=json.dumps(request, ensure_ascii=False).encode(),
-            capture_output=True,
-            check=True,
-            timeout=30,
-        )
-        response = json.loads(run.stdout)
+        run = _run(binary, [], json.dumps(request, ensure_ascii=False).encode())
+        try:
+            response = json.loads(run.stdout)
+        except ValueError as exc:
+            raise ParserUnavailable("Rust вернул некорректный ответ") from exc
         if "teacher_days" not in response:
             break
         days = response["teacher_days"]
@@ -67,6 +77,8 @@ def parse_native(text, sheet_title, gid, limits, around, previous, teacher_pairs
                 raise csv.Error(message)
             case _:
                 raise RuntimeError("неизвестный ответ Rust-парсера")
+    for warning in run.stderr.decode(errors="replace").splitlines():
+        _warn_once(("rust", warning), "%s", warning)
     data = response["snapshot"]
     snapshot = _from_dict(data)
     snapshot.unnamed = {int(col): count for col, count in data["unnamed"].items()}
@@ -77,28 +89,16 @@ def parse_native(text, sheet_title, gid, limits, around, previous, teacher_pairs
 def parse_group_sheet(
     text, sheet_title, gid, limits=FULL_SHEET, around=None, previous=None, teacher_pairs=None,
 ):
-    args = (text, sheet_title, gid, limits, around, previous, teacher_pairs)
-    if BINARY.is_file():
-        started = perf_counter()
-        try:
-            snapshot = parse_native(*args, BINARY)
-        except (SourceFormatChanged, csv.Error, ValueError):
-            # Отказы формата сверяются с рабочим Python, прежде чем отложить лист.
-            log.info("Rust отклонил лист %s, сверяю отказ", gid)
-        except (OSError, subprocess.SubprocessError, KeyError, TypeError, RuntimeError) as exc:
-            log.warning("Rust-парсер недоступен для листа %s (%s), использую Python", gid, type(exc).__name__)
-        else:
-            log.info("лист %s разобран на Rust за %.3f с", gid, perf_counter() - started)
-            return snapshot
-    return parse_export(*args)
+    started = perf_counter()
+    snapshot = parse_native(text, sheet_title, gid, limits, around, previous, teacher_pairs, BINARY)
+    log.info("лист %s разобран на Rust за %.3f с", gid, perf_counter() - started)
+    return snapshot
 
-def parse_teacher_sheet(text):
-    if BINARY.is_file():
-        try:
-            run = subprocess.run([BINARY, "--teacher-sheet"], input=text.encode(),
-                                 capture_output=True, check=True, timeout=30)
-            return [TeacherPair(**(entry | {"day": dt.date.fromisoformat(entry["day"])}))
-                    for entry in json.loads(run.stdout)]
-        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
-            log.warning("Сверяю лист преподавателей через Python (%s)", type(exc).__name__)
-    return parse_teacher_python(text)
+
+def parse_teacher_sheet(text, binary=None):
+    run = _run(binary or BINARY, ["--teacher-sheet"], text.encode())
+    try:
+        pairs = json.loads(run.stdout)
+        return [TeacherPair(**(entry | {"day": dt.date.fromisoformat(entry["day"])})) for entry in pairs]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ParserUnavailable("Rust не вернул данные листа преподавателей") from exc

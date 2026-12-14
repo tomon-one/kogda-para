@@ -115,7 +115,7 @@ Wi-Fi. Значение cookie не записывается в журнал.
 ## Как устроено
 
 - `server/` — служба загружает таблицу колледжа и сохраняет проверенный снимок.
-  Rust разбирает лист групп и отдаёт расписание. Python отвечает за обновление
+  Rust разбирает листы групп и преподавателей и отдаёт расписание. Python отвечает за обновление
   снимка, остальные разделы API и веб-уведомления.
 - `android/` — приложение на Kotlin и виджеты на Glance, пакет `ru.whensclass`.
 - `web/` — сайт на HTML, CSS и JS-модулях без сборки.
@@ -128,11 +128,12 @@ Android 1.3.1 получает расписание и время последн
 за период до 14 дней. Длинный ответ можно дочитать по частям. Сайт использует
 v1. [Контракт API v2](docs/api.md#api-v2-первый-экран).
 
-Сервер — Python 3.12 или новее; для чтения таблицы нужен ключ Google Sheets API
-(`WHENSCLASS_SHEETS_API_KEY` в `server/.env`):
+Серверу нужны Python 3.12 или новее и собранный Rust-парсер. Для чтения
+таблицы нужен ключ Google Sheets API (`WHENSCLASS_SHEETS_API_KEY` в `server/.env`).
 
 ```bash
 cd server
+cargo build --release --locked --manifest-path rust-parser/Cargo.toml
 python3 -m venv .venv
 .venv/bin/python -m pip install -c constraints.txt -e ".[dev]"
 .venv/bin/python -m uvicorn whensclass.main:app --port 8081 --app-dir src

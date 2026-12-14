@@ -94,6 +94,7 @@ struct Limits {
     min_dates: usize,
     max_gap_days: i64,
     max_days_ahead: i64,
+    settle_min_lessons: usize,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -103,6 +104,7 @@ impl Default for Limits {
             min_dates: 5,
             max_gap_days: 25,
             max_days_ahead: 120,
+            settle_min_lessons: 40,
         }
     }
 }

@@ -1,14 +1,10 @@
-"""Сравнить Rust и рабочий Python на сырых CSV. Работает локально, без сети.
-
-server/.venv/bin/python tools/compare_parser.py --fixture server/tests/fixtures/2026-09-02.csv.gz
-server/.venv/bin/python tools/compare_parser.py .local/state/history/656498718
+"""Сравнить две сборки Rust-парсера на сырых CSV. Работает локально, без сети.
 
 Каталоги читаются по времени версии. Предыдущий снимок для двух разборов
 одинаков. Версия с архивной пометкой отказа не заменяет принятый снимок.
 """
 
 import argparse
-import csv
 import datetime as dt
 import gzip
 import json
@@ -24,11 +20,9 @@ sys.path.insert(0, str(ROOT / "server/src"))
 
 from whensclass.api.payloads import schedule_payload, teacher_payload
 from whensclass.api.published import filling
-from whensclass.domain.models import SheetTooSmall, SourceFormatChanged
 from whensclass.domain.teachers import build_index
 from whensclass.parser.csv_schedule import FIXTURE, FULL_SHEET
-from whensclass.parser.export import parse_export
-from whensclass.parser.teacher_sheet import parse_teacher_sheet
+from whensclass.parser.native import parse_teacher_sheet
 from whensclass.storage.snapshot_store import _from_dict, _to_dict
 
 
@@ -116,28 +110,16 @@ def check_api(reference, candidate, today):
 
 
 def compare(
-    text, title, gid, limits, today, previous, binary, evidence=None, api=False
+    text, title, gid, limits, today, previous, binary, reference, evidence, api=False,
 ):
-    evidence = evidence or {}
-    try:
-        snap = parse_export(
-            text, title, gid, limits, today, previous, lambda d: evidence.get(d, [])
-        )
-        expected = {"snapshot": wire(snap)}
-    except (SourceFormatChanged, csv.Error, ValueError) as exc:
-        snap = None
-        starts = exc.starts if isinstance(exc, SheetTooSmall) else None
-        expected = {
-            "error": {
-                "kind": type(exc).__name__,
-                "message": str(exc),
-                "starts": starts.isoformat() if starts else None,
-            }
-        }
+    expected = rust_result(text, title, gid, limits, today, previous, reference, evidence)
     actual = rust_result(text, title, gid, limits, today, previous, binary, evidence)
     if actual != expected:
         raise ValueError(f"расхождение {difference(expected, actual)}")
-    if api and snap is not None:
+    if "snapshot" not in expected:
+        return None
+    snap = restore(expected["snapshot"])
+    if api:
         check_api(snap, restore(actual["snapshot"]), today or snap.dates[0])
     return snap
 
@@ -145,6 +127,7 @@ def compare(
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="+", type=Path)
+    parser.add_argument("--reference", type=Path, required=True, help="бинарник предыдущей сборки Rust")
     parser.add_argument(
         "--binary",
         type=Path,
@@ -169,7 +152,7 @@ def main():
     evidence = defaultdict(list)
     for path in args.teacher_sheet:
         by_day = defaultdict(list)
-        for pair in parse_teacher_sheet(path.read_text(encoding="utf-8")):
+        for pair in parse_teacher_sheet(path.read_text(encoding="utf-8"), args.binary):
             by_day[pair.day].append(pair)
         for day, pairs in by_day.items():
             evidence[day].append(pairs)
@@ -205,6 +188,7 @@ def main():
                 today,
                 previous.get(gid),
                 args.binary,
+                args.reference,
                 evidence,
                 args.check_api,
             )

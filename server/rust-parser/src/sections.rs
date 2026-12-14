@@ -87,7 +87,6 @@ fn same_subject(a: &str, b: &str) -> bool {
 }
 // Для короткого дня независимый лист должен объяснять хотя бы две трети занятых
 // мест. Любое подтверждение противоположной шапки оставляет день спорным.
-const MIN_LESSONS: usize = 40;
 const KNOWN_SHARE: f64 = 0.8;
 const MIN_GAP: f64 = 0.2;
 
@@ -97,7 +96,7 @@ enum Verdict {
     Section,
     Unknown,
 }
-fn teachers(d: &Choice, pairs: &[TeacherPair]) -> Verdict {
+fn teachers(d: &Choice, pairs: &[TeacherPair], min_lessons: usize) -> Verdict {
     let mut repeated = d.section.clone();
     repeated.extend(d.subgroups.clone());
     let candidates: Set<_> = d
@@ -132,13 +131,13 @@ fn teachers(d: &Choice, pairs: &[TeacherPair]) -> Verdict {
     let total = evidence.len();
     let main = matches(&d.main);
     let other = matches(&repeated);
-    if total < MIN_LESSONS {
+    if total < min_lessons {
         let slots = evidence
             .iter()
             .map(|(id, n, _)| (id, n))
             .collect::<Set<_>>()
             .len();
-        if slots >= MIN_LESSONS / 2 {
+        if slots >= min_lessons / 2 {
             for (v, parsed, hits, contrary) in [
                 (Verdict::Main, &d.main, main, other),
                 (Verdict::Section, &repeated, other, main),
@@ -154,7 +153,7 @@ fn teachers(d: &Choice, pairs: &[TeacherPair]) -> Verdict {
                     })
                     .collect::<Set<_>>()
                     .len();
-                if occupied < MIN_LESSONS
+                if occupied < min_lessons
                     && hits == total
                     && contrary == 0
                     && 3 * slots >= 2 * occupied
@@ -190,6 +189,7 @@ pub fn settle<'a>(
     snapshot: &mut Snapshot,
     doubt: Days<Choice>,
     previous: Option<&Snapshot>,
+    min_lessons: usize,
     mut pairs: impl FnMut(Date) -> &'a [TeacherPair],
 ) {
     let Some(&first) = doubt.keys().next() else {
@@ -251,12 +251,12 @@ pub fn settle<'a>(
             }
             continue;
         }
-        let v = if nm >= MIN_LESSONS && m >= KNOWN_SHARE && m - s >= MIN_GAP {
+        let v = if nm >= min_lessons && m >= KNOWN_SHARE && m - s >= MIN_GAP {
             Verdict::Main
-        } else if ns >= MIN_LESSONS && s >= KNOWN_SHARE && s - m >= MIN_GAP && !was_main {
+        } else if ns >= min_lessons && s >= KNOWN_SHARE && s - m >= MIN_GAP && !was_main {
             Verdict::Section
         } else {
-            teachers(&d, pairs(day))
+            teachers(&d, pairs(day), min_lessons)
         };
         was_main |= v == Verdict::Main;
         unknown |= v == Verdict::Unknown;
@@ -395,4 +395,106 @@ pub fn settle<'a>(
         ));
     }
     snapshot.unread_why.extend(why);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lesson(subject: &str) -> Lesson {
+        Lesson {
+            number: 1,
+            subject: subject.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn empty_disputed_day_is_unread_only_if_other_groups_have_lessons() {
+        let day = Date::from_ymd_opt(2026, 11, 4).unwrap();
+        let other_day = day.succ_opt().unwrap();
+        let pair = lesson("Физика");
+        for has_other_groups in [false, true] {
+            let mut snapshot = Snapshot::default();
+            snapshot.schedule.insert(
+                "a-1".into(),
+                Days::from([(day, vec![pair.clone()]), (other_day, vec![pair.clone()])]),
+            );
+            if has_other_groups {
+                snapshot
+                    .schedule
+                    .insert("b-1".into(), Days::from([(day, vec![pair.clone()])]));
+            }
+            let candidates = |pairs: Vec<Lesson>| Choice {
+                main: Parsed::from([("a-1".into(), pairs.clone())]),
+                section: Parsed::from([("a-1".into(), pairs)]),
+                columns: ByGroup::from([("a-1".into(), 4)]),
+                ..Default::default()
+            };
+            let doubt = Days::from([
+                (day, candidates(vec![])),
+                (other_day, candidates(vec![pair.clone()])),
+            ]);
+            settle(&mut snapshot, doubt, None, 40, |_| &[]);
+            assert!(!snapshot.schedule["a-1"].contains_key(&day));
+            assert_eq!(snapshot.unread["a-1"].contains_key(&day), has_other_groups);
+            assert!(snapshot.unread["a-1"].contains_key(&other_day));
+        }
+    }
+
+    #[test]
+    fn full_disputed_day_needs_strong_agreement_with_teacher_sheet() {
+        let day = Date::from_ymd_opt(2026, 12, 19).unwrap();
+        let groups: Vec<_> = (0..40)
+            .map(|i| Group {
+                id: format!("g-{i}"),
+                name: format!("Г-{i}"),
+                column: i * 4,
+            })
+            .collect();
+        let choice = Choice {
+            columns: groups
+                .iter()
+                .map(|g| (g.id.clone(), g.column + 4))
+                .collect(),
+            main: groups
+                .iter()
+                .map(|g| (g.id.clone(), vec![lesson("Физика")]))
+                .collect(),
+            section: groups
+                .iter()
+                .map(|g| (g.id.clone(), vec![lesson("Математика")]))
+                .collect(),
+            ..Default::default()
+        };
+        let pairs: Vec<_> = groups
+            .iter()
+            .map(|g| TeacherPair {
+                number: 1,
+                subject: "Математика (Пр)".into(),
+                group: g.name.clone(),
+            })
+            .collect();
+        for count in [39, 40] {
+            let mut snapshot = Snapshot {
+                groups: groups.clone(),
+                schedule: groups.iter().map(|g| (g.id.clone(), Days::new())).collect(),
+                ..Default::default()
+            };
+            settle(
+                &mut snapshot,
+                Days::from([(day, choice.clone())]),
+                None,
+                40,
+                |_| &pairs[..count],
+            );
+            if count == 39 {
+                assert_eq!(snapshot.unread.len(), 40);
+            } else {
+                assert!(snapshot.unread.is_empty());
+                assert_eq!(snapshot.day_columns["g-0"][&day], 4);
+                assert_eq!(snapshot.schedule["g-0"][&day][0].subject, "Математика");
+            }
+        }
+    }
 }

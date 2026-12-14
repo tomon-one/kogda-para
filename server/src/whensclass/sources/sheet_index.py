@@ -20,7 +20,7 @@ from ..api.published import filled_until
 from ..config import settings
 from ..domain.models import SheetTooSmall, SourceFormatChanged
 from ..parser.csv_schedule import Limits
-from ..parser.export import parse_csv
+from ..parser.native import ParserUnavailable, parse_group_sheet
 from ..service import alerts
 from . import gsheets
 from .gsheets import SheetInfo
@@ -276,7 +276,9 @@ def resolve_for(
                 if _LOOKS_LIKE_GROUPS.search(sheet.title):
                     unread.append(sheet.title)
                 continue
-            snapshot = parse_csv(text, sheet.title, limits=_candidate_limits(), around=day)
+            snapshot = parse_group_sheet(text, sheet.title, sheet.gid, limits=_candidate_limits(), around=day)
+        except ParserUnavailable:
+            raise
         except gsheets.SheetClosed:
             # Закрытая таблица — не «добраться не вышло»: смотреть надо доступ,
             # а не сеть и ключ. Наверх — как в заходе по gid.

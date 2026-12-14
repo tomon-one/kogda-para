@@ -43,7 +43,7 @@ def setup_lookup(monkeypatch, sheets, behaviour):
             raise outcome("подстроено тестом")
         return title
 
-    def parse(text, title, limits=None, around=None):
+    def parse(text, title, gid, limits=None, around=None):
         outcome = behaviour[title]
         if isinstance(outcome, type) and issubclass(outcome, Exception):
             raise outcome("подстроено тестом")
@@ -51,7 +51,7 @@ def setup_lookup(monkeypatch, sheets, behaviour):
         return Snapshot(dt.date.fromisoformat(first), dt.date.fromisoformat(last))
 
     monkeypatch.setattr(si.gsheets, "fetch_sheet_csv", fetch)
-    monkeypatch.setattr(si, "parse_csv", parse)
+    monkeypatch.setattr(si, "parse_group_sheet", parse)
 
 
 def Snapshot(first, last, filled_to=None):
@@ -266,8 +266,8 @@ def test_empty_date_skeleton_does_not_count_as_covered(tmp_path, monkeypatch):
         monkeypatch, sheets, {"расписание групп 01.-19.09": ("2026-09-02", "2026-11-02")}
     )
     monkeypatch.setattr(
-        si, "parse_csv",
-        lambda text, title, limits=None, around=None: Snapshot(
+        si, "parse_group_sheet",
+        lambda text, title, gid, limits=None, around=None: Snapshot(
             dt.date(2026, 9, 2), dt.date(2026, 11, 2), filled_to=dt.date(2026, 9, 26)
         ),
     )

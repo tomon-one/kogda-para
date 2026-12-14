@@ -12,10 +12,10 @@ import io
 from collections.abc import Callable
 from datetime import date
 
-from ..domain.models import SheetPlace, Snapshot
-from .csv_schedule import FULL_SHEET, Limits, parse_sheet
-from .dates import date_rows
+from ..domain.models import Snapshot
+from .csv_schedule import FULL_SHEET, Limits
 from .groups import _HEADER_PREFIX, MIN_GROUPS
+from .native import parse_group_sheet
 from .teacher_sheet import TeacherPair
 
 
@@ -78,8 +78,7 @@ def collapse_with_rows(
 def parse_csv(
     text: str, sheet_title: str, limits: Limits = FULL_SHEET, around: date | None = None
 ) -> Snapshot:
-    rows, numbers = collapse_with_rows(read_csv(text), limits.min_groups)
-    return parse_sheet(rows, sheet_title, limits, around=around, sheet_rows=numbers)
+    return parse_group_sheet(text, sheet_title, None, limits, around)
 
 
 def parse_export(
@@ -91,26 +90,5 @@ def parse_export(
     previous: Snapshot | None = None,
     teacher_pairs: Callable[[date], list[TeacherPair]] | None = None,
 ) -> Snapshot:
-    """То же, что `parse_csv`, но помнит, в каких строках листа стоят дни.
-
-    Номера строк — до схлопывания и выбрасывания пустых: в сыром экспорте
-    они совпадают с тем, что видит человек в Sheets (проверено по Sheets API
-    14 сентября 2026: 6, 18, 30, 43, 64, …, 139).
-    """
-    rows = read_csv(text)
-    places = {
-        day: SheetPlace(gid=gid, row=row)
-        for day, row in date_rows([r[0] if r else "" for r in rows]).items()
-    }
-    collapsed, numbers = collapse_with_rows(rows, limits.min_groups)
-    snapshot = parse_sheet(
-        collapsed, sheet_title, limits, around=around, sheet_rows=numbers, previous=previous,
-        teacher_pairs=teacher_pairs,
-    )
-    # Строка, откуда день прочитан, а не первое вхождение даты: с копией
-    # недели внизу листа они расходятся.
-    places.update({day: SheetPlace(gid=gid, row=row) for day, row in snapshot.day_rows.items()})
-    snapshot.places = places
-    if gid:
-        snapshot.sheet_columns = {gid: {g.id: g.column for g in snapshot.groups}}
-    return snapshot
+    """Разобрать сырой CSV с номерами строк исходного листа."""
+    return parse_group_sheet(text, sheet_title, gid, limits, around, previous, teacher_pairs)

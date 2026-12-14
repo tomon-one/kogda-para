@@ -5,17 +5,18 @@
 
 ## Локальная сверка парсеров
 
-Точка сравнения — `parse_export`: сырой CSV одного листа групп, его имя и gid,
+Для сравнения двух сборок Rust нужен сырой CSV одного листа групп, его имя и gid,
 дата проверки, пороги, прежний снимок и записи листа преподавателей по дням.
 Rust читает JSON из stdin и возвращает `snapshot` или `error` в stdout.
 Если разбор вернул `teacher_days`, служба загружает листы преподавателей за
 эти даты и повторяет запрос. Снимок хранит номера строк, безымянные колонки
 и причины непрочитанных дней. Служба загружает листы, сверяет и сохраняет
-снимки. При ошибке Rust результат проверяет Python.
+снимки. При отказе Rust служба продолжает отдавать последний принятый снимок.
 
 ```sh
 cargo build --release --locked --manifest-path server/rust-parser/Cargo.toml
-server/.venv/bin/python tools/compare_parser.py --fixture server/tests/fixtures/2026-09-02.csv.gz
+server/.venv/bin/python tools/compare_parser.py --reference /path/to/previous-parser \
+  --fixture server/tests/fixtures/2026-09-02.csv.gz
 ```
 
 Для архива передай каталог с `*.csv.gz` одного листа (каталог назван по gid).
