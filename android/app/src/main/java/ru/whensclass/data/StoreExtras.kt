@@ -3,25 +3,38 @@ package ru.whensclass.data
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
-import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 
-// ScheduleStore: остальные группы — список, их расписания и пропажи.
-
-suspend fun ScheduleStore.putExtraSchedules(body: String) {
+internal suspend fun ScheduleStore.putExtraSchedules(fresh: Collection<ScheduleDto>) {
     context.dataStore.edit { prefs ->
-        val schedules = listOfNotNull(prefs[KEY_EXTRA_SCHEDULES], body).flatMap { text ->
-            runCatching { json.decodeFromString<Map<String, ScheduleDto>>(text) }.getOrNull()?.values.orEmpty()
+        // Пока шёл запрос, группу могли убрать. Выбор и снимки сверяем в одной записи.
+        val keep = readExtras(prefs).map { it.id }.toSet()
+        val previous = decodeExtraSchedules(prefs[KEY_EXTRA_SCHEDULES])
+        val updated = fresh.filter { it.groupId in keep }
+        rememberSubjectCatalog(prefs, previous.values + updated)
+        val saved = previous.filterKeys { it in keep } + updated.associateBy { it.groupId }
+        if (saved.isEmpty()) prefs.remove(KEY_EXTRA_SCHEDULES)
+        else prefs[KEY_EXTRA_SCHEDULES] = json.encodeToString(saved)
+    }
+}
+
+internal fun ScheduleStore.decodeExtraSchedules(body: String?): Map<String, ScheduleDto> {
+    val entries = body?.let { runCatching { json.decodeFromString<JsonObject>(it) }.getOrNull() }
+    return buildMap {
+        entries?.forEach { (id, value) ->
+            runCatching { json.decodeFromJsonElement<ScheduleDto>(value) }.getOrNull()?.let { put(id, it) }
         }
-        rememberSubjectCatalog(prefs, schedules)
-        prefs[KEY_EXTRA_SCHEDULES] = body
     }
 }
 
 /** Группу переименовали: сервер ответил за неё под новым id. */
 suspend fun ScheduleStore.adoptExtra(oldId: String, id: String, name: String) {
-    editExtras { list -> list.map { if (it.id == oldId) it.copy(id = id, name = name) else it } }
+    context.dataStore.edit { prefs ->
+        writeExtras(prefs, readExtras(prefs).map { if (it.id == oldId) it.copy(id = id, name = name) else it })
+        if (prefs[KEY_COMPARISON_GROUP] == oldId) prefs[KEY_COMPARISON_GROUP] = id
+    }
 }
 
 /**
@@ -49,10 +62,6 @@ suspend fun ScheduleStore.clearExtrasNotFound(ids: Set<String>) {
     }
 }
 
-/**
- * Группы нет в таблице — подтверждено. Выбор не стирается: после починки её пары вернутся. true —
- * отметка новая, о ней пора сказать.
- */
 /** Пропавшие группы, о которых уведомление сказало. */
 suspend fun ScheduleStore.markExtrasTold(ids: Set<String>) {
     editExtras { list -> list.map { if (it.id in ids) it.copy(told = true) else it } }
@@ -82,6 +91,11 @@ internal fun ScheduleStore.writeExtras(prefs: MutablePreferences, groups: List<E
         ?.let { runCatching { json.decodeFromString<JsonObject>(it) }.getOrNull() }
         ?: return
     val left = JsonObject(schedules.filterKeys { it in keep })
+    if (left.size == schedules.size) return
+    val removed = schedules.filterKeys { it !in keep }.values.mapNotNull {
+        runCatching { json.decodeFromJsonElement<ScheduleDto>(it) }.getOrNull()
+    }
+    rememberSubjectCatalog(prefs, removed)
     if (left.isEmpty()) prefs.remove(KEY_EXTRA_SCHEDULES)
     else prefs[KEY_EXTRA_SCHEDULES] = json.encodeToString(left)
 }
@@ -92,5 +106,9 @@ internal fun ScheduleStore.writeExtras(prefs: MutablePreferences, groups: List<E
  * снимок.
  */
 internal suspend fun ScheduleStore.editExtras(change: (List<ExtraGroup>) -> List<ExtraGroup>) {
-    context.dataStore.edit { writeExtras(it, change(readExtras(it))) }
+    editExtras { list, _ -> change(list) }
+}
+
+internal suspend fun ScheduleStore.editExtras(change: (List<ExtraGroup>, String?) -> List<ExtraGroup>) {
+    context.dataStore.edit { writeExtras(it, change(readExtras(it), it[KEY_GROUP_ID])) }
 }

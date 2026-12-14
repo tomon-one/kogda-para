@@ -13,6 +13,8 @@ import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
 import ru.whensclass.AppContainer
 import ru.whensclass.data.RefreshResult
+import ru.whensclass.data.exams
+import ru.whensclass.data.notifyChangesEnabled
 
 /** Периодическое обновление расписания в фоне. */
 class SyncWorker(context: Context, params: WorkerParameters) :
@@ -21,6 +23,7 @@ class SyncWorker(context: Context, params: WorkerParameters) :
     override suspend fun doWork(): Result {
         val container = AppContainer.get(applicationContext)
         val result = container.repository.refresh()
+        if (result != RefreshResult.NoGroup && container.store.notifyChangesEnabled()) container.repository.exams()
         // Заодно смотрим, не вышла ли новая сборка.
         runCatching { container.updates.announceIfNew(container.store) }
         // Повтор с паузой — только у разовой работы: у периодической retry() подменяет час

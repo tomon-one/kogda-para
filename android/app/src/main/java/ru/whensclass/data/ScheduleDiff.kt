@@ -290,7 +290,8 @@ object ScheduleDiff {
             // Ссылка — тоже своей проверкой: по ней идут на занятие.
             val url = lesson.url
             when {
-                url == null || url == previous.url -> Unit
+                url == previous.url -> Unit
+                url == null -> say("у $number пары$tag убрали ссылку")
                 !isKnownWebinar(url) ->
                     say("у $number пары$tag ${if (previous.url == null) "появилась" else "сменилась"} " +
                         "ссылка — чужой адрес: ${urlHost(url)}")

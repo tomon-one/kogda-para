@@ -36,6 +36,7 @@ import ru.whensclass.data.LessonDto
 import ru.whensclass.data.ScheduleDto
 import ru.whensclass.data.UnreadDay
 import ru.whensclass.data.isKnownWebinar
+import ru.whensclass.ui.stateDayText
 
 /**
  * Маленький виджет: одна пара — идущая сейчас или ближайшая следующая. Для тех, у кого на домашнем
@@ -321,8 +322,8 @@ private fun findNext(schedule: ScheduleDto, now: LocalDateTime): NextLesson? {
 }
 
 /**
- * Что сказать, когда ближайшей пары нет. «Пар нет» — только если лист покрывает неделю вперёд:
- * иначе «не опубликовано» или «сбой».
+ * Что сказать, когда ближайшей пары нет. Сначала календарный график сегодня,
+ * затем полнота расписания на следующие дни.
  */
 internal fun noNextLesson(
     groupName: String?,
@@ -341,6 +342,9 @@ internal fun noNextLesson(
     if (schedule == null) return NOT_LOADED_HINT
     if (unsupported) return "Нужно обновить приложение"
     if (broken) return if (editing) "Колледж правит таблицу" else "Сбой: расписание не обновляется"
+    // График колледжа бывает опубликован дальше расписания пар.
+    schedule.days.firstOrNull { it.date == today.toString() && it.unread != UnreadDay.MISSING }
+        ?.state?.let { return stateDayText(it) }
     // Пар впереди нет, но день сервер не прочитал — это не «пар нет».
     schedule.days.firstOrNull { day ->
         day.unread == UnreadDay.MISSING &&

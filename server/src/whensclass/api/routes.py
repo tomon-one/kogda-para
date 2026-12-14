@@ -24,9 +24,10 @@ from ..service.refresher import state_dir
 from ..service.rooms import rooms_payload
 from .day_image import NoFont, day_png
 from .etag import etag_for, matches
+from .home import accepted_encoding, calendar_stamp, home_page, meta_body
+from .native_schedule import group_schedule
 from .payloads import (
     groups_payload,
-    meta_payload,
     schedule_payload,
     teacher_answer,
     teachers_payload,
@@ -56,8 +57,10 @@ JSON = "application/json; charset=utf-8"
 CACHE = "public, no-cache"
 
 
-def _json_response(request: Request, body: dict, cache: bool = True) -> Response:
-    raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+def _json_response(request: Request, body: dict | bytes, cache: bool = True) -> Response:
+    raw = body if isinstance(body, bytes) else json.dumps(
+        body, ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")
     tag = etag_for(raw)
     if matches(request.headers.get("if-none-match"), tag):
         return Response(status_code=304, headers={"ETag": tag})
@@ -113,25 +116,25 @@ def _bad_from(start: dt.date | None) -> Response | None:
 
 @router.api_route("/healthz", methods=["GET", "HEAD"])
 def healthz(request: Request) -> Response:
-    """200 — расписание есть и оно про сегодня; иначе 503 с причиной.
-
-    По коду ответа можно поставить любой сторожок — ему не надо разбирать
-    /v1/meta.
-    """
+    """Готовность расписания к выдаче для внешнего мониторинга."""
     store, refresher = _state(request)
     snapshot = store.snapshot
     today = _today()
+    status = refresher.status
     reason = note = None
     if snapshot is None:
         reason = "расписание ещё не загружено"
-    elif refresher.status != "ok":
-        reason = f"не обновляется: {refresher.last_error or refresher.status}"
-    elif _unread_ahead(snapshot):
-        reason = _outward(store, refresher)[2]
+    elif status != "ok":
+        reason = f"не обновляется: {refresher.last_error or status}"
     else:
+        unread = snapshot.unread_from(today)
+        unexpected = {(gid, day) for gid, day in unread if gid not in settings.quiet_groups}
         coverage = snapshot.coverage
         busy, fullest = filling(snapshot)
-        if coverage and today > coverage[1] + HOLIDAY:
+        if unexpected:
+            status = "stale"
+            reason = "не прочитаны дни: " + snapshot.unread_summary(unexpected)
+        elif coverage and today > coverage[1] + HOLIDAY:
             # Лист кончился больше недели назад, а нового нет — каникулы, а не
             # авария: 200, но с пометкой.
             note = f"лист кончился {coverage[1]}, нового нет — похоже, каникулы"
@@ -146,7 +149,9 @@ def healthz(request: Request) -> Response:
                 f"сегодня пары вписаны у {busy[today]} групп из {len(snapshot.groups)} — "
                 "лист на сегодня не дописан или праздник"
             )
-    body = {"ok": reason is None, "status": _outward(store, refresher)[0]}
+        elif unread:
+            note = "не прочитаны дни известных групп: " + snapshot.unread_summary(unread)
+    body = {"ok": reason is None, "status": status}
     if reason:
         body["reason"] = reason
     elif note:
@@ -156,27 +161,6 @@ def healthz(request: Request) -> Response:
         status_code=200 if reason is None else 503,
         media_type=JSON,
     )
-
-
-def _outward(store, refresher) -> tuple[str, dt.datetime | None, str | None]:
-    """Что видно наружу: (status, since, err).
-
-    Непрочитанные дни при здоровом обновлении — тоже stale: старые версии
-    приложения других пометок не знают, и сбой у них лучше, чем прежние пары
-    без знака. Новые читают `refresh` и `unread` в /v1/meta.
-    """
-    snapshot = store.snapshot
-    affected = snapshot.unread_from(_today()) if snapshot is not None else set()
-    if refresher.status != "ok" or not affected:
-        return refresher.status, refresher.failing_since, refresher.last_error
-    return "stale", snapshot.unread_since, "не прочитаны дни: " + snapshot.unread_summary(affected)
-
-
-def _unread_ahead(snapshot) -> bool:
-    """Есть ли непрочитанные дни сегодня или дальше. Прошедшие колледж уже не
-    перепишет: из-за них сбой у всех и красный /healthz стояли бы до конца
-    листа."""
-    return bool(snapshot.unread_from(_today()))
 
 
 def _not_loaded() -> Response:
@@ -223,13 +207,7 @@ def meta(request: Request) -> Response:
     store, refresher = _state(request)
     if store.snapshot is None:
         return _not_loaded()
-    status, since, error = _outward(store, refresher)
-    calendar = getattr(request.app.state, "calendar", None)
-    body = meta_payload(store.snapshot, store.generated, status,
-                        refresher.checked_at, today=_today(),
-                        failing_since=since, error=error, refresh=refresher.status,
-                        editing=refresher.status != "ok" and refresher.editing(),
-                        calendar_at=calendar.read_at if calendar is not None else None)
+    body = meta_body(store.snapshot, store.generated, refresher, calendar_stamp(request), _today())
     return _json_response(request, body, cache=False)
 
 
@@ -238,9 +216,12 @@ def groups(request: Request) -> Response:
     if refused := _too_old(request):
         return refused
     store, _ = _state(request)
-    if store.snapshot is None:
+    snapshot, generated, _ = store.read_view()
+    if snapshot is None or generated is None:
         return _not_loaded()
-    return _json_response(request, groups_payload(store.snapshot, store.generated))
+    backend = getattr(request.app.state, "native_schedule", None)
+    body = backend.groups(snapshot, generated) if backend is not None else None
+    return _json_response(request, body if body is not None else groups_payload(snapshot, generated))
 
 
 @router.api_route("/v1/teachers", methods=["GET", "HEAD"])
@@ -297,6 +278,16 @@ def rooms(request: Request, date: str | None = Query(None)) -> Response:
     return _json_response(request, body)
 
 
+@router.api_route("/v1/exams", methods=["GET", "HEAD"])
+def exams(request: Request) -> Response:
+    if refused := _too_old(request):
+        return refused
+    source = getattr(request.app.state, "exams", None)
+    if source is None or source.payload is None:
+        return _not_loaded()
+    return _json_response(request, source.payload)
+
+
 @router.api_route("/v1/retakes", methods=["GET", "HEAD"])
 def retakes(request: Request) -> Response:
     """Лист пересдач как есть: по преподавателям, текст ячеек без толкования."""
@@ -345,31 +336,45 @@ def schedule(
     store, _refresher = _state(request)
     if (bad := _bad_from(start)) is not None:
         return bad
-    if store.snapshot is None:
+    snapshot, generated, _ = store.read_view()
+    if snapshot is None or generated is None:
         return _not_loaded()
 
-    calendar = getattr(request.app.state, "calendar", None)
-
-    def build(gid: str) -> dict | None:
-        return schedule_payload(
-            store.snapshot,
-            gid,
-            start or _today(),
-            days,
-            store.generated,
-            bells=BELLS,
-            today=_today(),
-            marks=_marks(request),
-            calendar=calendar.states(gid) if calendar is not None else None,
+    today = _today()
+    marks = _marks(request)
+    backend = getattr(request.app.state, "native_schedule", None)
+    if backend is not None:
+        source = getattr(request.app.state, "calendar", None)
+        wire = backend.schedule_wire(
+            snapshot, group_id, start or today, days, generated, today, marks,
+            source.states(group_id) if source else None,
+            {"gzip": accepted_encoding(request.headers.get("accept-encoding", "")) == "gzip",
+             "if_none_match": request.headers.get("if-none-match")},
         )
-
-    body = build(group_id)
+        if wire is not None:
+            header, content = wire
+            status = header["status"]
+            headers = {"ETag": header["etag"]} if header.get("etag") else {}
+            if status == 200:
+                headers["Cache-Control"] = CACHE
+                if header.get("encoding"):
+                    headers.update({"Content-Encoding": header["encoding"], "Vary": "Accept-Encoding"})
+            return Response(content, status_code=status, headers=headers,
+                            media_type=JSON if status != 304 else None)
+    body = group_schedule(request, snapshot, group_id, start or today, days, generated, today, marks, raw=True)
     if body is None:
         # Группы с таким id нет — в том числе переименованной: приложение на
         # 404 предлагает выбрать группу заново.
         return Response(status_code=404, content='{"error":"группа не найдена"}',
                         media_type=JSON)
     return _json_response(request, body)
+
+
+@router.api_route("/v2/home/{subject_id}", methods=["GET", "HEAD"])
+def home(request: Request, subject_id: str) -> Response:
+    if refused := _too_old(request):
+        return refused
+    return home_page(request, subject_id, _today(), MAX_FROM_DAYS)
 
 
 @router.api_route("/v1/day-image/{group_id}/{day}.png", methods=["GET", "HEAD"])
@@ -522,5 +527,6 @@ async def push_remove(request: Request) -> Response:
     endpoint = body.get("endpoint") if isinstance(body, dict) else None
     if not isinstance(endpoint, str):
         return _error(422, "нужен endpoint")
-    await run_in_threadpool(push.unsubscribe, endpoint)
+    if not await run_in_threadpool(push.unsubscribe, endpoint):
+        return _error(503, "отписку не удалось сохранить")
     return Response(status_code=204)

@@ -70,6 +70,10 @@ export function rooms(date) {
   return getJson('/v1/rooms?date=' + encodeURIComponent(date));
 }
 
+export function exams() {
+  return getJson('/v1/exams');
+}
+
 export function retakes() {
   return getJson('/v1/retakes');
 }

@@ -102,7 +102,7 @@ internal fun RoomsScreen(
     val request = active ?: "сегодня $today"
     LaunchedEffect(request, retry, ScreenClock.resumes, memory.nudge) {
         if (loadedFor == request && loadedRetry == retry &&
-            System.currentTimeMillis() - loadedAt < ROOMS_FRESH_MILLIS
+            System.currentTimeMillis() - loadedAt in 0 until ROOMS_FRESH_MILLIS
         ) return@LaunchedEffect
         failed = false
         missing = false
@@ -113,7 +113,10 @@ internal fun RoomsScreen(
             got != null -> {
                 body = got; loadedFor = request; loadedAt = System.currentTimeMillis(); loadedRetry = retry
             }
-            answer.missing -> missing = true
+            answer.missing -> {
+                if (loadedFor == request) loadedFor = null
+                missing = true
+            }
             else -> failed = true
         }
     }
@@ -146,7 +149,7 @@ internal fun RoomsScreen(
     // Кабинет в списках — с корпусом, если он не главный: «Вход 2, 55», «Восход, 221»,
     // как он стоит в карточках свободных.
     val buildingOf = remember(shown) {
-        shown.buildings.drop(1).flatMap { b -> b.rooms.map { it.room to b.name } }.toMap()
+        shown.buildings.filter { it.name != "Главный корпус" }.flatMap { b -> b.rooms.map { it.room to b.name } }.toMap()
     }
     fun place(room: String): String {
         val building = buildingOf[room] ?: return room

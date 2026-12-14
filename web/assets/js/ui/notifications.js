@@ -124,7 +124,7 @@ export function notifications(app, teacherMode) {
         var cur = lost ? now : app.pushIntended();
         change({ changes: on, remind: cur.remind || 0, digest: cur.digest || 0 });
       }, 'push-changes'),
-      h('p', { class: 'muted small' }, 'Отмены и замены на сегодня и завтра.')),
+      h('p', { class: 'muted small' }, 'Отмены и замены на сегодня и завтра, новые ссылки на экзамены.')),
     h('div', { class: 'push-option' },
       switchRow('Вечерняя сводка', now.digest > 0, function (on) {
         var cur = lost ? now : app.pushIntended();

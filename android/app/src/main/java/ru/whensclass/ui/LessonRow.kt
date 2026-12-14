@@ -83,7 +83,6 @@ internal fun LessonRow(
     past: Boolean = false,
     /** Выбранные группы: значки под временем ([GroupMarks]); пусто — их нет. */
     groups: List<String> = emptyList(),
-    groupsByName: Boolean = true,
     /** «Пары только у …» уже сказано под датой — у пары не повторять. */
     saidAbove: Boolean = false,
     /** Название предмета как его показывать: короткое от службы или своё. */
@@ -115,7 +114,7 @@ internal fun LessonRow(
                 foreign -> if (MaterialTheme.colorScheme.isDark)
                     Color.White.copy(alpha = 0.07f).compositeOver(MaterialTheme.colorScheme.surface)
                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                else -> MaterialTheme.colorScheme.tile
+                else -> LocalTile.current ?: MaterialTheme.colorScheme.tile
             },
             RoundedCornerShape(14.dp),
         )
@@ -262,7 +261,7 @@ internal fun LessonRow(
                         )
                     }
                 }
-                if (groups.isNotEmpty()) GroupMarks(lesson.slots, groups, groupsByName)
+                if (groups.isNotEmpty()) GroupMarks(lesson.slots, groups)
             }
             Spacer(Modifier.height(if (tight) 4.dp else 6.dp))
             subject()
@@ -324,7 +323,7 @@ internal fun LessonRow(
                         )
                     }
                 }
-                if (groups.isNotEmpty()) GroupMarks(lesson.slots, groups, groupsByName, Modifier.padding(top = if (tight) 4.dp else 6.dp))
+                if (groups.isNotEmpty()) GroupMarks(lesson.slots, groups, Modifier.padding(top = if (tight) 4.dp else 6.dp))
             }
 
             Spacer(Modifier.width(if (tight) 8.dp else 10.dp))
@@ -354,10 +353,6 @@ private fun Place(text: String, modifier: Modifier = Modifier, muted: Boolean = 
 
 
 
-/**
- * Точка у «идёт сейчас» — медленно дышит, как на сайте: 2,4 с на вдох и выдох, только прозрачностью
- * (сжатие шестипиксельной точки дёргалось). С выключенными анимациями стоит.
- */
 /** Вдох и выдох точки «идёт сейчас», как на сайте (motion.css, pulse). */
 private const val BREATH_MILLIS = 2400L
 

@@ -57,8 +57,10 @@ class SheetLinkTest {
 
     @Test
     fun `без сведений от сервера — то, что назвал meta`() {
-        assertEquals("https://x/edit", sheetLink(schedule(url = null), LocalDate.of(2026, 9, 14), "https://x/edit"))
+        assertEquals(base, sheetLink(schedule(url = null), LocalDate.of(2026, 9, 14), base))
         assertNull(sheetLink(null, LocalDate.of(2026, 9, 14), null))
+        assertNull(sheetLink(schedule(url = "https://docs.google.com.example/spreadsheets/d/ID"),
+            LocalDate.of(2026, 9, 14), null))
     }
 
     @Test

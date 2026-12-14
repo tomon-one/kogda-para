@@ -194,10 +194,7 @@ def send(
             answer = response.json()
         except ValueError:
             answer = None
-        if isinstance(answer, dict):
-            reason = str(answer.get("reason") or answer.get("message") or "")[:80] or None
-        else:
-            # Не объект JSON (текст FCM, массив) — первые знаки как есть.
-            reason = response.text[:80] or None
+        if isinstance(answer, dict) and (answer.get("reason") or answer.get("message")) == "VapidPkHashMismatch":
+            reason = "VapidPkHashMismatch"
     retry = response.headers.get("Retry-After", "")
     return Result(response.status_code, reason, int(retry) if retry.isdigit() else None)

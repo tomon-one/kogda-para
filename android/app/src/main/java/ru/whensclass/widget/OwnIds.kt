@@ -12,7 +12,7 @@ import androidx.glance.appwidget.GlanceAppWidgetReceiver
  * APPWIDGET_UPDATE не защищённая рассылка: чужое приложение может прислать id одного виджета
  * приёмнику другого.
  */
-internal fun GlanceAppWidgetReceiver.ownIds(
+private fun GlanceAppWidgetReceiver.ownIds(
     context: Context,
     manager: AppWidgetManager,
     ids: IntArray,
@@ -34,6 +34,15 @@ abstract class OwnWidgetReceiver : GlanceAppWidgetReceiver() {
         super.onReceive(context, intent)
     }
 
+    final override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        val ids = ownIds(context, appWidgetManager, appWidgetIds)
+        if (ids.isEmpty()) return
+        super.onUpdate(context, appWidgetManager, ids)
+        afterUpdate(context)
+    }
+
+    protected open fun afterUpdate(context: Context) {}
+
     override fun onAppWidgetOptionsChanged(
         context: Context,
         appWidgetManager: AppWidgetManager,
@@ -49,7 +58,7 @@ abstract class OwnWidgetReceiver : GlanceAppWidgetReceiver() {
         // (любого из трёх виджетов) не стираем.
         val manager = AppWidgetManager.getInstance(context)
         val live = RECEIVERS.flatMap { cls ->
-            runCatching { manager.getAppWidgetIds(ComponentName(context, cls)).toList() }.getOrDefault(emptyList())
+            runCatching { manager.getAppWidgetIds(ComponentName(context, cls)).toList() }.getOrElse { return }
         }.toSet()
         val ids = appWidgetIds.filter { it !in live }.toIntArray()
         if (ids.isNotEmpty()) super.onDeleted(context, ids)

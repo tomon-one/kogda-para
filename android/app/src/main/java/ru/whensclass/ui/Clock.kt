@@ -7,7 +7,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
@@ -39,7 +38,3 @@ fun rememberNow(bells: Map<String, List<String>> = emptyMap()): LocalDateTime {
 
     return now
 }
-
-/** Какое сегодня число — см. [rememberNow]. */
-@Composable
-fun rememberToday(): LocalDate = rememberNow().toLocalDate()

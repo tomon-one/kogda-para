@@ -52,14 +52,15 @@ class SubjectsTest {
             LessonDto(number = 2, subject = "Экономика отрасли ЗАЧЕТ", shortSubject = "экономика (зачёт)"),
             LessonDto(number = 3, subject = "Физика"),
         )
-        val lines = subjectLines(lessons)
+        val lines = subjectLines(mapOf("своя" to rememberSubjects(emptyMap(), lessons)))
         assertEquals(listOf("Физика", "Экономика отрасли"), lines.map { it.subject })
         val economy = lines.first { it.subject == "Экономика отрасли" }
         // Своё имя из строки пишется обоим вариантам — они и записаны в ней поимённо.
         assertEquals(listOf("Экономика отрасли", "Экономика отрасли ЗАЧЕТ"), economy.variants)
         // В подсказке только название предмета, даже если в расписании есть один зачёт.
         assertEquals("экономика", economy.short)
-        val onlyMarked = subjectLines(listOf(LessonDto(1, "История ЗАЧЕТ", shortSubject = "История (зачёт)")))
+        val history = rememberSubjects(emptyMap(), listOf(LessonDto(1, "История ЗАЧЕТ", shortSubject = "История (зачёт)")))
+        val onlyMarked = subjectLines(mapOf("своя" to history))
         assertEquals("История", onlyMarked.single().subject)
         assertEquals("История", onlyMarked.single().short)
     }
@@ -67,12 +68,64 @@ class SubjectsTest {
     @Test
     fun `прошедший предмет и сохранённое своё имя остаются в редакторе`() {
         val previous = rememberSubjects(emptyMap(), listOf(LessonDto(1, "История (зачёт)", shortSubject = "История (зачёт)")))
-        val lines = subjectLines(listOf(LessonDto(1, "Физика")), previous, mapOf("География ЗАЧЕТ" to "Гео"))
+        val history = rememberSubjects(previous, listOf(LessonDto(1, "Физика")))
+        val lines = subjectLines(mapOf("своя" to history), custom = mapOf("География ЗАЧЕТ" to "Гео"))
         assertEquals(setOf("История", "Физика", "География"), lines.map { it.subject }.toSet())
         assertEquals("История", lines.first { it.subject == "История" }.short)
         assertTrue(LessonDto(1, "История (зачёт)").hasCredit)
         assertFalse(LessonDto(1, "Подготовка к зачёту").hasCredit)
         assertEquals("Гео", SubjectNames(custom = mapOf("География ЗАЧЕТ" to "Гео (зачёт)")).text(LessonDto(1, "География")))
+    }
+
+    @Test
+    fun `общий английский берёт название и подсказку основной группы`() {
+        val lines = subjectLines(
+            linkedMapOf(
+                "своя" to mapOf("Иностранный язык, Английский" to "англ. яз."),
+                "другая" to mapOf("иностранный язык, английский ЗАЧЕТ" to "английский", "География" to null),
+            ),
+            legacy = mapOf("Административное право" to "адм. право"),
+        ).associateBy { it.subject }
+        val english = lines.getValue("Иностранный язык, Английский")
+        assertEquals(3, lines.size)
+        assertEquals("своя", english.sourceId)
+        assertEquals("англ. яз.", english.short)
+        assertEquals(listOf("Иностранный язык, Английский", "иностранный язык, английский ЗАЧЕТ"), english.variants)
+        assertEquals("другая", lines.getValue("География").sourceId)
+        assertEquals(null, lines.getValue("Административное право").sourceId)
+    }
+
+    @Test
+    fun `подсказка общей пары не заимствуется из другой группы`() {
+        val line = subjectLines(
+            linkedMapOf("своя" to mapOf("Физика" to null), "другая" to mapOf("Физика" to "Физ.")),
+            legacy = mapOf("Физика" to "Физика"),
+        ).single()
+        assertEquals("своя", line.sourceId)
+        assertEquals(null, line.short)
+    }
+
+    @Test
+    fun `предмет сохраняет источник после смены снимка и исчезает после удаления группы`() {
+        fun schedule(id: String, vararg lessons: LessonDto) = ScheduleDto(
+            groupId = id,
+            groupName = id,
+            generatedAt = "",
+            days = listOf(DayDto(date = "2026-12-12", lessons = lessons.toList())),
+        )
+        val before = rememberSubjectSources(emptyMap(), listOf(
+            schedule("main", plain, LessonDto(3, "Доклад", cancelled = 1)),
+            schedule("extra", LessonDto(1, "География")),
+        ))
+        val history = rememberSubjectSources(before, listOf(schedule("main")))
+        val all = linkedMapOf("group:main" to "Своя", "group:extra" to "Другая")
+        val legacy = mapOf("География" to "гео", "История" to null)
+        assertEquals(
+            mapOf("География" to "group:extra", "История" to null, "Физика" to "group:main"),
+            subjectCatalog(all, history, legacy, emptyMap()).lines.associate { it.subject to it.sourceId },
+        )
+        val removed = subjectCatalog(all - "group:extra", history, legacy, mapOf("География" to "Гео"))
+        assertEquals(listOf("История", "Физика"), removed.lines.map { it.subject })
     }
 
     @Test

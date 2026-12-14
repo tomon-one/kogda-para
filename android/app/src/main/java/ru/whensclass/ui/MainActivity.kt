@@ -34,9 +34,9 @@ class MainActivity : ComponentActivity() {
      * нажатие по живому экрану: SINGLE_TOP — экран не пересоздаётся, а получает onNewIntent (со
      * своими вкладкой, поиском и прокруткой).
      */
-    private data class Opened(val day: String?, val update: Boolean, val seq: Int)
+    private data class Opened(val day: String?, val update: Boolean, val exams: Boolean, val seq: Int)
 
-    private val opened = mutableStateOf(Opened(null, false, 0))
+    private val opened = mutableStateOf(Opened(null, false, false, 0))
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
         opened.value = Opened(
             intent.getStringExtra(EXTRA_DAY),
             intent.getBooleanExtra(EXTRA_UPDATE, false),
+            intent.getBooleanExtra(EXTRA_EXAMS, false),
             opened.value.seq + 1,
         )
         // Нажатие поверх открытого экрана: onStart не будет, считаем здесь; из фона посчитает onStart.
@@ -88,6 +89,7 @@ class MainActivity : ComponentActivity() {
         opened.value = Opened(
             intent?.getStringExtra(EXTRA_DAY),
             intent?.getBooleanExtra(EXTRA_UPDATE, false) == true,
+            intent?.getBooleanExtra(EXTRA_EXAMS, false) == true,
             // После поворота — прежний счёт: экран помнит исполненные нажатия, и с нуля счёл бы старое новым.
             savedInstanceState?.getInt(KEY_SEQ) ?: 0,
         )
@@ -96,6 +98,7 @@ class MainActivity : ComponentActivity() {
             App(
                 startDay = open.day,
                 openUpdate = open.update,
+                openExams = open.exams,
                 openSeq = open.seq,
                 exactAlarms = exactAlarms.value,
                 notifications = notifications.value,
@@ -112,6 +115,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val KEY_SEQ = "seq"
         const val EXTRA_DAY = "day"
+        const val EXTRA_EXAMS = "exams"
         const val EXTRA_UPDATE = "update"
     }
 }

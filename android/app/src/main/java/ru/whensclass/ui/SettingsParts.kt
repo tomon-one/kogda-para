@@ -8,14 +8,12 @@ import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,9 +22,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ru.whensclass.notify.Background
 import ru.whensclass.notify.Vendor
@@ -37,66 +35,47 @@ import ru.whensclass.widget.NextLessonWidgetReceiver
 import ru.whensclass.widget.ScheduleWidgetReceiver
 import ru.whensclass.widget.WeekWidgetReceiver
 
-/** Строка-ссылка: открывает адрес в браузере или в приложении Telegram. */
+/** Кнопка-ссылка: открывает адрес в браузере или подходящем приложении. */
 @Composable
-internal fun Link(text: String, url: String) {
+internal fun LinkButton(text: String, url: String, modifier: Modifier) {
     val context = LocalContext.current
-    Text(
-        text,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable {
-                runCatching {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, url.toUri())
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }
-            }
-            .padding(top = 10.dp, bottom = 2.dp),
-    )
+    ActionButton(text, { openLink(context, url) }, modifier, top = 0.dp, side = 8.dp)
 }
 
-/** Самый широкий значок группы у названия в разделе «Группа». */
-internal val MARK_IN_ROW = 88.dp
-
-/** Строка группы в разделе «Группа»: название, значок и одна кнопка. */
+/** Название группы занимает оставшееся место и переносится целиком. */
 @Composable
 internal fun GroupRow(
     name: String,
-    action: String,
-    onAction: () -> Unit,
+    modifier: Modifier = Modifier,
+    caption: String? = null,
     mark: String? = null,
-    /** Ширина слота под значок: одна на все строки, чтобы названия не плавали. */
-    slot: Dp = 0.dp,
+    own: Boolean = false,
+    action: @Composable () -> Unit,
 ) {
     Row(
-        modifier = Modifier.padding(top = 10.dp),
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Длинное название в значке — многоточием (целиком оно рядом); чтецу значок не нужен.
-        if (slot > 0.dp) {
-            Box(Modifier.width(slot)) {
-                if (mark != null) {
-                    GroupMark(mark, own = false, modifier = Modifier.widthIn(max = MARK_IN_ROW).clearAndSetSemantics {})
-                }
+        Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+            Text(
+                name,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (own) FontWeight.SemiBold else null,
+            )
+            if (caption != null) {
+                Text(caption, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(name, style = MaterialTheme.typography.bodyLarge)
+        if (mark != null) {
+            GroupMark(
+                mark,
+                own = own,
+                modifier = Modifier.widthIn(max = 88.dp).clearAndSetSemantics {},
+                wrap = true,
+            )
         }
-        ActionButton(
-            label = action,
-            onClick = onAction,
-            modifier = Modifier.width(ROW_BUTTON),
-            top = 0.dp,
-            side = 8.dp,
-            // Чтецу — какую группу уберёт нажатие: «Убрать» здесь несколько.
-            spoken = "$action $name",
-        )
+        action()
     }
 }
 
@@ -219,6 +198,7 @@ private fun ExternalRow(label: String, checked: Boolean? = null, hint: String? =
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 12.dp),
         verticalAlignment = Alignment.Top,

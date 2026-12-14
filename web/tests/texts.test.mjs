@@ -58,7 +58,7 @@ test('уведомления: пояснения видны и с выключе
   const push = source('assets/js/ui/notifications.js');
   const remind = push.indexOf("'Напоминание о первой паре дня или между парами.'");
   const digest = push.indexOf("'Первая пара завтрашнего дня.'");
-  const changes = push.indexOf("'Отмены и замены на сегодня и завтра.'");
+  const changes = push.indexOf("'Отмены и замены на сегодня и завтра, новые ссылки на экзамены.'");
   assert.ok(remind >= 0 && changes >= 0);
   // Пояснение остаётся у выключателя, вне сворачиваемого выбора времени.
   assert.ok(remind < push.indexOf("timing('push-remind-timing'"));
@@ -70,7 +70,7 @@ test('уведомления: пояснения видны и с выключе
 });
 
 test('экзамены: вместо срока — что графика нет', () => {
-  const today = source('assets/js/ui/today.js');
-  assert.ok(today.includes("'Действующего графика экзаменов в таблице колледжа нет.'"));
-  assert.ok(!today.includes('в декабре'));
+  const exams = source('assets/js/ui/exams.js');
+  assert.ok(exams.includes("'Действующего графика экзаменов в таблице колледжа нет.'"));
+  assert.ok(!exams.includes('в декабре'));
 });

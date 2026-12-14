@@ -86,7 +86,7 @@ class SheetIndex:
                 best = (key, (title, info.get("gid")))
         return best[1] if best else None
 
-    def following(self, after: dt.date) -> tuple[str, str | None] | None:
+    def following(self, after: dt.date, until: dt.date | None = None) -> tuple[str, str | None] | None:
         """Ближайший лист, начинающийся позже указанного дня.
 
         Спрашивать вместо этого `covering(after + 1)` нельзя: между листами
@@ -99,7 +99,7 @@ class SheetIndex:
                 first = dt.date.fromisoformat(info["from"])
             except (KeyError, ValueError):
                 continue
-            if first > after and (best is None or first < best[0]):
+            if first > after and (until is None or first <= until) and (best is None or first < best[0]):
                 best = (first, (title, info.get("gid")))
         return best[1] if best else None
 

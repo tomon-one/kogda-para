@@ -329,7 +329,7 @@ function note(lesson) {
  * Ссылка на занятие: куда ведёт и две кнопки. Хост не с площадки вебинаров
  * колледжа — красным: ссылку мог вписать кто угодно, кто правит таблицу.
  */
-function onlineLink(url, key) {
+export function onlineLink(url, key) {
   var known = isKnownWebinar(url);
   var end = linkEnd(url);
   var copy = h('button', { type: 'button', class: 'link-button', 'data-key': 'copy:' + key }, 'Копировать');

@@ -1,0 +1,20 @@
+[package]
+name = "whensclass-parser"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = { version = "2", features = ["serde"] }
+blake2 = "0.10"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "fs"] }
+base64 = "0.22"
+p256 = "0.13"
+tempfile = "3"
+url = "2"

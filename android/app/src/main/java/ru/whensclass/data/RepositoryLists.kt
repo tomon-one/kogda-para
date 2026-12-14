@@ -34,7 +34,7 @@ internal suspend fun ScheduleRepository.freshTeachers(): List<GroupDto>? = withC
     fresh.teachers
 }
 
-internal suspend fun ScheduleRepository.followRenamedPins(groups: List<GroupDto>, teachers: List<GroupDto>) =
+internal suspend fun ScheduleRepository.followRenamedPins(teachers: List<GroupDto>) =
     withContext(Dispatchers.IO) {
         // Группы по старому имени сервер не сводит (404): закреплённая остаётся и видна, если группа вернётся.
         val teacherIds = teachers.map { it.id }.toSet()

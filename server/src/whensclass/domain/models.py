@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
@@ -128,6 +129,18 @@ class Snapshot:
     # Звонки дня, как они стоят в листе: дата -> номер пары -> начало и конец.
     # Дня нет — время в листе не прочиталось или снимок записан до появления поля.
     bells: dict[date, dict[str, list[str]]] = field(default_factory=dict)
+    # Заполняется после склейки листов и восстановления непрочитанных дней.
+    published_filling: tuple[Counter[date], int] | None = field(
+        default=None, init=False, repr=False, compare=False,
+    )
+
+    def count_filling(self) -> tuple[Counter[date], int]:
+        busy: Counter[date] = Counter()
+        for by_date in self.schedule.values():
+            for day, lessons in by_date.items():
+                if lessons:
+                    busy[day] += 1
+        return busy, max((busy[day] for day in self.dates), default=0)
 
     def unread_from(self, today: date) -> set[tuple[str, date]]:
         return {(gid, day) for gid, days in self.unread.items() for day in days if day >= today}

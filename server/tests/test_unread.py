@@ -13,6 +13,7 @@ import io
 import pytest
 
 from whensclass.api import routes
+from whensclass.api.home import outward
 from whensclass.api.payloads import meta_payload, schedule_payload, teacher_payload
 from whensclass.domain.models import SourceFormatChanged
 from whensclass.domain.teachers import build_index
@@ -126,7 +127,7 @@ def test_unread_day_keeps_previous_lessons_and_says_so(tmp_path, sheet, sent, fi
     assert r.status == "ok"
     assert any("не прочитаны дни" in b["message"] for b in sent)
 
-    status, since, error = routes._outward(store, r)
+    status, since, error = outward(store.snapshot, r, routes._today())
     assert status == "stale" and since == store.snapshot.unread_since
     assert "02.09: БП-1126" in error
     meta = meta_payload(store.snapshot, store.generated, status, r.checked_at,
@@ -144,14 +145,14 @@ def test_unread_day_keeps_previous_lessons_and_says_so(tmp_path, sheet, sent, fi
 
     # День прошёл — колледж его уже не перепишет: сбоем у всех он не держится.
     monkeypatch.setattr(routes, "_today", lambda: TODAY)
-    assert routes._outward(store, r)[0] == "ok"
+    assert outward(store.snapshot, r, routes._today())[0] == "ok"
     monkeypatch.setattr(routes, "_today", lambda: DAY)
 
     sent.clear()
     sheet["text"] = fixture_csv
     assert r.refresh(today=DAY) is True
     assert store.snapshot.unread == {}
-    assert routes._outward(store, r)[0] == "ok"
+    assert outward(store.snapshot, r, routes._today())[0] == "ok"
     assert any("больше нет" in b["message"] for b in sent)
 
 
@@ -319,6 +320,9 @@ def test_versions_without_marks_get_the_cut_as_before(fixture_csv, monkeypatch):
     class Store:
         teachers = build_index(snapshot)
         generated = GEN
+
+        def read_view(self):
+            return self.snapshot, self.generated, self.teachers
 
         def known_teacher(self, _):
             return None

@@ -5,7 +5,6 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -13,17 +12,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import ru.whensclass.BuildConfig
-
-private val SUBJECT_CATALOG = stringPreferencesKey("subject_catalog")
-
-/** Свои короткие названия из хранилища: «полное \t короткое» построчно. */
-internal fun readShorts(raw: String?): Map<String, String> =
-    raw.orEmpty().lineSequence()
-        .mapNotNull { line ->
-            val at = line.indexOf('\t')
-            if (at <= 0 || at == line.lastIndex) null else line.substring(0, at) to line.substring(at + 1)
-        }
-        .toMap()
 
 // Испорченный файл настроек — начать с пустого: иначе каждый старт падает на CorruptionException.
 internal val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
@@ -71,6 +59,9 @@ class ScheduleStore(internal val context: Context) {
 
     /** Когда служба последний раз читала таблицу (ISO, UTC); null — ещё ни разу. */
     val serverChecked: Flow<String?> = context.dataStore.data.map { it[KEY_SERVER_CHECKED] }
+    val serverNotice: Flow<NoticeDto?> = context.dataStore.data.map { prefs ->
+        prefs[KEY_SERVER_NOTICE]?.let { runCatching { json.decodeFromString<NoticeDto>(it) }.getOrNull() }
+    }
 
     /** Сервер отказал прежней сборке (426), а приложение обновили: отказ к нынешней не относится. */
     suspend fun forgetUnsupportedAfterUpdate() {
@@ -182,25 +173,9 @@ class ScheduleStore(internal val context: Context) {
 
     suspend fun teacherMode(): Boolean = isTeacher.first()
 
-    suspend fun setTeacherMode(enabled: Boolean) {
-        context.dataStore.edit { prefs ->
-            prefs[KEY_ROLE] = if (enabled) "teacher" else "student"
-        }
-    }
-
     /** Выбранный преподаватель — для роли преподавателя. */
     val teacherId: Flow<String?> = context.dataStore.data.map { it[KEY_TEACHER_ID] }
     val teacherName: Flow<String?> = context.dataStore.data.map { it[KEY_TEACHER_NAME] }
-
-    suspend fun selectTeacher(id: String, name: String, unchanged: Boolean = false) {
-        context.dataStore.edit {
-            it[KEY_TEACHER_ID] = id
-            it[KEY_TEACHER_NAME] = name
-            // Повторный выбор себя же не стирает расписание и не снимает пропажу.
-            if (unchanged) return@edit
-            clearChoice(it)
-        }
-    }
 
     /**
      * Прежний выбор больше не в силе: пропажа, снимок, время загрузки и непрочитанные изменения —
@@ -219,6 +194,7 @@ class ScheduleStore(internal val context: Context) {
         prefs.remove(KEY_SCHEDULE_CALENDAR)
         prefs.remove(KEY_FETCHED_AT)
         prefs.remove(KEY_PENDING_CHANGES)
+        prefs.remove(KEY_EXAM_LINKS)
         prefs.remove(KEY_CHANGES_HELD)
     }
 
@@ -236,21 +212,37 @@ class ScheduleStore(internal val context: Context) {
         context.dataStore.edit { it[KEY_THEME] = value }
     }
 
-    /** «Стекло» (beta): красный свет за экраном тёмной темы, матовая полоска дней. По умолчанию выключено. */
-    val glow: Flow<Boolean> = context.dataStore.data.map { it[KEY_GLOW] == "1" }
+    val settingsPage: Flow<String?> = context.dataStore.data.map { it[KEY_SETTINGS_PAGE] }
 
-    suspend fun setGlow(on: Boolean) {
-        context.dataStore.edit { it[KEY_GLOW] = if (on) "1" else "0" }
+    suspend fun setSettingsPage(page: String) {
+        context.dataStore.edit { it[KEY_SETTINGS_PAGE] = page }
     }
 
-    /**
-     * «Vice» — временная тема заката. Флаг отдельный от [glow]: пока «Vice» включён, «Стекло» не
-     * применяется, но свой выбор не теряет и возвращается вместе с ним.
-     */
-    val vice: Flow<Boolean> = context.dataStore.data.map { it[KEY_VICE] == "1" }
+    val comparisonGroup: Flow<String?> = context.dataStore.data.map { it[KEY_COMPARISON_GROUP] }
+
+    suspend fun setComparisonGroup(id: String) {
+        context.dataStore.edit { it[KEY_COMPARISON_GROUP] = id }
+    }
+
+    data class ThemeEffects(val glass: Boolean, val vice: Boolean)
+
+    /** Оба переключателя считываются из одного снимка настроек. */
+    val themeEffects: Flow<ThemeEffects> = context.dataStore.data.map {
+        ThemeEffects(glass = it[KEY_GLOW] == "1", vice = it[KEY_VICE] == "1")
+    }
+
+    suspend fun setGlow(on: Boolean) {
+        context.dataStore.edit {
+            it[KEY_GLOW] = if (on) "1" else "0"
+            if (on) it[KEY_VICE] = "0"
+        }
+    }
 
     suspend fun setVice(on: Boolean) {
-        context.dataStore.edit { it[KEY_VICE] = if (on) "1" else "0" }
+        context.dataStore.edit {
+            it[KEY_VICE] = if (on) "1" else "0"
+            if (on) it[KEY_GLOW] = "0"
+        }
     }
 
     /** Ряд «Пересдачи · Аудитории · Экзамены» стоит при листании. По умолчанию уезжает. */
@@ -260,7 +252,6 @@ class ScheduleStore(internal val context: Context) {
         context.dataStore.edit { it[KEY_ROW_STAYS] = if (on) "1" else "0" }
     }
 
-    /** Компактный вид: те же карточки недели теснее. По умолчанию тесно только на узком экране. */
     /** Компактный вид; null — человек не выбирал, и решает ширина экрана (как на сайте). */
     val compact: Flow<Boolean?> = context.dataStore.data.map { prefs ->
         prefs[KEY_COMPACT]?.let { it == "1" }
@@ -271,6 +262,12 @@ class ScheduleStore(internal val context: Context) {
     }
 
     suspend fun currentGroupId(): String? = groupId.first()
+
+    internal suspend fun subject(): Subject {
+        val prefs = context.dataStore.data.first()
+        val teacher = prefs[KEY_ROLE] == "teacher"
+        return Subject(teacher, prefs[if (teacher) KEY_TEACHER_ID else KEY_GROUP_ID], readExtras(prefs).map { it.id })
+    }
 
     /** Всё, что нужно виджету, за одно чтение: по чтению на поле переключение дня тормозило. */
     suspend fun widgetState(): WidgetState = widgetStates.first()
@@ -301,20 +298,21 @@ class ScheduleStore(internal val context: Context) {
         )
     }
 
-    /**
-     * Запомнить выбранную группу.
-     * [unchanged] — выбрана та же группа при той же роли: стирание унесло бы выставленную подгруппу.
-     */
-    suspend fun selectGroup(id: String, name: String, unchanged: Boolean = false) {
-        context.dataStore.edit {
-            it[KEY_GROUP_ID] = id
-            it[KEY_GROUP_NAME] = name
-            // Та же группа — пропажа не снята, снимок прежний.
+    /** Роль и выбор меняются вместе, чтобы виджеты не получили снимок прежней группы. */
+    suspend fun select(row: GroupDto, teacher: Boolean) {
+        context.dataStore.edit { prefs ->
+            val idKey = if (teacher) KEY_TEACHER_ID else KEY_GROUP_ID
+            val nameKey = if (teacher) KEY_TEACHER_NAME else KEY_GROUP_NAME
+            val unchanged = (prefs[KEY_ROLE] == "teacher") == teacher && prefs[idKey] == row.id
+            prefs[KEY_ROLE] = if (teacher) "teacher" else "student"
+            prefs[idKey] = row.id
+            prefs[nameKey] = row.name
             if (unchanged) return@edit
-            clearChoice(it)
-            // Остальные выбранные группы остаются, кроме новой своей: дважды одну не показываем.
-            val extras = readExtras(it)
-            if (extras.any { extra -> extra.id == id }) writeExtras(it, extras.filter { extra -> extra.id != id })
+            clearChoice(prefs)
+            if (!teacher) {
+                val extras = readExtras(prefs)
+                if (extras.any { it.id == row.id }) writeExtras(prefs, extras.filter { it.id != row.id })
+            }
         }
     }
 
@@ -343,16 +341,7 @@ class ScheduleStore(internal val context: Context) {
     /** Свои короткие названия: полное имя → как человек хочет видеть, строки через перевод строки. */
     val subjectShorts: Flow<Map<String, String>> = context.dataStore.data.map { readShorts(it[KEY_SUBJECT_SHORTS]) }
 
-    val subjectCatalog: Flow<Map<String, String?>> = context.dataStore.data.map { readSubjectCatalog(it) }
-
-    private fun readSubjectCatalog(prefs: Preferences): Map<String, String?> =
-        prefs[SUBJECT_CATALOG]?.let { runCatching { json.decodeFromString<Map<String, String?>>(it) }.getOrNull() }.orEmpty()
-
-    internal fun rememberSubjectCatalog(prefs: MutablePreferences, schedules: Iterable<ScheduleDto>) {
-        val previous = readSubjectCatalog(prefs)
-        val current = rememberSubjects(previous, schedules.flatMap { it.days }.flatMap { it.lessons })
-        if (current != previous) prefs[SUBJECT_CATALOG] = json.encodeToString(current)
-    }
+    internal val subjectCatalog: Flow<SubjectCatalog> = subjectCatalogFlow()
 
     suspend fun setSubjectShorts(changes: Map<String, String?>) {
         context.dataStore.edit { prefs ->
@@ -362,13 +351,6 @@ class ScheduleStore(internal val context: Context) {
             }
             prefs[KEY_SUBJECT_SHORTS] = map.entries.joinToString("\n") { "${it.key}\t${it.value}" }
         }
-    }
-
-    /** Подписи выбранных групп у пар: названиями (так по умолчанию) или номерами. */
-    val groupsByName: Flow<Boolean> = context.dataStore.data.map { it[KEY_GROUP_LABELS] != "numbers" }
-
-    suspend fun setGroupsByName(byName: Boolean) {
-        context.dataStore.edit { it[KEY_GROUP_LABELS] = if (byName) "names" else "numbers" }
     }
 
     /** Плашку о канале новостей уже видели (открыли канал или закрыли её). */
@@ -435,18 +417,18 @@ class ScheduleStore(internal val context: Context) {
     }
 
     suspend fun putSchedule(
-        body: String,
-        generatedAt: String,
+        fresh: ScheduleDto,
         windowFrom: String? = null,
         calendar: String? = null,
     ) {
+        val body = json.encodeToString(fresh)
         context.dataStore.edit {
-            val schedules = listOfNotNull(it[KEY_SCHEDULE], body).mapNotNull { text ->
+            val previous = it[KEY_SCHEDULE]?.let { text ->
                 runCatching { json.decodeFromString<ScheduleDto>(text) }.getOrNull()
             }
-            rememberSubjectCatalog(it, schedules)
+            rememberSubjectCatalog(it, listOfNotNull(previous, fresh))
             it[KEY_SCHEDULE] = body
-            it[KEY_GENERATED_AT] = generatedAt
+            it[KEY_GENERATED_AT] = fresh.generatedAt
             if (calendar != null) it[KEY_SCHEDULE_CALENDAR] = calendar else it.remove(KEY_SCHEDULE_CALENDAR)
             it[KEY_FETCHED_AT] = System.currentTimeMillis().toString()
             if (windowFrom != null) it[KEY_WINDOW_FROM] = windowFrom else it.remove(KEY_WINDOW_FROM)

@@ -12,6 +12,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import logging
 import os
 import pathlib
 import tempfile
@@ -19,7 +20,7 @@ from functools import cache
 
 from PIL import Image, ImageDraw, ImageFont
 
-WIDTH, HEIGHT = 1080, 1920
+WIDTH = 1080
 MARGIN = 64
 RADIUS = 32
 
@@ -42,9 +43,13 @@ STATES = {
 }
 
 # Версия раскладки входит в ключ кэша вместе с данными картинки.
-RENDER_VERSION = 5
+log = logging.getLogger(__name__)
 
-MAX_CARDS = 6
+RENDER_VERSION = 6
+
+MAX_CARDS = 7
+CARD_PAD = 24
+CARD_GAP = 12
 TIME_LINE = 44
 SUBJECT_LINE = 54
 BOTTOM_LINE = 42
@@ -68,9 +73,6 @@ FONT_PAIRS = BUNDLED + (
     ("/usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Bold.ttf",
      "/usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Regular.ttf"),
 )
-
-PROFILES = ((24, 16), (18, 10))   # (отступ в карточке, зазор между строками)
-
 
 class NoFont(Exception):
     """Ни одного файла шрифта с кириллицей не нашлось."""
@@ -118,21 +120,10 @@ def _fit(draw: ImageDraw.ImageDraw, text: str, font, width: float,
                 index += 1
             else:
                 break
-        lines.append(line)
+        lines.append(_ellipsis(draw, line, font, width))
     if index < len(words):
-        lines[-1] = _cut(draw, lines[-1], font, width)
-    elif lines and draw.textlength(lines[-1], font=font) > width:
-        # Одно слово длиннее строки: режем по буквам.
-        lines[-1] = _cut(draw, lines[-1], font, width)
+        lines[-1] = _cut(draw, lines[-1].removesuffix("…"), font, width)
     return lines
-
-
-def _pairs(number: int) -> str:
-    if number % 10 == 1 and number % 100 != 11:
-        return "пара"
-    if number % 10 in (2, 3, 4) and number % 100 not in (12, 13, 14):
-        return "пары"
-    return "пар"
 
 
 def _day_span(lessons: list[dict], bells: dict) -> tuple[str, str] | None:
@@ -151,16 +142,14 @@ def _date_text(day: dt.date) -> str:
 
 def _room_text(lesson: dict) -> str | None:
     room = lesson.get("r")
-    online = lesson.get("o")
-    if room:
-        # При онлайн-паре в `r` номер комнаты, а не кабинет.
-        return str(room) if online else f"каб. {room}"
-    return "онлайн" if online else None
+    if lesson.get("o"):
+        return f"Онлайн · {room}" if room else "Онлайн"
+    return f"каб. {room}" if room else None
 
 
 def _time_text(lesson: dict, bells: dict) -> str:
     number = lesson.get("n")
-    word = f"{number} {_pairs(number)}" if isinstance(number, int) else "Пара"
+    word = f"{number}-я пара" if isinstance(number, int) else "Пара"
     span = bells.get(str(number))
     if isinstance(span, list) and len(span) == 2:
         return f"{word} · {span[0]}–{span[1]}"
@@ -259,73 +248,53 @@ def _draw_card(draw: ImageDraw.ImageDraw, parts: dict, top: int, pad: int,
                       font=teacher_font, fill=QUIET)
 
 
-def _card_plan(draw: ImageDraw.ImageDraw, lessons: list[dict], bells: dict,
-               inner: int, available: int) -> tuple[list[dict], int, int]:
-    """Размеры карточек и укладка, в которую они влезают по высоте.
-
-    Обычно хватает широких отступов; шесть пар с двумя строками предмета —
-    единственный случай, где поля сжимаются.
-    """
-    parts = [_parts(draw, lesson, bells, inner) for lesson in lessons]
-    for pad, gap in PROFILES:
-        total = sum(_height(item, pad, gap) for item in parts) + gap * (len(parts) - 1)
-        if total <= available:
-            return parts, pad, gap
-    # Не влезло и в тесной укладке: у предметов оставляем по строке.
-    for item in parts:
-        item["lines"] = item["lines"][:1]
-    return parts, *PROFILES[-1]
-
-
 def render(payload: dict, day: dt.date) -> bytes:
     """PNG дня из тела /v1/schedule с `days=1`."""
     body = payload["days"][0]
-    image = Image.new("RGB", (WIDTH, HEIGHT), BG)
-    draw = ImageDraw.Draw(image)
-    name_font = _font(56, bold=True)
-    left = MARGIN
-    inner = WIDTH - 2 * MARGIN
-
-    draw.text((left, 64), _ellipsis(draw, payload["gn"], name_font, inner),
-              font=name_font, fill=MAIN)
-    draw.text((left, 138), _date_text(day), font=_font(36), fill=QUIET)
     lessons = body.get("l") or []
     bells = body.get("bl") or payload.get("bells") or {}
-    top = 190
-    # Сразу видно, во сколько начинается и кончается день: по этой строке решают,
-    # ехать ли к первой паре.
-    span = _day_span(lessons, bells)
+    span = _day_span(lessons, bells) if len(lessons) > 1 else None
+    notes = []
     if span is not None:
-        draw.text((left, top), f"Пары с {span[0]} до {span[1]}", font=_font(32), fill=QUIET)
-        top += 46
+        notes.append(f"Пары с {span[0]} до {span[1]}")
     if body.get("un"):
-        draw.text((left, top), "День не прочитан", font=_font(32), fill=QUIET)
-        top += 46
-    state = body.get("st")
-    if state in STATES:
-        draw.text((left, top), STATES[state], font=_font(32), fill=QUIET)
-        top += 46
-    top += 30
-    bottom = HEIGHT - 120
+        notes.append("День не прочитан")
+    state = STATES.get(body.get("st"))
+    if state and lessons:
+        notes.append(state)
+    inner = WIDTH - 2 * MARGIN
+    measure = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    cards = [_parts(measure, lesson, bells, inner - 2 * CARD_PAD) for lesson in lessons[:MAX_CARDS]]
+    top = 204 + 46 * len(notes)
+    content_height = sum(_height(card, CARD_PAD, CARD_GAP) for card in cards)
+    content_height += CARD_GAP * max(0, len(cards) - 1)
+    extra = len(lessons) - len(cards)
+    footer_y = top + (content_height or 80) + (54 if extra else 0) + 32
 
-    if not lessons:
-        draw.text((left, top + 20), "Пар нет", font=_font(56, bold=True), fill=MAIN)
+    image = Image.new("RGB", (WIDTH, footer_y + 66), BG)
+    draw = ImageDraw.Draw(image)
+    name_font = _font(56, bold=True)
+    draw.text((MARGIN, 48), _ellipsis(draw, payload["gn"], name_font, inner),
+              font=name_font, fill=MAIN)
+    draw.text((MARGIN, 122), _date_text(day), font=_font(36), fill=QUIET)
+    for index, note in enumerate(notes):
+        draw.text((MARGIN, 168 + index * 46), note, font=_font(32), fill=QUIET)
+
+    if not cards:
+        label = state[:1].upper() + state[1:] if state else "Пар нет"
+        draw.rounded_rectangle((MARGIN, top, WIDTH - MARGIN, top + 80), radius=RADIUS, fill=CARD)
+        draw.text((MARGIN + CARD_PAD, top + 16), label, font=_font(36, bold=True), fill=MAIN)
     else:
-        parts, pad, gap = _card_plan(draw, lessons[:MAX_CARDS], bells, inner,
-                                     bottom - top)
-        # Карточки идут сразу под шапкой с ровным небольшим зазором: пустое место
-        # остаётся внизу, а не раздувает промежутки между парами.
         y = top
-        for item in parts:
-            _draw_card(draw, item, y, pad, gap)
-            y += _height(item, pad, gap) + gap
-        extra = len(lessons) - MAX_CARDS
-        if extra > 0:
-            draw.text((left, y + 4), f"и ещё {extra}", font=_font(36), fill=QUIET)
+        for card in cards:
+            _draw_card(draw, card, y, CARD_PAD, CARD_GAP)
+            y += _height(card, CARD_PAD, CARD_GAP) + CARD_GAP
+        if extra:
+            draw.text((MARGIN, y), f"и ещё {extra}", font=_font(36), fill=QUIET)
 
     footer_font = _font(28)
     width = draw.textlength(FOOTER, font=footer_font)
-    draw.text(((WIDTH - width) / 2, HEIGHT - 64), FOOTER,
+    draw.text(((WIDTH - width) / 2, footer_y), FOOTER,
               font=footer_font, fill=QUIET)
 
     buffer = io.BytesIO()
@@ -347,11 +316,14 @@ def day_png(payload: dict, day: dt.date, directory: pathlib.Path) -> bytes:
     path = directory / f"{key}.png"
     try:
         return path.read_bytes()
-    except FileNotFoundError:
+    except OSError:
         pass
 
     png = render(payload, day)
-    _store(path, png)
+    try:
+        _store(path, png)
+    except OSError as exc:
+        log.warning("картинка дня не записалась в кэш: %s", type(exc).__name__)
     return png
 
 

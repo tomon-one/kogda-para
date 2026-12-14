@@ -5,6 +5,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -28,7 +30,7 @@ import androidx.compose.ui.unit.dp
  * влезает и раздувает строку. «Открыть» первой: нужна чаще; «Копировать» — чтобы переслать.
  */
 @Composable
-internal fun OnlineLink(url: String, muted: Boolean = false) {
+internal fun OnlineLink(url: String, muted: Boolean = false, narrow: Boolean = false, compact: Boolean = false) {
     val context = LocalContext.current
     Column(modifier = Modifier.fillMaxWidth()) {
         // Куда ведёт кнопка: ссылку вписывает руками любой, кто правит таблицу. Хост не с площадки
@@ -36,7 +38,10 @@ internal fun OnlineLink(url: String, muted: Boolean = false) {
         val known = remember(url) { ru.whensclass.data.isKnownWebinar(url) }
         val color = if (known) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
         // Адрес — только чужой, как предупреждение. Хост ужимается, хвост — нет: ради последних цифр он и показан.
-        if (!known) Row {
+        if (!known) Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = if (narrow) Arrangement.Center else Arrangement.Start,
+        ) {
             Text(
                 if (known) host(url) else "чужой адрес: " + host(url),
                 style = MaterialTheme.typography.bodySmall,
@@ -56,10 +61,21 @@ internal fun OnlineLink(url: String, muted: Boolean = false) {
             }
         }
         // Отступ от строки «Онлайн»: без него плашка места садилась на кнопку.
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+        val openColor = if (muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.online
+        val copyColor = MaterialTheme.colorScheme.onSurfaceVariant
+        if (narrow) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                LinkButton("Открыть", openColor, compact) { openLink(context, url) }
+                LinkButton("Копировать", copyColor, compact) { copyLink(context, url) }
+            }
+        } else Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
             // Прошедшая пара: ссылка ещё работает, но не зовёт.
-            LinkButton("Открыть", if (muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.online) { openLink(context, url) }
-            LinkButton("Копировать", MaterialTheme.colorScheme.onSurfaceVariant) { copyLink(context, url) }
+            LinkButton("Открыть", openColor) { openLink(context, url) }
+            LinkButton("Копировать", copyColor) { copyLink(context, url) }
         }
     }
 }
@@ -80,13 +96,13 @@ private fun host(url: String): String =
     runCatching { url.toUri().host }.getOrNull()?.removePrefix("www.") ?: url
 
 @Composable
-private fun LinkButton(label: String, color: Color, onClick: () -> Unit) {
+private fun LinkButton(label: String, color: Color, compact: Boolean = false, onClick: () -> Unit) {
     TextButton(
         onClick = onClick,
         // Поля и высота меньше обычных, чтобы пара с вебинаром не распухала; область нажатия
         // Compose держит не меньше 48 dp.
-        modifier = Modifier.height(28.dp),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+        modifier = Modifier.height(if (compact) 26.dp else 28.dp),
+        contentPadding = PaddingValues(horizontal = if (compact) 5.dp else 10.dp, vertical = 0.dp),
         // Залитая плашка своего цвета: кнопку видно и без рамки.
         shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.textButtonColors(contentColor = color, containerColor = color.copy(alpha = 0.14f)),
@@ -103,7 +119,9 @@ private fun LinkButton(label: String, color: Color, onClick: () -> Unit) {
 }
 
 internal fun openLink(context: android.content.Context, url: String) {
-    val intent = Intent(Intent.ACTION_VIEW, url.toUri())
+    val uri = url.toUri()
+    if (uri.host.isNullOrEmpty() || (!uri.scheme.equals("https", true) && !uri.scheme.equals("http", true))) return
+    val intent = Intent(Intent.ACTION_VIEW, uri)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     runCatching { context.startActivity(intent) }.onFailure {
         Toast.makeText(context, "Нечем открыть ссылку", Toast.LENGTH_SHORT).show()

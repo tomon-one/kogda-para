@@ -40,6 +40,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.getValue
@@ -88,6 +89,11 @@ fun TodayScreen(
     pinnedTeachers: List<String> = emptyList(),
     onTogglePinnedTeacher: (String) -> Unit = {},
     schedule: ScheduleDto?,
+    ownSchedule: ScheduleDto? = null,
+    comparisonGroups: List<ru.whensclass.data.ExtraGroup> = emptyList(),
+    comparisonGroup: String? = null,
+    onComparisonGroup: (String) -> Unit = {},
+    extraSchedules: Map<String, ScheduleDto> = emptyMap(),
     fetchedAt: Long,
     hasUpdate: Boolean,
     refreshing: Boolean,
@@ -124,11 +130,10 @@ fun TodayScreen(
     serverSince: String? = null,
     /** Когда служба читала таблицу (ISO, UTC) — строка под названием группы. */
     serverChecked: String? = null,
+    serverNotice: ru.whensclass.data.NoticeDto? = null,
     /** Группы (преподавателя) в таблице больше нет — сервер отвечает 404. */
     gone: Boolean = false,
     onRepick: () -> Unit = {},
-    /** Подписи выбранных групп у пар: названиями или номерами (настройки). */
-    groupsByName: Boolean = true,
     /** Как показывать названия предметов: короткие от службы или свои (настройки). */
     subjects: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
     /** Показать один раз плашку о канале новостей. */
@@ -140,11 +145,27 @@ fun TodayScreen(
     retakesAnswered: Boolean = false,
     onRetryRetakes: () -> Unit = {},
     /** Кабинеты дня; null — сервер не ответил или дня в таблице нет. */
+    exams: ru.whensclass.data.ExamsDto? = null,
+    startExams: Boolean = false,
+    examRecipient: String = "",
+    loadExams: suspend () -> ru.whensclass.data.ExamsDto? = { null },
     loadRooms: suspend (String?) -> RoomsAnswer = { RoomsAnswer(null) },
     roomsMemory: RoomsMemory = remember { RoomsMemory() },
 ) {
     // Часы со звонками: «сегодня» и давность сбоя на плашке пересчитываются сами.
     val now = rememberNow(schedule?.bellsOn(collegeToday()).orEmpty())
+    val noticeText by produceState<String?>(null, serverNotice) {
+        value = null
+        val until = runCatching { java.time.Instant.parse(serverNotice?.until) }.getOrNull()
+        if (serverNotice != null && until != null) {
+            val remaining = java.time.Duration.between(java.time.Instant.now(), until).toMillis()
+            if (remaining > 0) {
+                value = serverNotice.text
+                kotlinx.coroutines.delay(remaining)
+                value = null
+            }
+        }
+    }
     val today = now.toLocalDate()
 
     // Преподаватель открывает приложение на своём разделе; вкладка переживает поворот. Имя в
@@ -155,7 +176,7 @@ fun TodayScreen(
     // Нажали на саму вкладку преподавателей — к тому, что было открыто на ней.
     var teachersEnterKey by rememberSaveable { mutableIntStateOf(0) }
     var tab by rememberSaveable(teacherMode) {
-        mutableStateOf(if (teacherMode) Tab.TEACHERS else Tab.STUDENTS)
+        mutableStateOf(if (startExams) Tab.EXAMS else if (teacherMode) Tab.TEACHERS else Tab.STUDENTS)
     }
     // Вкладка помнит своё (открытого преподавателя или группу, поиск, прокрутку): иначе при
     // переключении её экран уходит из композиции, и вернувшийся снова ищет в списке (как на сайте:
@@ -167,7 +188,7 @@ fun TodayScreen(
     LaunchedEffect(startKey) {
         if (startKey != handledStart) {
             handledStart = startKey
-            tab = if (teacherMode) Tab.TEACHERS else Tab.STUDENTS
+            tab = if (startExams) Tab.EXAMS else if (teacherMode) Tab.TEACHERS else Tab.STUDENTS
         }
     }
     // «Назад» с любой вкладки, кроме своей, — к своему расписанию; открытого преподавателя или
@@ -292,7 +313,12 @@ fun TodayScreen(
         // В таблицу — к своей колонке и сегодняшнему дню, если сервер сказал, где они; иначе в книгу.
         val plates: @Composable () -> Unit = {
             if (gone) Gone(groupName, teacherMode, onRepick, shown = schedule != null)
-            if (channelNotice) ChannelNotice(onChannelSeen)
+            val announcement = noticeText
+            if (announcement != null) {
+                CardFrame(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    Text(announcement, Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
+                }
+            } else if (channelNotice) ChannelNotice(onChannelSeen)
             if (unsupported) {
                 Unsupported(onUpdateBadge)
             } else if (serverBroken) {
@@ -311,6 +337,7 @@ fun TodayScreen(
             ScheduleTabs(
                 current = tab,
                 teacherMode = teacherMode,
+                examsLive = exams?.rows?.any { it.date >= today.toString() } == true,
                 live = retakes?.activeOn(today) == true,
                 rowStays = rowStays,
                 // «Компактный вид»: ряды вкладок уезжают при прокрутке, полоска дней остаётся.
@@ -422,10 +449,10 @@ fun TodayScreen(
                         return@ScheduleTabs
                     }
 
-                    // Листа экзаменов в таблице ещё нет: говорим, чего нет, а не показываем
-                    // пустоту — она читается как недоделка. Так же про пересдачи.
                     Tab.EXAMS -> {
-                        Explanation("Экзаменов нет", "Действующего графика экзаменов в таблице колледжа нет.")
+                        tabStates.SaveableStateProvider("exams") {
+                            ExamsScreen(groupName, examRecipient, exams, loadExams)
+                        }
                         return@ScheduleTabs
                     }
                 }
@@ -435,41 +462,66 @@ fun TodayScreen(
                     listPlates?.let { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { it() } }
                     return@ScheduleTabs
                 }
-                if (explainMissing(schedule, today, sourceUrl, loading = refreshing || loading, header = listPlates)) return@ScheduleTabs
+                val available = comparisonGroups.filter { it.id != ownSchedule?.groupId }
+                val selected = comparisonGroup?.takeIf { id -> id == ALL_GROUPS || available.any { it.id == id } }
+                    ?: (available.firstOrNull { !it.gone } ?: available.firstOrNull())?.id ?: ALL_GROUPS
+                val otherGroup = available.firstOrNull { it.id == selected }
+                val other = otherGroup?.takeUnless { it.gone }?.let { extraSchedules[it.id] }
+                val comparison = remember(ownSchedule, otherGroup, other, today) {
+                    if (ownSchedule != null && otherGroup != null) ScheduleComparison(ownSchedule, otherGroup, other, today)
+                    else null
+                }
+                if (comparison?.days.isNullOrEmpty() &&
+                    explainMissing(schedule, today, sourceUrl, loading = refreshing || loading, header = listPlates)
+                ) return@ScheduleTabs
                 schedule ?: return@ScheduleTabs
 
-                // Картинка дня: собрать на службе, положить в кэш и отдать в системное «Поделиться».
+                // Сравнение рисуется из текущего снимка, обычный кадр приходит со службы.
                 val imageScope = rememberCoroutineScope()
                 val imageContext = androidx.compose.ui.platform.LocalContext.current
+                val imageColors = MaterialTheme.colorScheme
                 val onImage = if (schedule.isTeacher) null else { day: ru.whensclass.data.DayDto, slot: Int ->
                     val id = schedule.groupIds.getOrNull(slot) ?: schedule.groupId
                     imageScope.launch {
-                        runCatching { saveDayImage(id, day.date) }
-                            .onSuccess { file ->
-                                shareDayImage(
-                                    imageContext,
-                                    file,
-                                    dayShareText(day, schedule.bellsOf(day), slot),
-                                )
+                        runCatching {
+                            if (comparison == null) saveDayImage(id, day.date) to dayShareText(day, schedule.bellsOf(day), slot)
+                            else {
+                                val text = listOf(0 to comparison.own.groupName, 1 to comparison.group.name)
+                                    .map { (side, name) ->
+                                        val details = comparison.day(day.date, side)?.let {
+                                            dayShareText(it.copy(lessons = comparison.lessons(day.date, side)), comparison.bells(day.date, side))
+                                        } ?: comparison.status(day.date, side, now)
+                                        listOfNotNull(name, details).joinToString("\n")
+                                    }.joinToString("\n\n")
+                                saveComparisonImage(imageContext, comparison, day, now, subjects, imageColors) to text
+                            }
+                        }
+                            .onSuccess { (file, text) ->
+                                shareDayImage(imageContext, file, text)
                             }
                             .onFailure { error -> snackbar.showSnackbar(dayImageError(error)) }
                     }
                     Unit
                 }
-                ScheduleDays(
-                    schedule = schedule,
-                    today = today,
-                    startDay = startDay,
-                    startKey = startKey,
-                    header = listPlates,
-                    groupsByName = groupsByName,
-                    subjects = subjects,
-                    weekStrip = true,
-                    underHead = true,
-                    clock = now,
-                    onImage = onImage,
-                    compact = compact,
-                )
+                tabStates.SaveableStateProvider("own-schedule") {
+                    ScheduleDays(
+                        schedule = schedule,
+                        today = today,
+                        startDay = startDay,
+                        startKey = startKey,
+                        header = listPlates,
+                        comparison = comparison,
+                        groupPicker = if (available.isEmpty()) null else {
+                            { ComparisonPicker(ownSchedule?.groupName ?: groupName, available, selected, onComparisonGroup) }
+                        },
+                        subjects = subjects,
+                        weekStrip = true,
+                        underHead = true,
+                        clock = now,
+                        onImage = onImage,
+                        compact = compact,
+                    )
+                }
             }
         }
         }

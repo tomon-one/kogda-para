@@ -134,17 +134,36 @@ def _teachers_verdict(doubt: _Doubt, pairs: list[TeacherPair]) -> str:
         for name in split_group_names(pair.group)
         if (gid := group_id(name)) in candidates
     }
-    if len(evidence) < SETTLE_MIN_LESSONS:
+    if not evidence:
         return ""
 
-    def agreement(lessons):
-        return sum(
-            any(lesson.number == number and same_subject(subject, lesson.subject)
-                for lesson in lessons.get(gid, ()))
-            for gid, number, subject in evidence
-        ) / len(evidence)
+    def matches(lessons):
+        return {
+            (gid, number, subject) for gid, number, subject in evidence
+            if any(lesson.number == number and same_subject(subject, lesson.subject)
+                   for lesson in lessons.get(gid, ()))
+        }
 
-    primary, section = agreement(main), agreement(repeated)
+    main_matches, section_matches = matches(main), matches(repeated)
+    if len(evidence) < SETTLE_MIN_LESSONS:
+        # В короткий день занятий на весь лист может быть меньше обычного порога.
+        # Тогда отдельный лист должен подтвердить не менее двух третей пар
+        # в спорных колонках, и ни одна запись не должна подходить к другой шапке.
+        slots = {(gid, number) for gid, number, _ in evidence}
+        if len(slots) < SETTLE_MIN_LESSONS // 2:
+            return ""
+        for verdict, lessons, confirmed, contrary in (
+            ("main", main, main_matches, section_matches),
+            ("section", repeated, section_matches, main_matches),
+        ):
+            occupied = {(gid, lesson.number) for gid in candidates for lesson in lessons.get(gid, ())}
+            if (len(occupied) < SETTLE_MIN_LESSONS and confirmed == evidence and not contrary
+                    and 3 * len(slots) >= 2 * len(occupied)):
+                return verdict
+        return ""
+
+    primary = len(main_matches) / len(evidence)
+    section = len(section_matches) / len(evidence)
     # Отдельный лист должен подтверждать почти все сопоставимые пары и
     # заметно лучше совпадать с одной из двух раскладок.
     if section >= 0.95 and section - primary >= SETTLE_GAP:

@@ -198,13 +198,21 @@ class Push(Delivery, Quiet, Reminders):
                  _host(old), _host(fresh["endpoint"]))
         return True
 
-    def unsubscribe(self, endpoint: str, why: str = "выключили") -> None:
+    def unsubscribe(self, endpoint: str, why: str = "выключили") -> bool:
         with self._lock:
+            if endpoint not in self._subs:
+                return True
+            remaining = {key: sub for key, sub in self._subs.items() if key != endpoint}
+            try:
+                write_json(self.path, {"subs": list(remaining.values())})
+            except OSError as exc:
+                log.error("подписки уведомлений не записались: %s", exc)
+                return False
+            self._subs = remaining
             self._fails.pop(endpoint, None)
-            if self._subs.pop(endpoint, None) is not None:
-                self._save()
-                log.info("подписка на уведомления снята (%s): %s, осталось %d",
-                         why, _host(endpoint), len(self._subs))
+            log.info("подписка на уведомления снята (%s): %s, осталось %d",
+                     why, _host(endpoint), len(self._subs))
+            return True
 
     def count(self) -> int:
         return len(self._subs)
@@ -289,6 +297,24 @@ class Push(Delivery, Quiet, Reminders):
 
     # --- изменения -----------------------------------------------------------
 
+    def exam_links(self, added) -> None:
+        if not added or not self.enabled:
+            return
+        now = self.clock()
+        subs = [s for s in self._snapshot_subs() if s.get("changes") and not s.get("gone")]
+        lines_for = {}
+        for (day, _, title, _), event in added:
+            if day < now.date().isoformat():
+                continue
+            label = changes.day_label(dt.date.fromisoformat(day))
+            line = [day, f"Ссылка на экзамен · {label} {event['time']} · {title}"]
+            for recipient in event["audience"]:
+                lines = lines_for.setdefault(tuple(recipient.split(":", 1)), [])
+                if line not in lines:
+                    lines.append(line)
+        keys = {(s["kind"], s["id"]) for s in subs}
+        self._send_changes(subs, {k: v for k, v in lines_for.items() if k in keys}, now.date())
+
     def after_refresh(self, before, before_teachers, snapshot, teachers, today: dt.date) -> None:
         """Снимок обновился — сравнить сегодня и завтра у каждого, кто подписан."""
         if not self.enabled or before is None or settings.freeze:
@@ -319,7 +345,10 @@ class Push(Delivery, Quiet, Reminders):
                          if not any(f"({n}" in x[1] or f", {n}" in x[1] for n in suspects["names"])]
             if lines:
                 lines_for[key] = lines
-        if not lines_for:
+        self._send_changes(subs, lines_for, today)
+
+    def _send_changes(self, subs, lines_for, today):
+        if not subs or not lines_for:
             return
         if quiet_hours(self.clock()):
             self._hold(lines_for)

@@ -25,13 +25,15 @@ class CompactViewTest {
     }
 
     @Test
-    fun `разделитель стоит только на стыке воскресенья и понедельника`() {
+    fun `разделитель стоит перед понедельником после любого более раннего дня`() {
         assertTrue(startsNextWeek("2026-11-22", "2026-11-23"))
+        assertTrue(startsNextWeek("2026-11-21", "2026-11-23"))
+        assertTrue(startsNextWeek("2026-11-16", "2026-11-23"))
         assertFalse(startsNextWeek("2026-11-23", "2026-11-24"))
-        assertFalse(startsNextWeek("2026-11-21", "2026-11-23"))
+        assertFalse(startsNextWeek("2026-11-23", "2026-11-23"))
+        assertFalse(startsNextWeek("2026-11-24", "2026-11-23"))
         assertFalse(startsNextWeek(null, "2026-11-23"))
         assertFalse(startsNextWeek("2026-11-22", null))
-        // С пропуском дней (воскресенья в листе не бывает) разделитель не выдумываем.
         assertFalse(startsNextWeek("2026-11-21", "2026-11-24"))
     }
 }

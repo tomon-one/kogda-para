@@ -55,7 +55,7 @@ import ru.whensclass.widget.collegeToday
 
 /** Дни расписания списком. Общий для «Студентам» и «Преподавателям»: у преподавателя вместо его имени стоит группа. */
 @Composable
-fun ScheduleDays(
+internal fun ScheduleDays(
     schedule: ScheduleDto,
     today: LocalDate,
     modifier: Modifier = Modifier,
@@ -63,8 +63,8 @@ fun ScheduleDays(
     startKey: Int = 0,
     /** Строкой перед днём, на котором список открылся, — например, плашки, когда шапке тесно. */
     header: (@Composable () -> Unit)? = null,
-    /** Подписи выбранных групп у пар: названиями или номерами. */
-    groupsByName: Boolean = true,
+    comparison: ScheduleComparison? = null,
+    groupPicker: (@Composable () -> Unit)? = null,
     /** Как показывать названия предметов: короткие от службы или свои. */
     subjects: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
     /** Полоска дней недели над списком ([WeekStrip]) — у своего расписания. */
@@ -84,7 +84,7 @@ fun ScheduleDays(
     compact: Boolean? = null,
 ) {
     val now = clock ?: rememberNow(schedule.bellsOn(collegeToday()))
-    val days = remember(schedule) { daysWithGaps(schedule) }
+    val days = remember(schedule, comparison) { comparison?.days?.takeIf { it.isNotEmpty() } ?: daysWithGaps(schedule) }
     val tight = compactView(
         choice = compact,
         widthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp /
@@ -218,7 +218,9 @@ fun ScheduleDays(
     }
 
     // «Стекло»: список уходит под полоску дней, и она размывает то, что под ней.
-    val glass = weekStrip && MaterialTheme.colorScheme.background.alpha < 1f && !rememberPowerSave()
+    val canBlur = weekStrip && !rememberPowerSave()
+    val defaultAmount = rememberUpdatedState(if (MaterialTheme.colorScheme.background.alpha < 1f) 1f else 0f)
+    val glassAmount = LocalGlassAmount.current ?: defaultAmount
     val blurLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
     val darkGlass = MaterialTheme.colorScheme.isDark
     val screen = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
@@ -226,8 +228,8 @@ fun ScheduleDays(
     // Сколько от верха списка до верха экрана: на столько список вытянут под вкладки и шапку.
     // Только растёт: когда ряд вкладок уезжает, вытянутый край не должен отставать на кадр.
     var reach by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    val source = remember(blurLayer, listState, darkGlass, screen, tabsBottom) {
-        GlassSource(blurLayer, darkGlass, androidx.compose.ui.geometry.Size(screen.width.toFloat(), screen.height.toFloat()), tabsBottom) {
+    val source = remember(blurLayer, listState, darkGlass, screen, tabsBottom, glassAmount) {
+        GlassSource(blurLayer, darkGlass, androidx.compose.ui.geometry.Size(screen.width.toFloat(), screen.height.toFloat()), tabsBottom, glassAmount) {
             listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
         }
     }
@@ -248,7 +250,7 @@ fun ScheduleDays(
     val strip: @Composable (Modifier) -> Unit = { stripModifier ->
         WeekStrip(
             modifier = stripModifier.nestedScroll(stripConnection, stripScroll),
-            glass = if (glass) source else null,
+            glass = source.takeIf { canBlur },
             // Лямбдой: день читается внутри полоски, и при листании перерисовывается только она.
             shownDay = { (picked ?: shownDay)?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: today },
             today = today,
@@ -271,6 +273,7 @@ fun ScheduleDays(
                 }
             },
             onDrag = drag,
+            hasPicker = groupPicker != null,
         )
     }
     val daySpacing = if (tight) 8.dp else 12.dp
@@ -289,7 +292,7 @@ fun ScheduleDays(
         verticalArrangement = Arrangement.spacedBy(daySpacing),
     ) {
         days.forEachIndexed { index, day ->
-            val shareSlot = onImage?.let { dayShareSlot(schedule, day) }
+            val shareSlot = if (comparison == null && onImage != null) dayShareSlot(schedule, day) else null
             if (header != null && index == rows.headerAt) item(key = "header") { header() }
             item(key = day.date) {
             // На стыке недель — тихая строка: искать понедельник глазами не надо.
@@ -297,9 +300,10 @@ fun ScheduleDays(
             Column {
             if (weekBreak) NextWeekMark(daySpacing)
             Box(modifier = Modifier.appear(appearing.value, rows.of(index) - firstAtStart)) {
-            DayCard(
+            if (comparison != null) ComparisonDay(day, comparison, now, subjects, onImage, compact = tight)
+            else DayCard(
                 day, schedule.bellsOf(day), now, teacher = schedule.isTeacher,
-                groups = schedule.groupNames, groupsByName = groupsByName, subjects = subjects,
+                groups = schedule.groupNames, subjects = subjects,
                 freePairStart = startsFreePair(day.date, days, schedule.groupNames),
                 idle = idle,
                 onImage = if (onImage != null && shareSlot != null) ({ onImage(day, shareSlot) }) else null,
@@ -312,16 +316,10 @@ fun ScheduleDays(
         }
     }
     }
-    if (glass) {
+    if (weekStrip || groupPicker != null) {
         Box(modifier = modifier.fillMaxSize()) {
             val density = androidx.compose.ui.platform.LocalDensity.current
-            val under = if (tabsBottom == null) {
-                // Не под шапкой (открытое расписание): над полоской отступ, и в нём уходящая под
-                // полоску пара была бы видна чётко.
-                Modifier.drawWithContent {
-                    clipRect(top = STRIP_TOP.toPx()) { this@drawWithContent.drawContent() }
-                }
-            } else {
+            val under = if (tabsBottom == null) Modifier else {
                 // Строки стоят там же, где без этого: на сколько список вытянут
                 // вверх, на столько больше отступ над первой строкой.
                 Modifier
@@ -332,14 +330,20 @@ fun ScheduleDays(
                         layout(placeable.width, constraints.maxHeight) { placeable.place(0, -reach) }
                     }
             }
-            list(Modifier.fillMaxSize().then(under).glassSource(source), with(density) { (stripHeight + reach).toDp() })
-            strip(Modifier.onSizeChanged { stripHeight = it.height })
+            val cover = if (canBlur) Modifier.glassSource(source) { (stripHeight + reach).toFloat() }
+            else Modifier.drawWithContent {
+                clipRect(top = (stripHeight + reach).toFloat()) { this@drawWithContent.drawContent() }
+            }
+            list(Modifier.fillMaxSize().then(under).then(cover), with(density) { (stripHeight + reach).toDp() })
+            Column(Modifier.onSizeChanged { stripHeight = it.height }) {
+                if (weekStrip) strip(Modifier)
+                if (groupPicker != null) {
+                    Column(Modifier.background(MaterialTheme.colorScheme.background)) { groupPicker() }
+                }
+            }
         }
     } else {
-        Column(modifier = modifier.fillMaxSize()) {
-            if (weekStrip) strip(Modifier)
-            list(Modifier.weight(1f), 0.dp)
-        }
+        list(modifier.fillMaxSize(), 0.dp)
     }
 }
 

@@ -21,8 +21,8 @@ android {
         targetSdk = 37
         // Правила имени — в docs/versions.md. versionCode просто растёт: по нему приложение узнаёт
         // о новой сборке на сервере.
-        versionCode = 15
-        versionName = "r-Голец.1.3.0"
+        versionCode = 16
+        versionName = "r-Голец.1.3.1"
     }
     // Tested-сборка (docs/versions.md, «Tested»): отдельное приложение рядом с основным, на нём
     // автор проверяет новое до выкладки. Номер — versionCode × 100 + TESTED_TRY, имя —
@@ -31,13 +31,12 @@ android {
 
     signingConfigs {
         create("release") {
-            // Ключ и пароли лежат вне репозитория (~/WhensClass-keys на линуксе, C:/WhensClass-keys
-            // на Windows). Потерять ключ нельзя: с другим обновление не встанет поверх
-            // установленного.
+            // Каталог с ключом исключён из Git. Для обновлений нужна прежняя подпись.
             val keysDir = listOf(
+                rootDir.parentFile.resolve(".local/keys"),
                 File(System.getProperty("user.home"), "WhensClass-keys"),
                 File("C:/WhensClass-keys"),
-            ).firstOrNull { it.isDirectory } ?: File("C:/WhensClass-keys")
+            ).firstOrNull { it.resolve("keystore.properties").isFile } ?: File("C:/WhensClass-keys")
             val props = gradleLocalProperties(keysDir, "keystore.properties")
             val store = props.getProperty("storeFile")
             if (store != null) {
@@ -125,7 +124,7 @@ kotlin {
 }
 
 /** Попытка tested-сборки; см. комментарий у versionCode. */
-val TESTED_TRY = 14
+val TESTED_TRY = 18
 
 androidComponents {
     onVariants(selector().withBuildType("candidate")) { variant ->

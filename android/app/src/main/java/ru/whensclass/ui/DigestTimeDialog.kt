@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -45,29 +44,6 @@ private val DIGEST_QUICK = listOf(17, 18, 19, 20, 21, 22).map { it * 60 }
 /** «20:00» из минуты дня. */
 internal fun clockText(minutes: Int): String =
     "%02d:%02d".format(minutes / 60, minutes % 60)
-
-/** Строка «Во сколько» — как «За сколько предупредить» у напоминаний. */
-@Composable
-internal fun DigestRow(current: Int, onOpen: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            "Во сколько",
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f).padding(end = 8.dp),
-        )
-        ActionButton(
-            label = clockText(current),
-            onClick = onOpen,
-            modifier = Modifier.width(ROW_BUTTON),
-            top = 0.dp,
-            side = 8.dp,
-            spoken = "Вечерняя сводка в ${clockText(current)}. Изменить",
-        )
-    }
-}
 
 /**
  * Окно времени сводки: быстрые вечера и своё «ЧЧ:ММ». Границы те же, что у службы

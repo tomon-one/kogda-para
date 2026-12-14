@@ -85,6 +85,16 @@ def test_window_across_the_edge_takes_the_next_from_memory(tmp_path, index, reso
     assert titles(window) == [CURRENT[0], NEXT[0]]
 
 
+def test_all_known_sheets_through_the_requested_edge(tmp_path, index, resolves):
+    first = ("первый", "2026-09-07", "2026-09-08")
+    second = ("второй", "2026-09-09", "2026-09-10")
+    third = ("третий", "2026-09-11", "2026-09-14")
+    later = ("за окном", "2026-09-15", "2026-09-26")
+    index(first, second, third, later)
+    resolves([first])
+    assert titles(si.resolve_window(MONDAY, 8, tmp_path)) == ["первый", "второй", "третий"]
+
+
 def test_unknown_next_sheet_is_not_searched_without_deep(tmp_path, index, resolves):
     """Следующего в памяти нет — в сеть без просьбы не лезем.
 

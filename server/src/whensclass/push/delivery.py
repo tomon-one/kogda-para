@@ -72,6 +72,12 @@ class Delivery:
         if self.vapid is None:
             return
         sub = job.sub
+        if attempt:
+            with self._lock:
+                current = self._subs.get(sub["endpoint"])
+                fields = ("kind", "id", "changes", "remind", "digest", "site", "p256dh", "auth", "extras")
+                if current is None or any(current.get(key) != sub.get(key) for key in fields):
+                    return
         kind = job.message["notification"]["data"]["t"]
         if job.deadline is not None and time.time() >= job.deadline:
             # Очередь продержала напоминание до начала пары — оно уже не нужно.
@@ -100,7 +106,7 @@ class Delivery:
         if result.status < 300:
             self._succeeded(sub)
             return
-        said = f"{result.status}" + (f" {result.reason}" if result.reason else "")
+        said = str(result.status)
         if result.status in webpush.GONE or result.reason == "VapidPkHashMismatch":
             # Подписки нет или она под другим ключом — слать дальше незачем;
             # страница при открытии подпишется заново.

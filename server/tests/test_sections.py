@@ -1,13 +1,35 @@
 """Дни под повторным заголовком с другой раскладкой: запасной разбор, подгруппы."""
 
+from datetime import date
+
 import pytest
 from test_parser import _columnar_header
 
-from whensclass.domain.models import a1_column
+from whensclass.domain.models import Lesson, a1_column
 from whensclass.parser.csv_schedule import FIXTURE, parse_sheet
 from whensclass.parser.dates import _parse_date
 from whensclass.parser.export import collapse_export, read_csv
 from whensclass.parser.groups import group_id, split_group_names
+from whensclass.parser.sections import _Doubt, _teachers_verdict
+from whensclass.parser.teacher_sheet import TeacherPair
+
+
+@pytest.mark.parametrize(
+    ("confirmed", "wrong_match", "expected"),
+    [(23, False, "section"), (20, False, ""), (23, True, "")],
+)
+def test_короткий_день_сверяется_с_листом_преподавателей(confirmed, wrong_match, expected):
+    names = [f"ТЕСТ-{index}" for index in range(31)]
+    main = {group_id(name): [Lesson(1, "Рисунок")] for name in names}
+    section = {group_id(name): [Lesson(1, "Физика")] for name in names}
+    if wrong_match:
+        main[group_id(names[0])] = [Lesson(1, "Физика", room="999")]
+    doubt = _Doubt(columns={}, why="", by_main=main, by_section=section)
+    evidence = [
+        TeacherPair("Тестов Т. Т.", date(2026, 12, 26), 1, "Физика", "101", name)
+        for name in names[:confirmed]
+    ]
+    assert _teachers_verdict(doubt, evidence) == expected
 
 
 def _week_from_another_template(fixture_csv, days: int):

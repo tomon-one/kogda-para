@@ -1,6 +1,9 @@
 """Поведение API: условные запросы, отсутствующие данные, границы дат."""
 
 import datetime as dt
+import gzip
+import json
+import random
 
 import pytest
 from fastapi import FastAPI
@@ -24,6 +27,9 @@ class FakeStore:
     def known_teacher(self, teacher_id):
         return self.known.get(teacher_id)
 
+    def read_view(self, include_teachers=False):
+        return self.snapshot, self.generated, self.teachers if include_teachers else None
+
 
 class FakeRefresher:
     status = "ok"
@@ -39,8 +45,10 @@ class FakeRefresher:
 def today_inside_the_fixture(monkeypatch):
     """Фикстура покрывает 02.09–12.09; «сегодня» для /healthz — вторник внутри."""
     from whensclass.api import routes
+    from whensclass.storage import snapshot_store
 
     monkeypatch.setattr(routes, "_today", lambda: dt.date(2026, 9, 8))
+    monkeypatch.setattr(snapshot_store, "_today", routes._today)
 
 
 @pytest.fixture(scope="module")
@@ -116,6 +124,44 @@ def test_meta_and_health(client):
     assert meta["status"] == "ok"
     assert meta["cov"] == ["2026-09-02", "2026-09-12"]
     assert client.get("/healthz").status_code == 200
+
+
+def test_health_reports_known_gaps_without_hiding_other_unread_days(fixture_csv, monkeypatch):
+    from whensclass.config import settings
+
+    monkeypatch.setattr(settings, "quiet_groups", ("isp-924-2",))
+    today = dt.date(2026, 9, 8)
+    tomorrow = today + dt.timedelta(days=1)
+    snapshot = parse_csv(fixture_csv, "расписание групп 01.-05.09", FIXTURE)
+    snapshot.unread = {
+        "isp-924-2": {today: True},
+        "bp-1126": {today - dt.timedelta(days=1): True},
+    }
+    app = FastAPI()
+    app.include_router(router)
+    app.state.store = FakeStore(snapshot)
+    app.state.refresher = FakeRefresher()
+    client = TestClient(app)
+
+    health = client.get("/healthz")
+    assert health.status_code == client.head("/healthz").status_code == 200
+    assert health.json() == {
+        "ok": True, "status": "ok",
+        "note": "не прочитаны дни известных групп: 08.09: ИСП-924/2",
+    }
+    meta = client.get("/v1/meta").json()
+    assert (meta["status"], meta["refresh"]) == ("stale", "ok")
+    schedule = client.get("/v1/schedule/isp-924-2?from=2026-09-08&days=1&marks=1").json()
+    assert schedule["days"][0]["un"] == "kept"
+
+    snapshot.unread["bp-1126"][tomorrow] = False
+    health = client.get("/healthz")
+    assert health.status_code == 503
+    assert health.json() == {
+        "ok": False, "status": "stale", "reason": "не прочитаны дни: 09.09: БП-1126",
+    }
+    app.state.refresher.status = "stale"
+    assert client.get("/healthz").json()["reason"] == "не обновляется: stale"
 
 
 def test_health_is_503_when_stale_or_today_is_uncovered(fixture_csv, monkeypatch):
@@ -209,6 +255,22 @@ def test_tested_channel_has_its_own_release(client, monkeypatch):
     assert client.get("/v1/app?channel=tested").json()["versionCode"] == 401
     assert client.get("/v1/app?channel=beta").status_code == 404
     assert asked == ["main", "tested"]
+
+
+def test_seen_teacher_expires_with_no_new_snapshot(tmp_path, monkeypatch):
+    from whensclass.storage import snapshot_store
+
+    (tmp_path / "teachers_seen.json").write_text(json.dumps({
+        "a": {"name": "Имя", "seen": "2026-09-08"},
+        "b": {"name": "Другое имя", "seen": "не дата"},
+    }))
+    store = snapshot_store.SnapshotStore(tmp_path)
+    today = dt.date(2026, 9, 8) + dt.timedelta(days=60)
+    monkeypatch.setattr(snapshot_store, "_today", lambda: today)
+    assert store.known_teacher("a") == "Имя"
+    assert store.known_teacher("b") is None
+    today += dt.timedelta(days=1)
+    assert store.known_teacher("a") is None
 
 
 def test_teacher_without_lessons_this_sheet_is_not_gone(tmp_path, fixture_csv):
@@ -348,7 +410,8 @@ def test_routes_cut_the_unpublished_tail_by_today(monkeypatch):
     assert teacher["cov"] == ["2026-09-21", "2026-09-26"]
 
 
-def test_broken_snapshot_on_disk_falls_back_to_the_previous(tmp_path, fixture_csv):
+@pytest.mark.parametrize("broken", ["{обрыв записи", "[]"])
+def test_broken_snapshot_on_disk_falls_back_to_the_previous(tmp_path, fixture_csv, broken):
     """Испорчен основной снимок — поднимается прежний, snapshot.prev.json."""
     from whensclass.storage.snapshot_store import SnapshotStore
 
@@ -357,7 +420,7 @@ def test_broken_snapshot_on_disk_falls_back_to_the_previous(tmp_path, fixture_cs
     generated = dt.datetime(2026, 9, 7, 3, 32, tzinfo=dt.UTC)
     store.put(snapshot, generated)
     store.put(snapshot, generated + dt.timedelta(minutes=20))
-    (tmp_path / "snapshot.json").write_text("{обрыв записи", "utf-8")
+    (tmp_path / "snapshot.json").write_text(broken, "utf-8")
     again = SnapshotStore(tmp_path)
     assert again.load() is True and again.generated == generated
 
@@ -446,3 +509,66 @@ def test_rooms_tell_how_many_groups_do_not_have_the_day_yet(fixture_csv, monkeyp
     client = TestClient(app)
     assert client.get("/v1/rooms?date=2026-09-10").json()["unpublished"] == 2
     assert "unpublished" not in client.get("/v1/rooms?date=2026-09-04").json()
+
+
+def test_home_gzip_preserves_schedule_and_notice_without_duplicate_fields(client, tmp_path, monkeypatch):
+    from whensclass.api import home
+
+    monkeypatch.setattr(home, "state_dir", lambda: tmp_path)
+    notice = tmp_path / "notice.json"
+    until = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
+    notice.write_text(json.dumps({"text": "Вход со двора", "until": until.isoformat()}))
+    path = "/v2/home/isp-924-2?from=2026-09-07&days=7"
+    with client.stream("GET", path, headers={"Accept-Encoding": "gzip"}) as response:
+        assert response.status_code == 200 and response.headers["Content-Encoding"] == "gzip"
+        wire = b"".join(response.iter_raw())
+        assert len(wire) <= 14_000
+        body = json.loads(gzip.decompress(wire))
+        tag = response.headers["ETag"]
+    v1 = client.get("/v1/schedule/isp-924-2?from=2026-09-07&days=7&marks=1").json()
+    assert body["meta"]["gen"] == v1["gen"]
+    assert "gen" not in body["schedule"] and "v" not in body["schedule"]
+    assert body["schedule"]["days"] == v1["days"]
+    assert body["notice"]["text"] == "Вход со двора"
+    assert client.get("/v1/meta").json()["notice"] == body["notice"]
+    unchanged = client.get(path, headers={"If-None-Match": tag})
+    assert unchanged.status_code == 304 and unchanged.content == b""
+    notice.write_text(json.dumps({"text": "Вход со двора", "until": dt.datetime.now(dt.UTC).isoformat()}))
+    changed = client.get(path, headers={"If-None-Match": tag})
+    assert changed.status_code == 200 and changed.json()["notice"] is None
+
+
+def test_home_splits_at_wire_limit_and_checks_revision(client, monkeypatch):
+    from whensclass.api import home
+
+    start = dt.date(2026, 9, 7)
+    rng = random.Random(1)
+    data = [
+        {"d": (start + dt.timedelta(days=i)).isoformat(),
+         "l": [{"n": 1, "s": rng.randbytes(9300).hex()}]}
+        for i in range(3)
+    ]
+
+    def presentation(_request, _snapshot, _group, first, days, *_args, **_kwargs):
+        end = first + dt.timedelta(days=days)
+        return {"g": "isp-924-2", "gn": "ИСП-924/2",
+                "days": [day for day in data if first.isoformat() <= day["d"] < end.isoformat()]}
+
+    monkeypatch.setattr(home, "group_schedule", presentation)
+    path = "/v2/home/isp-924-2"
+    params = {"from": start.isoformat(), "days": 3}
+    received = []
+    for _ in range(3):
+        with client.stream("GET", path, params=params, headers={"Accept-Encoding": "gzip"}) as response:
+            assert response.status_code == 200
+            wire = b"".join(response.iter_raw())
+        assert len(wire) <= 14_000
+        body = json.loads(gzip.decompress(wire))
+        assert len(body["schedule"]["days"]) == 1
+        received.extend(body["schedule"]["days"])
+        params = body.get("next")
+    assert params is None and received == data
+    refused = client.get(path, params={"from": start.isoformat(), "rev": "outdated"})
+    assert refused.status_code == 409
+    no_gzip = client.get(path, params={"from": start.isoformat()}, headers={"Accept-Encoding": "gzip;q=0"})
+    assert no_gzip.status_code == 413

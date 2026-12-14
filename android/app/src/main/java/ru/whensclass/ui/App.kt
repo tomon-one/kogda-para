@@ -1,9 +1,10 @@
 package ru.whensclass.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -15,12 +16,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -29,27 +30,19 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.withStateAtLeast
 import ru.whensclass.AppContainer
 import ru.whensclass.data.sheetLink
 import ru.whensclass.data.addExtraGroups
-import ru.whensclass.data.cachedGroups
-import ru.whensclass.data.cachedTeachers
-import ru.whensclass.data.freshGroups
-import ru.whensclass.data.freshTeachers
-import ru.whensclass.data.followRenamedPins
 import ru.whensclass.data.rooms
+import ru.whensclass.data.exams
 import ru.whensclass.data.retakes
 import ru.whensclass.data.teacherSchedule
 import ru.whensclass.data.groupSchedule
-import ru.whensclass.data.selectGroup
-import ru.whensclass.data.selectSelfAsTeacher
+import ru.whensclass.data.select
 import ru.whensclass.data.removeExtraGroup
 import ru.whensclass.data.DEFAULT_NOTIFY_BEFORE
 import ru.whensclass.data.GroupDto
-import ru.whensclass.data.MAX_GROUPS
 import ru.whensclass.data.subgroupsOf
 import ru.whensclass.data.RefreshResult
 import ru.whensclass.data.setNotifyChanges
@@ -70,6 +63,7 @@ internal enum class Screen { WELCOME, GROUPS, TODAY, SETTINGS, SUBJECTS }
 internal fun App(
     startDay: String? = null,
     openUpdate: Boolean = false,
+    openExams: Boolean = false,
     openSeq: Int = 0,
     exactAlarms: Boolean = false,
     notifications: Boolean = true,
@@ -85,25 +79,23 @@ internal fun App(
     val groupName by container.store.groupName.collectAsState(initial = null)
     val groupId by container.store.groupId.collectAsState(initial = null)
     val extraGroups by container.repository.extraGroups.collectAsState(initial = emptyList())
-    val groupsByName by container.store.groupsByName.collectAsState(initial = true)
     val shortSubjects by container.store.shortSubjects.collectAsState(initial = false)
     val subjectShorts by container.store.subjectShorts.collectAsState(initial = emptyMap())
-    val subjectCatalog by container.store.subjectCatalog.collectAsState(initial = emptyMap())
-    val subjects = ru.whensclass.data.SubjectNames(shortSubjects, subjectShorts)
+    val subjects = remember(shortSubjects, subjectShorts) { ru.whensclass.data.SubjectNames(shortSubjects, subjectShorts) }
     // Пока не прочитано — считаем увиденной: плашка не мигает при каждом запуске.
     val channelSeen by container.store.channelSeen.collectAsState(initial = true)
     val schedule by container.repository.schedule.collectAsState(initial = null)
-    // Для экрана — вместе с парами остальных групп; виджеты и напоминания — по своему расписанию.
-    val shownSchedule by container.repository.shownSchedule.collectAsState(initial = null)
+    val extraSchedules by container.repository.comparisonSchedules.collectAsState(initial = emptyMap())
     val fetchedAt by container.repository.fetchedAt.collectAsState(initial = 0L)
     val storedTheme by container.store.theme.collectAsState(initial = "system")
+    val settingsPage by container.store.settingsPage.collectAsState(initial = null)
+    val comparisonGroup by container.store.comparisonGroup.collectAsState(initial = null)
     // Null — ещё не прочитано: первый кадр иначе мелькал бы обычной тёмной.
-    val glowStored by container.store.glow.collectAsState(initial = null)
-    val glow = glowStored == true
+    val effects by container.store.themeEffects.collectAsState(initial = null)
+    val glow = effects?.glass == true
     // «Vice» действует только до срока: флаг в хранилище остаётся, даже когда тема уже не работает.
-    val viceStored by container.store.vice.collectAsState(initial = null)
-    val vice = viceActive(viceStored == true, ru.whensclass.widget.collegeToday())
-    // «Стекло» не работает, пока включён «Vice»; свой выбор оно при этом не теряет.
+    val vice = viceActive(effects?.vice == true, ru.whensclass.widget.collegeToday())
+    // В старых настройках могли остаться включены оба эффекта.
     val glass = glow && !vice
     val rowStays by container.store.rowStays.collectAsState(initial = false)
     val compact by container.store.compact.collectAsState(initial = null)
@@ -122,6 +114,7 @@ internal fun App(
     val tableUrl by container.store.sourceUrl.collectAsState(initial = null)
     val serverSince by container.store.serverSince.collectAsState(initial = null)
     val serverChecked by container.store.serverChecked.collectAsState(initial = null)
+    val serverNotice by container.store.serverNotice.collectAsState(initial = null)
     val digestMinutes by container.store.digestMinutes.collectAsState(initial = 0)
     val gone by container.store.gone.collectAsState(initial = false)
     val notFoundPending by container.store.notFoundPending.collectAsState(initial = false)
@@ -150,6 +143,10 @@ internal fun App(
     }
     // Списки и пересдачи держим здесь, чтобы не перезагружать на каждое переключение вкладки.
     val lists = rememberListsUi(container, screen)
+    val exams by container.repository.examSchedule.collectAsState()
+    LaunchedEffect(screen, ScreenClock.resumes) {
+        if (screen == Screen.TODAY) container.repository.exams()
+    }
     val rt = rememberRetakesUi(container, screen)
     val roomsMemory = remember { RoomsMemory() }
     // Какой список показывать на экране выбора: null — по текущей роли.
@@ -260,7 +257,7 @@ internal fun App(
         ThemeChoice.SYSTEM -> isSystemInDarkTheme()
     }
 
-    val scheme = when {
+    val targetScheme = when {
         vice && dark -> ViceDarkScheme
         vice -> ViceLightScheme
         glass && dark -> GlassDarkScheme
@@ -268,19 +265,34 @@ internal fun App(
         dark -> DarkScheme
         else -> LightScheme
     }
+    val appearance = updateTransition(targetScheme, label = "appearance")
+    val scheme = appearance.animatedScheme()
+    val glassAmount = appearance.animateFloat(transitionSpec = { tween(APPEARANCE_MILLIS) }) {
+        if (it === GlassDarkScheme || it === GlassLightScheme) 1f else 0f
+    }
+    val viceLevel by appearance.animateFloat(transitionSpec = { tween(APPEARANCE_MILLIS) }) {
+        if (it === ViceDarkScheme || it === ViceLightScheme) 1f else 0f
+    }
+    val backdrop by appearance.paletteColor {
+        if (it.background == androidx.compose.ui.graphics.Color.Transparent) glassBase(it.isDark) else it.background
+    }
+    val tile by appearance.paletteColor { it.tile }
+    val divider by appearance.paletteColor { it.divider }
     ApplyDarkTheme(dark, scheme)
+    CompositionLocalProvider(LocalGlassAmount provides glassAmount, LocalTile provides tile, LocalDivider provides divider) {
     MaterialTheme(colorScheme = scheme) {
         Surface(
-            // Закат «Vice» рисуется под карточками: у схемы непрозрачный фон, и Surface закрыл бы его.
-            modifier = when {
-                glass -> Modifier.fillMaxSize().drawBehind { glowBackdrop(dark) }
-                vice -> Modifier.fillMaxSize().drawBehind { viceBackdrop(dark) }
-                else -> Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().drawBehind {
+                drawRect(backdrop)
+                val glassLevel = glassAmount.value
+                if (glassLevel > 0f) glowBackdrop(dark, glassLevel, drawBase = false)
+                if (viceLevel > 0f) viceBackdrop(dark, viceLevel)
             },
-            color = if (vice) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.background,
+            color = androidx.compose.ui.graphics.Color.Transparent,
+            contentColor = scheme.onBackground,
         ) {
             // Пустой фон, пока настройки читаются с диска: иначе мелькнёт чужой экран.
-            if (!loaded || glowStored == null || viceStored == null) return@Surface
+            if (!loaded || effects == null) return@Surface
             val screenStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
             // Экраны сменяются со сдвигом (вглубь — справа налево, назад — наоборот): резкая
@@ -345,7 +357,7 @@ internal fun App(
                             },
                             onSwitchRole = { pickTeacher = false },
                             onPick = { teacher ->
-                                afterPick { container.repository.selectSelfAsTeacher(teacher) }
+                                afterPick { container.repository.select(teacher, teacher = true) }
                             },
                         )
                     } else {
@@ -362,16 +374,18 @@ internal fun App(
                             },
                             onSwitchRole = { pickTeacher = true },
                             onPick = { group: GroupDto ->
-                                afterPick { container.repository.selectGroup(group) }
+                                afterPick { container.repository.select(group, teacher = false) }
                             },
                         )
                     }
 
                     Screen.SETTINGS -> SettingsScreen(
                         groupName = chosenName,
+                        settingsPage = settingsPage,
+                        onSettingsPage = { page -> scope.launch { container.store.setSettingsPage(page) } },
                         teacherMode = teacherMode,
                         theme = theme,
-                        glow = glow,
+                        glow = glass,
                         onGlow = { on -> scope.launch { container.store.setGlow(on) } },
                         vice = vice,
                         onVice = { on -> scope.launch { container.store.setVice(on) } },
@@ -453,8 +467,6 @@ internal fun App(
                             screen = Screen.GROUPS
                         },
                         extraGroups = extraGroups,
-                        groupsByName = groupsByName,
-                        onGroupsByName = { byName -> scope.launch { container.store.setGroupsByName(byName) } },
                         shortSubjects = shortSubjects,
                         onShortSubjects = { on ->
                             scope.launch {
@@ -465,10 +477,7 @@ internal fun App(
                             }
                         },
                         onSubjects = { screen = Screen.SUBJECTS },
-                        // Подгруппы своей группы, ещё не выбранные, — строками с «Добавить», сколько влезет.
-                        subgroups = groupName?.let { name -> subgroupsOf(name, lists.groups.orEmpty()) }.orEmpty()
-                            .filter { group -> extraGroups.none { it.id == group.id } }
-                            .take(MAX_GROUPS - 1 - extraGroups.size),
+                        subgroups = groupName?.let { name -> subgroupsOf(name, lists.groups.orEmpty()) }.orEmpty(),
                         onAddGroup = {
                             pickExtra = true
                             groupsFrom = Screen.SETTINGS
@@ -483,21 +492,23 @@ internal fun App(
                         onBack = { screen = Screen.TODAY },
                     )
 
-                    Screen.SUBJECTS -> SubjectsScreen(
-                        // Все выбранные группы, а не только своя: у предметов других групп тоже
-                        // бывает своё название.
-                        schedule = shownSchedule ?: schedule,
-                        names = subjects,
-                        catalog = subjectCatalog,
-                        onSave = { changes ->
-                            withContext(NonCancellable) {
-                                container.store.setSubjectShorts(changes)
-                                container.repository.redrawWidgets()
-                                LessonAlarms.reschedule(context)
-                            }
-                        },
-                        onBack = { screen = Screen.SETTINGS },
-                    )
+                    Screen.SUBJECTS -> {
+                        val catalog by container.store.subjectCatalog.collectAsState(
+                            initial = ru.whensclass.data.SubjectCatalog(),
+                        )
+                        SubjectsScreen(
+                            catalog = catalog,
+                            names = subjects,
+                            onSave = { changes ->
+                                withContext(NonCancellable) {
+                                    container.store.setSubjectShorts(changes)
+                                    container.repository.redrawWidgets()
+                                    LessonAlarms.reschedule(context)
+                                }
+                            },
+                            onBack = { screen = Screen.SETTINGS },
+                        )
+                    }
 
                     Screen.TODAY -> TodayScreen(
                         rowStays = rowStays,
@@ -506,6 +517,10 @@ internal fun App(
                         retakesFailed = rt.failed,
                         retakesAnswered = rt.answered,
                         onRetryRetakes = rt::retry,
+                        exams = exams,
+                        startExams = openExams,
+                        examRecipient = if (teacherMode) "teacher:$teacherId" else "group:$groupId",
+                        loadExams = { container.repository.exams() },
                         loadRooms = { container.repository.rooms(it) },
                         roomsMemory = roomsMemory,
                         startDay = startDay,
@@ -525,8 +540,13 @@ internal fun App(
                         onTogglePinnedTeacher = { id ->
                             scope.launch { container.store.togglePinnedTeacher(id) }
                         },
-                        schedule = shownSchedule,
-                        groupsByName = groupsByName,
+                        schedule = if (comparisonGroup == ALL_GROUPS && extraGroups.isNotEmpty() && !teacherMode)
+                            container.repository.shownSchedule.collectAsState(initial = schedule).value else schedule,
+                        ownSchedule = schedule,
+                        comparisonGroups = extraGroups,
+                        comparisonGroup = comparisonGroup,
+                        onComparisonGroup = { id -> scope.launch { container.store.setComparisonGroup(id) } },
+                        extraSchedules = extraSchedules,
                         subjects = subjects,
                         channelNotice = !channelSeen,
                         onChannelSeen = { scope.launch { container.store.setChannelSeen() } },
@@ -546,8 +566,9 @@ internal fun App(
                         sourceUrl = tableUrl,
                         serverSince = serverSince,
                         serverChecked = serverChecked,
+                        serverNotice = serverNotice,
                         // Показать нечего, сервер говорит «нет такой группы» — сразу «выбрать заново», как на сайте.
-                        gone = gone || (notFoundPending && shownSchedule == null),
+                        gone = gone || (notFoundPending && schedule == null),
                         onRepick = {
                             pickTeacher = teacherMode
                             pickExtra = false
@@ -570,5 +591,6 @@ internal fun App(
                 }
             }
         }
+    }
     }
 }

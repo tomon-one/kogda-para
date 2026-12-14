@@ -104,6 +104,9 @@ def test_far_from_is_422_not_500(fixture_csv, monkeypatch):
         generated = dt.datetime(2026, 9, 8, tzinfo=dt.UTC)
         teachers = None
 
+        def read_view(self):
+            return self.snapshot, self.generated, self.teachers
+
     class Ref:
         status, last_error, failing_since, checked_at = "ok", None, None, None
 
@@ -311,6 +314,79 @@ def test_holiday_and_day_cleared_everywhere_are_not_a_cut_day():
     gates._check_days_emptied(sheet(workday, 0), sheet(workday, 30), holiday, cleared_ok=lambda d: True)
     with pytest.raises(ChangedAgainstPrevious, match="у 29 групп из 30"):
         gates._check_days_emptied(sheet(workday, 0), sheet(workday, 29), holiday, cleared_ok=lambda d: True)
+
+
+@pytest.mark.parametrize(("state", "subject", "accepted"), [
+    ("practice", "Физика", True),
+    ("holidays", "Физика", True),
+    ("session", "Физика", True),
+    ("session", "Физика (экзамен)", False),
+    (None, "Физика", False),
+])
+def test_calendar_explains_only_the_marked_group_and_day(state, subject, accepted):
+    from whensclass.domain.models import ChangedAgainstPrevious, GroupRef, Lesson, Snapshot
+
+    day = dt.date(2026, 12, 14)
+    groups = [GroupRef(name=f"Г-{i}", id=f"g-{i}", column=4 * i) for i in range(30)]
+    schedule = {g.id: {day: [Lesson(number=1, subject=subject)]} for g in groups}
+    before = Snapshot("лист", groups=groups, dates=[day], schedule=schedule)
+    after = Snapshot("лист", groups=groups, dates=[day], schedule={
+        g.id: schedule[g.id] for g in groups[12:]
+    })
+    calendar = {"g-0": {day.isoformat(): state} if state else {}}
+    if accepted:
+        gates._check_days_emptied(before, after, day, calendar=calendar.get)
+    else:
+        with pytest.raises(ChangedAgainstPrevious, match="у 12 групп из 30"):
+            gates._check_days_emptied(before, after, day, calendar=calendar.get)
+
+    wrong_day = (day + dt.timedelta(days=1)).isoformat()
+    with pytest.raises(ChangedAgainstPrevious, match="у 12 групп из 30"):
+        gates._check_days_emptied(before, after, day, calendar={"g-0": {wrong_day: "practice"}}.get)
+
+
+@pytest.mark.parametrize("case", ["retyped", "erased", "contradiction", "sparse", "shifted"])
+def test_published_retyped_day_needs_independent_positive_matches(case):
+    from whensclass.domain.models import (
+        ChangedAgainstPrevious,
+        GroupRef,
+        Lesson,
+        SheetPlace,
+        Snapshot,
+    )
+    from whensclass.parser.teacher_sheet import TeacherPair
+    from whensclass.service.crosscheck import retyped_day_evidence
+
+    day = dt.date(2026, 12, 16)
+    groups = [GroupRef(name=f"Г-{i}", id=f"g-{i}", column=4 * i) for i in range(42)]
+    surviving = groups[12:]
+    subject = "Физика"
+    old_subject = subject if case == "erased" else "Математика"
+    before = Snapshot(
+        "лист", groups=groups, dates=[day], places={day: SheetPlace("17", 1)},
+        schedule={g.id: {day: [Lesson(n, old_subject) for n in (1, 2)]} for g in groups},
+    )
+    after = Snapshot(
+        "лист", groups=groups, dates=[day], places={day: SheetPlace("17", 3)},
+        schedule={g.id: {day: [Lesson(n, subject) for n in (1, 2)]} for g in surviving},
+    )
+    evidence = [
+        TeacherPair("Тестов Т. Т.", day, n, subject, "", g.name)
+        for g in surviving for n in (1, 2)
+    ]
+    if case == "contradiction":
+        evidence.append(TeacherPair("Тестов Т. Т.", day, 1, old_subject, "", groups[0].name))
+    if case == "sparse":
+        evidence = evidence[:10] * 6
+    old_row = "" if case == "shifted" else "16.12.2026"
+    rows = f"{old_row},\n17.12.2026,\n16.12.2026,\n"
+    confirm = retyped_day_evidence(before, after, {"17": rows}, lambda _: evidence)
+
+    if case == "retyped":
+        gates._check_days_emptied(before, after, day, confirm_retyped=confirm)
+    else:
+        with pytest.raises(ChangedAgainstPrevious, match="у 12 групп из 42"):
+            gates._check_days_emptied(before, after, day, confirm_retyped=confirm)
 
 
 def test_cleared_today_is_refused_and_a_week_of_days_waits_one_hour():

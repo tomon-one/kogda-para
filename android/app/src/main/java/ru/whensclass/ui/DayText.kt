@@ -72,14 +72,11 @@ internal fun daysWithGaps(schedule: ScheduleDto): List<DayDto> {
     return out
 }
 
-/**
- * Перед днём [date] в списке — строка «Следующая неделя»: стык воскресенья и понедельника. Считаем
- * по датам, а не по месту в списке: дни могут прийти с пропусками.
- */
+/** Перед понедельником, если в списке уже был более ранний день. */
 internal fun startsNextWeek(previous: String?, date: String?): Boolean {
     val prev = previous?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: return false
     val day = date?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: return false
-    return prev.dayOfWeek == DayOfWeek.SUNDAY && day == prev.plusDays(1)
+    return day > prev && day.dayOfWeek == DayOfWeek.MONDAY
 }
 
 /** Строка карточки «Сегодня» 2 апреля (как на сайте, `ui/days.js`). */
@@ -226,11 +223,7 @@ internal fun stateDayText(state: DayState): String =
  * День, которого в ответе нет, а по листу он есть (воскресенье, праздник). Не фраза свободного дня
  * — та утверждала бы, что колледж выложил день пустым, — а то же, что пишет виджет.
  */
-internal fun absentDay(date: String): String {
-    val day = runCatching { LocalDate.parse(date) }.getOrNull()
-    // Просто «Выходной»: «пар в этот день нет» повторяло бы его же.
-    return "Выходной"
-}
+internal fun absentDay(): String = "Выходной"
 
 /** Про будни, у которых пар не оказалось. Редкая новость, и хорошая. */
 private val FREE = listOf(

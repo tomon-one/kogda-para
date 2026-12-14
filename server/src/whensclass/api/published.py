@@ -58,12 +58,7 @@ def published(snapshot: Snapshot, today: date | None, counts: Filling | None = N
 
 def filling(snapshot: Snapshot) -> Filling:
     """(у скольких групп в дне есть пары; столько же у самого полного дня)."""
-    busy: Counter[date] = Counter()
-    for by_date in snapshot.schedule.values():
-        for day, lessons in by_date.items():
-            if lessons:
-                busy[day] += 1
-    return busy, max((busy[day] for day in snapshot.dates), default=0)
+    return snapshot.published_filling or snapshot.count_filling()
 
 
 def filled_until(snapshot: Snapshot) -> date | None:

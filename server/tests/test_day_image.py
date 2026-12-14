@@ -57,22 +57,33 @@ def _open(png: bytes) -> Image.Image:
     return image
 
 
-def test_картинка_дня_png_1080x1920(client):
+def test_картинка_дня_png_с_высотой_по_содержимому(client):
     response = client.get(f"/v1/day-image/isp-924-2/{DAY}.png")
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/png"
     assert response.headers["cache-control"] == "public, no-cache"
     image = _open(response.content)
-    assert image.size == (1080, 1920)
+    assert image.width == 1080
+    assert image.height > 1000
     # Не пустая: на чёрном фоне есть карточки и текст.
     assert image.convert("L").getextrema()[1] > 40
     assert len(image.convert("RGB").getcolors(maxcolors=10000)) > 3
 
 
+def test_невозможность_записать_кэш_сохраняет_png(client, monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError("test I/O failure")
+    monkeypatch.setattr(day_image.tempfile, "mkstemp", fail)
+    response = client.get(f"/v1/day-image/isp-924-2/{DAY}.png")
+    assert response.status_code == 200 and _open(response.content).width == 1080
+
+
 def test_пустой_день_тоже_картинка(client):
     response = client.get("/v1/day-image/isp-924-2/2026-09-12.png")
     assert response.status_code == 200
-    assert _open(response.content).size == (1080, 1920)
+    image = _open(response.content)
+    assert image.width == 1080
+    assert image.height < 500
 
 
 def test_повтор_по_etag_получает_304(client):
@@ -149,11 +160,10 @@ def test_кэш_лежит_в_state_dir(client, tmp_path):
     assert files[0].stat().st_size > 1000
 
 
-def test_рисует_семь_пар_и_длинный_предмет():
-    """Лишние пары — строкой «и ещё N», предмет обрезается, отмена видна."""
+def test_рисует_седьмую_пару_и_меняет_высоту_картинки():
     lessons = [
         {
-            "n": index % 6 + 1,
+            "n": index + 1,
             "s": "Очень длинное название предмета, которое не влезает в две строки целиком",
             "t": ["Тестов Т. Т."],
             "r": "101",
@@ -170,4 +180,14 @@ def test_рисует_семь_пар_и_длинный_предмет():
         "days": [{"d": "2026-09-08", "st": "session", "l": lessons}],
     }
     image = _open(day_image.render(payload, dt.date(2026, 9, 8)))
-    assert image.size == (1080, 1920)
+    payload["days"][0]["l"].pop()
+    six = _open(day_image.render(payload, dt.date(2026, 9, 8)))
+    payload["days"][0]["l"] = lessons[:1]
+    one = _open(day_image.render(payload, dt.date(2026, 9, 8)))
+    assert one.width == six.width == image.width == 1080
+    assert one.height < 700
+    assert image.height - six.height > 200
+
+
+def test_номер_пары_порядковый():
+    assert day_image._time_text({"n": 6}, {"6": ["17:40", "19:10"]}) == "6-я пара · 17:40–19:10"

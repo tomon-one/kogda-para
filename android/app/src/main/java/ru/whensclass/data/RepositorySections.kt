@@ -1,5 +1,7 @@
 package ru.whensclass.data
 
+import androidx.datastore.preferences.core.edit
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -33,6 +35,44 @@ internal suspend fun ScheduleRepository.rooms(date: String?): RoomsAnswer = with
     val code = (answer.exceptionOrNull() as? HttpFailure)?.code
     if (code == 426) markUnsupported()
     RoomsAnswer(answer.getOrNull(), missing = code == 404, answered = code != null)
+}
+
+internal suspend fun ScheduleRepository.exams(): ExamsDto? = withContext(Dispatchers.IO) {
+    examLock.withLock {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = examSchedule.value
+        val data = if (cached != null && now - examsFetchedAt < 30 * 60_000L) cached else {
+            loadList { api.exams() }?.also { examSchedule.value = it; examsFetchedAt = now }
+                ?: return@withLock cached
+        }
+        val clock = ru.whensclass.widget.collegeNow()
+        val today = clock.toLocalDate().toString()
+        choiceLock.withLock {
+            var notices = emptyList<String>()
+            store.context.dataStore.edit { prefs ->
+                if (prefs[KEY_NOTIFY_CHANGES] == "0") return@edit
+                val teacher = prefs[KEY_ROLE] == "teacher"
+                val id = prefs[if (teacher) KEY_TEACHER_ID else KEY_GROUP_ID] ?: return@edit
+                val recipient = (if (teacher) "teacher:" else "group:") + id
+                val previous = prefs[KEY_EXAM_LINKS]
+                if (previous != null && quietHours(clock)) return@edit
+                val links = mutableMapOf<String, String>()
+                for (row in data.rows.filter { it.date >= today }) {
+                    for (event in row.events.filter { recipient in it.audience }) {
+                        for (url in event.links) {
+                            val key = json.encodeToString(listOf(row.date, row.group, event.caption(event.title), url))
+                            val date = ru.whensclass.widget.formatDayDate(java.time.LocalDate.parse(row.date))
+                            links[key] = "$date ${event.time} · ${event.caption(event.title)}"
+                        }
+                    }
+                }
+                if (previous != null) notices = links.filterKeys { it !in previous }.values.distinct()
+                prefs[KEY_EXAM_LINKS] = links.keys.toSet()
+            }
+            if (notices.isNotEmpty()) ru.whensclass.notify.Notifications.examLinks(context, notices.joinToString("\n"))
+        }
+        data
+    }
 }
 
 /** Лист пересдач; body null — не пришёл: `answered` — сервер ответил ошибкой, иначе нет связи. */

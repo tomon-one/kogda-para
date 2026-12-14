@@ -339,11 +339,10 @@ def test_freeze_is_stale_at_once_without_touching_the_sheet(
     assert r.look_for_new_sheet() is False
 
 
-def test_recovery_with_a_failing_disk_still_closes_the_failure(
+def test_recovery_requires_a_durable_snapshot(
     tmp_path, sheet, sent, monkeypatch, fixture_csv
 ):
-    """Лист починили, а снимок не лёг на диск — сбой всё равно закрыт:
-    «починилось» уходит, и первый чих сети не даёт stale."""
+    """Новый снимок не публикуется и не рассылается до успешной записи."""
     store = SnapshotStore(tmp_path)
     r = Refresher(store, tmp_path)
     assert r.refresh(today=TODAY) is True
@@ -352,11 +351,16 @@ def test_recovery_with_a_failing_disk_still_closes_the_failure(
     def full(*args, **kwargs):
         raise OSError("места нет")
 
-    monkeypatch.setattr(store, "put", full)
+    previous = store.read_view()
+    on_update = []
+    r.on_update = lambda *args: on_update.append(args)
+    monkeypatch.setattr(store, "_write", full)
     sheet["text"] = cell_replace(fixture_csv, a_teacher(fixture_csv), "Смит А. А.")
-    assert r.refresh(today=TODAY, force=True) is True
-    assert r.status == "ok" and r.failing_since is None
-    assert any("снова обновляется" in m["message"] for m in sent)
+    assert r.refresh(today=TODAY, force=True) is False
+    assert r.status == "stale" and r.failing_since is not None
+    assert store.read_view() == previous
+    assert not on_update
+    assert not any("снова обновляется" in m["message"] for m in sent)
     assert any("не записался" in m["message"] for m in sent)
 
 
@@ -381,7 +385,7 @@ def test_disk_alert_window_survives_restart_and_recovery_is_told(
     fresh = SnapshotStore(tmp_path)
     healed = Refresher(fresh, tmp_path)
     assert healed.refresh(today=TODAY, force=True) is True
-    assert any("снова записывается" in m["message"] for m in sent)
+    assert any("снова обновляется" in m["message"] for m in sent)
 
 
 def test_network_grace_is_half_an_hour_by_the_clock(tmp_path, sent, fixture_csv):

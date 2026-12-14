@@ -47,6 +47,29 @@ def test_retry_once_after_retry_after(sending):
     assert push.count() == 1
 
 
+def test_unsubscribe_persists_before_ack_and_discards_retry(sending, monkeypatch):
+    push, answers, later = sending
+    sub = subscription.parse_subscription(_body())
+    push._subs[sub["endpoint"]] = sub
+    push._save()
+    with monkeypatch.context() as broken_disk:
+        def fail(*args):
+            raise OSError("test I/O failure")
+        broken_disk.setattr(service, "write_json", fail)
+        assert not push.unsubscribe(sub["endpoint"])
+        assert push.count() == 1
+        assert service.Push(push.path.parent, _vapid()).count() == 1
+    job = delivery.Job(sub, messages.message(sub, "changes", "т", "б"), 3600)
+    answers.append(webpush.Result(503))
+    push._send(job)
+    assert len(later) == 1
+    assert push.unsubscribe(sub["endpoint"])
+    assert service.Push(push.path.parent, _vapid()).count() == 0
+    answers.append(webpush.Result(201))
+    push._send(job, attempt=1)
+    assert answers == [webpush.Result(201)]
+
+
 def test_no_retry_after_the_lesson_started(sending):
     push, answers, later = sending
     sub = subscription.parse_subscription(_body())
@@ -180,7 +203,8 @@ def test_whole_service_failing_alarms_the_owner(sending, monkeypatch):
         push._send(delivery.Job(sub, messages.message(sub, "hello", "т", "б"), 60))
     push._checked -= service.CHECK_EVERY
     push._check(None, None, dt.date(2026, 9, 29), fresh=False)
-    assert said and said[0][0] == "push-apple" and "BadJwtToken" in said[0][1]
+    assert said and said[0][0] == "push-apple" and "403" in said[0][1]
+    assert "BadJwtToken" not in said[0][1]
 
 
 def test_changes_live_until_the_end_of_their_last_day():

@@ -47,11 +47,17 @@ object LessonAlarms {
         Digest.rescheduleNow(app)
         val minutes = store.notifyBeforeMinutes()
         cancelAll(app)
-        if (minutes <= 0) return
+        if (minutes <= 0) {
+            Notifications.lessonGone(app)
+            return
+        }
 
         val state = store.widgetState()
         // Группы больше нет в таблице — по прежнему снимку напоминать нельзя: пар, может, уже нет.
-        if (state.gone) return
+        if (state.gone || state.scheduleJson == null) {
+            Notifications.lessonGone(app)
+            return
+        }
         val schedule = ScheduleWidget.parse(state.scheduleJson) ?: return
         // Висит напоминание о паре, которую отменили или убрали, — снять: рядом с «отменили N пару»
         // оно звало бы на неё.
@@ -59,14 +65,8 @@ object LessonAlarms {
             if (!stillOn(schedule, key)) {
                 Notifications.lessonGone(app)
             } else {
-                // Ссылку на вебинар дописали, сменили или убрали после напоминания — «Войти» за ней.
-                val url = joinUrl(lessonsOf(schedule, key))
-                if (url != Notifications.shownLessonUrl(app)) Notifications.addJoin(app, url)
-                // Кабинет или преподавателя сменили — текст за ними.
-                val text = currentText(schedule, key, minutes, state.subjects)
-                if (text != null && text != Notifications.shownLessonText(app)) {
-                    Notifications.replaceLessonText(app, text)
-                }
+                Notifications.updateLesson(app, key, joinUrl(lessonsOf(schedule, key)),
+                    currentText(schedule, key, minutes, state.subjects))
             }
         }
         plan(schedule, minutes, names = state.subjects)

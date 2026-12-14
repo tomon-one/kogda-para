@@ -68,6 +68,37 @@ def test_day_with_its_own_times_differs_from_the_usual(fixture_csv):
     assert own_bells(snapshot, TODAY) is None
 
 
+def test_new_bells_and_seventh_lesson_are_published_for_one_day(fixture_csv):
+    times = [
+        "8.20 – 9.50", "10.00 – 11.30", "11.50 – 13.20",
+        "13.30 – 15.00", "15.20 – 16.50", "17.00 – 18.30",
+    ]
+    rows = read_csv(with_times(fixture_csv, SHORT_DAY, times))
+    next_day = SHORT_DAY + dt.timedelta(days=1)
+    insert_at = next(i for i, row in enumerate(rows) if row[0].startswith(f"{next_day:%d.%m.%Y}"))
+    group = next(
+        group for group in parse_csv(fixture_csv, "ф", FIXTURE).groups if group.id == "bp-1126"
+    )
+    lesson = ["", "7"] + [""] * (len(rows[insert_at]) - 2)
+    lesson[group.column] = "Рисунок"
+    rows[insert_at:insert_at] = [lesson, ["", "18.40 — 20.10"]]
+    csv_buffer = io.StringIO()
+    csv.writer(csv_buffer, lineterminator="\n").writerows(rows)
+
+    snapshot = parse_csv(csv_buffer.getvalue(), "ф", FIXTURE)
+    body = schedule_payload(snapshot, group.id, TODAY, 3, GEN, bells=BELLS, today=TODAY)
+    days = {day["d"]: day for day in body["days"]}
+    new_day = days[SHORT_DAY.isoformat()]
+    assert new_day["bl"] == {
+        "1": ["08:20", "09:50"], "2": ["10:00", "11:30"], "3": ["11:50", "13:20"],
+        "4": ["13:30", "15:00"], "5": ["15:20", "16:50"], "6": ["17:00", "18:30"],
+        "7": ["18:40", "20:10"],
+    }
+    assert {"n": 7, "s": "Рисунок"} in new_day["l"]
+    assert "bl" not in days[TODAY.isoformat()]
+    assert body["bells"] == BELLS
+
+
 def test_own_times_go_with_the_day_and_only_with_it(fixture_csv):
     snapshot = parse_csv(with_times(fixture_csv, SHORT_DAY, SHORT), "ф", FIXTURE)
     body = schedule_payload(snapshot, "bp-1126", TODAY, 7, GEN, bells=BELLS, today=TODAY)

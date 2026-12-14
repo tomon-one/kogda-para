@@ -1,0 +1,19 @@
+// Подключается к проверенной версии официальной библиотеки android/keyattestation.
+beforeProject { project ->
+    project.pluginManager.withPlugin('org.jetbrains.kotlin.jvm') {
+        def source = new File(project.findProperty('whensclassAttestation'))
+        project.kotlin.sourceSets.main.kotlin.srcDir(source)
+        project.tasks.register('installWhensClassVerifier', Sync) {
+            dependsOn project.tasks.named('jar')
+            into project.layout.buildDirectory.dir('whensclass-verifier')
+            from(source) {
+                include 'verify-android'
+                filePermissions { unix('0755') }
+            }
+            into('lib') {
+                from project.tasks.named('jar')
+                from project.configurations.runtimeClasspath
+            }
+        }
+    }
+}

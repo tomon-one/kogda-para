@@ -276,8 +276,10 @@ def _compare_number(
                     else f"{number} пара{label} переехала: {place}")
 
         url = lesson.get("u")
-        if url is None or url == previous.get("u"):
+        if url == previous.get("u"):
             pass
+        elif url is None:
+            say(f"у {number} пары{label} убрали ссылку")
         elif not known_webinar(url):
             verb = "появилась" if previous.get("u") is None else "сменилась"
             say(f"у {number} пары{label} {verb} ссылка — чужой адрес: {url_host(url)}")

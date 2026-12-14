@@ -94,6 +94,18 @@ class NextLessonTest {
     }
 
     @Test
+    fun `практика видна даже за краем опубликованных пар`() {
+        val today = LocalDate.of(2026, 12, 12)
+        val s = schedule(cov = "2026-12-11").copy(
+            days = listOf(DayDto(date = today.toString(), stateMark = "practice")),
+        )
+        assertNull(nextLesson(s, today.atTime(2, 15)))
+        assertEquals("Практика", noNextLesson("ИСП-924/1", s, today, false))
+        assertEquals("Дальше расписание ещё не опубликовано",
+            noNextLesson("ИСП-924/1", s, today.minusDays(1), false))
+    }
+
+    @Test
     fun `ночью не «завтра» и не «сегодня», а день недели или часть дня`() {
         val fri = LocalDate.of(2026, 10, 16)
         val sat = fri.plusDays(1)

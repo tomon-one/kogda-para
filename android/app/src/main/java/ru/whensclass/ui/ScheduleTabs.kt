@@ -83,6 +83,7 @@ internal fun ScheduleTabs(
     onPick: (Tab) -> Unit,
     modifier: Modifier = Modifier,
     live: Boolean = false,
+    examsLive: Boolean = false,
     rowStays: Boolean = false,
     /** Компактный вид (настройка): ряды уезжают, как в альбомной. */
     compact: Boolean? = null,
@@ -100,11 +101,11 @@ internal fun ScheduleTabs(
     )
     // В компактном виде место нужно карточкам: оба ряда уезжают, как в альбомной.
     val rowsGo = short || tight
-    val pinned by rememberUpdatedState((current.ordinal >= 2 || live || rowStays) && !rowsGo)
+    val pinned by rememberUpdatedState((current.ordinal >= 2 || live || examsLive || rowStays) && !rowsGo)
     var rowHeight by remember { mutableIntStateOf(0) }
     // Насколько ряды уехали вверх: от минус их высоты до нуля.
     var shift by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(current, live, rowStays, tight) { shift = 0f }
+    LaunchedEffect(current, live, examsLive, rowStays, tight) { shift = 0f }
     val collapse = remember {
         object : NestedScrollConnection {
             fun move(dy: Float): Float {
@@ -179,7 +180,7 @@ internal fun ScheduleTabs(
                 ) {
                     TabButton(Tab.RETAKES, current, onPick, live)
                     TabButton(Tab.ROOMS, current, onPick)
-                    TabButton(Tab.EXAMS, current, onPick)
+                    TabButton(Tab.EXAMS, current, onPick, examsLive)
                 }
             }
         }
