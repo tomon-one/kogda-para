@@ -1,4 +1,5 @@
 import { h, clear, spinner, searchField, loadFailed, registerSectionView } from './dom.js';
+import { onlineLink } from './days.js';
 import { capitalize, dayRange } from '../time.js';
 
 export function examsView(app) {
@@ -20,18 +21,25 @@ export function examsView(app) {
     data.rows.forEach(function (row) {
       var matchesGroup = row.group.toLowerCase().indexOf(q) >= 0;
       var events = matchesGroup ? row.events : row.events.filter(function (event) {
-        return [event.title].concat(event.details).some(function (line) { return line.toLowerCase().indexOf(q) >= 0; });
+        var mine = own && q === own.name.toLowerCase() && (event.audience || []).indexOf((app.isTeacher() ? 'teacher:' : 'group:') + own.id) >= 0;
+        return mine || [event.title].concat(event.details).some(function (line) { return line.toLowerCase().indexOf(q) >= 0; });
       });
       if (!events.length) return;
       results.appendChild(h('section', { class: 'list-card exam-card' },
         h('h3', { class: 'exam-date' }, dayRange(row.date, row.date)),
         row.group.toLowerCase() === q ? null : h('div', { class: 'exam-group' }, row.group),
         events.map(function (event) {
+          var links = event.links || [];
+          function caption(line) {
+            return links.reduce(function (text, url) { return text.split(url).join(''); }, line).trim();
+          }
           return h('div', { class: 'exam-event' },
             h('span', { class: 'exam-time' }, event.time || '—'),
-            h('div', null, h('strong', null, capitalize(event.title)),
-              event.details.concat(event.place).filter(Boolean).map(function (line) {
+            h('div', null, h('strong', null, capitalize(caption(event.title))),
+              event.details.concat(event.place).map(caption).filter(Boolean).map(function (line) {
                 return h('div', { class: 'exam-detail' }, line);
+              }), links.map(function (url, i) {
+                return onlineLink(url, [row.date, row.group, event.time, event.title, i].join('/'));
               })));
         })));
     });

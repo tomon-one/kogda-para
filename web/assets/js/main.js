@@ -401,6 +401,11 @@ syncPush();
 // открытому чужому (sw.js).
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', function (event) {
+    if (event.data && event.data.t === 'exams') {
+      go('exams');
+      loadExams(true);
+      return;
+    }
     if (event.data && event.data.t === 'own' && repo.chosen()) {
       // Из сводки приходит день, о котором она; из остальных уведомлений — день открытия.
       var asked = /^\d{4}-\d{2}-\d{2}$/.test((event.data && event.data.day) || '') ? event.data.day : null;

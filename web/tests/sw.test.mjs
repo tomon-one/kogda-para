@@ -197,3 +197,11 @@ test('картинка дня идёт в сеть мимо кэша и не п�
   const w = worker();
   assert.equal(w.passesThrough(SCOPE + 'v1/day-image/isp-924-2/2026-11-18.png'), true);
 });
+
+test('ссылка на экзамен открывает график аттестации', async () => {
+  const w = worker();
+  await w.push({ notification: { title: 'Ссылка на экзамен', body: 'Физика', data: { t: 'exam-link' } } });
+  assert.equal(w.live()[0].title, 'Ссылка на экзамен');
+  await w.click(w.live()[0]);
+  assert.deepEqual(w.opened, [SCOPE + '#exams']);
+});

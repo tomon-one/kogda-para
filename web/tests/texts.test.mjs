@@ -58,7 +58,7 @@ test('уведомления: пояснения видны и с выключе
   const push = source('assets/js/ui/notifications.js');
   const remind = push.indexOf("'Напоминание о первой паре дня или между парами.'");
   const digest = push.indexOf("'Первая пара завтрашнего дня.'");
-  const changes = push.indexOf("'Отмены и замены на сегодня и завтра.'");
+  const changes = push.indexOf("'Отмены и замены на сегодня и завтра, новые ссылки на экзамены.'");
   assert.ok(remind >= 0 && changes >= 0);
   // Пояснение остаётся у выключателя, вне сворачиваемого выбора времени.
   assert.ok(remind < push.indexOf("timing('push-remind-timing'"));

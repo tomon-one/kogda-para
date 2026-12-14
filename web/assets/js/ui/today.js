@@ -74,7 +74,12 @@ export function mainScreen(app) {
   // Пересдачи идут — их ряд не уезжает при листании и горит: о них должны
   // узнать и те, кто вкладку не открывал.
   app.loadRetakes(false);
-  var live = retakesActive(app.state.retakes, app.now().date);
+  app.loadExams(false);
+  var today = app.now().date;
+  var retakesLive = retakesActive(app.state.retakes, today);
+  var exams = app.state.exams;
+  var examsLive = !!(exams && exams.rows && exams.rows.some(function (row) { return row.date >= today; }));
+  var live = retakesLive || examsLive;
   // Полоска дней — у своего расписания, когда оно есть.
   // Дней нет (воскресенье до выкладки) — без полоски: нажимать некуда.
   var comparison = null;
@@ -110,12 +115,12 @@ export function mainScreen(app) {
   var firstRow = tabs(app, tab, teacherMode);
   var head = h('div', { class: 'head' }, topbar(app, own), channelPlate(app),
     compact ? null : firstRow,
-    live && !compact ? secondTabs(app, tab, true) : null);
+    live && !compact ? secondTabs(app, tab, retakesLive, examsLive) : null);
   var content = h('main', { class: 'content' }, strip ? null : picker);
   // Страница открывается у сегодняшнего дня: над полоской ряд был бы выше экрана,
   // поэтому он прилипает и уходит при листании вниз, как в приложении. На своих
   // разделах ряд стоит: уходить некуда, он и есть переключатель.
-  var row = live && !compact ? null : secondTabs(app, tab, live);
+  var row = live && !compact ? null : secondTabs(app, tab, retakesLive, examsLive);
   // Открытый преподаватель или группа: ряд разделов — над именем, в шапке, как
   // в приложении и как при идущих пересдачах.
   if (row && !compact && route.kind && route.id) {
@@ -285,11 +290,12 @@ function tabs(app, current, teacherMode) {
   }));
 }
 
-function secondTabs(app, current, live) {
+function secondTabs(app, current, retakesLive, examsLive) {
   return h('nav', { class: 'tabs soon', 'aria-label': 'Другие разделы' }, SECTIONS.map(function (tab) {
     // Пересдачи идут — вкладка горит и говорит об этом чтецу.
-    var extra = tab === 'retakes' && live
-      ? { class: 'tab' + (current === tab ? ' on' : '') + ' live', title: 'Пересдачи идут', 'aria-label': 'Пересдачи идут' } : null;
+    var label = tab === 'retakes' && retakesLive ? 'Пересдачи идут'
+      : tab === 'exams' && examsLive ? 'Экзамены: график опубликован' : '';
+    var extra = label ? { class: 'tab' + (current === tab ? ' on' : '') + ' live', title: label, 'aria-label': label } : null;
     return tabButton(tab, tab === current, function () { app.go(tab); }, extra);
   }));
 }

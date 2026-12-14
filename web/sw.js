@@ -390,19 +390,20 @@ self.addEventListener('notificationclick', function (event) {
   }
   // «Выберите заново»: служба уже ждала час — страница не ждёт своего
   // (main.js). Вид сообщения — в теге уведомления (show).
+  var exam = event.notification.tag === 'exam-link';
   var gone = event.notification.tag === 'gone';
   var who = gone && typeof data.who === 'string' ? data.who : null;
   // Сводка — про завтрашний день: открываем именно его, а не сегодняшний.
   var day = event.notification.tag === 'digest' && /^\d{4}-\d{2}-\d{2}$/.test(data.day || '')
     ? data.day : null;
   var url = (data.url || self.registration.scope) + (gone ? '?gone=1' + (who ? '&who=' + encodeURIComponent(who) : '')
-    : day ? '?day=' + day : '');
+    : exam ? '#exams' : day ? '?day=' + day : '');
   event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
     for (var i = 0; i < list.length; i++) {
       if (ours(list[i]) && 'focus' in list[i]) {
         // Уведомление — о своём расписании: страница уходит к нему, а не
         // остаётся на открытом чужом.
-        list[i].postMessage({ t: 'own', gone: gone, day: day, who: who });
+        list[i].postMessage({ t: exam ? 'exams' : 'own', gone: gone, day: day, who: who });
         return list[i].focus();
       }
     }
