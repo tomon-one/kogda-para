@@ -28,6 +28,8 @@ jobs:
           cache: pip
           cache-dependency-path: server/constraints.txt
       - run: python -m pip install -c constraints.txt -e ".[dev]"
+      - run: cargo test --release --locked --manifest-path rust-parser/Cargo.toml
+      - run: cargo build --release --locked --manifest-path rust-parser/Cargo.toml
       - run: python -m pytest tests -q
       # Правила F: неизвестные имена, лишние импорты — ошибки, а не стиль.
       - run: python -m ruff check src tests ../tools
