@@ -151,11 +151,8 @@ export function mainScreen(app) {
     content.appendChild(othersList(app, 'teachers', teacherMode && own ? own.id : null));
   } else if (route.kind === 'groups') {
     content.appendChild(othersList(app, 'groups', null));
-  } else if (route.kind === 'retakes' || route.kind === 'rooms') {
+  } else if (isSection(route.kind)) {
     content.appendChild(sectionView(app, route.kind));
-  } else if (route.kind === 'exams') {
-    // Листа экзаменов в таблице нет — говорим это, а не показываем пустоту.
-    content.appendChild(explanation('Экзаменов нет', 'Действующего графика экзаменов в таблице колледжа нет.'));
   } else {
     ownView(app, content, comparison, schedule);
     if (teacherMode) {

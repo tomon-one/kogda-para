@@ -12,7 +12,7 @@ import { bellsOn, currentLessonNumber, parseTime } from './schedule.js';
 import { state, app, OPENING } from './state.js';
 import { render, focusKey, measureHead } from './render.js';
 import { parseRoute, go, back, home, onRoute, stepsNow, routeNeedsLists } from './route.js';
-import { emptyList, loadLists, loadRetakes, loadRooms, refresh } from './data.js';
+import { emptyList, loadExams, loadLists, loadRetakes, loadRooms, refresh } from './data.js';
 import { mixedBuild } from './version.js';
 import { applyCompact, applyTheme, changeTheme, closeReminders, closeStaleChanges, checkWorkerUpdate, compactView, countOpen, countReturn, registerWorker, testNotice, workerUpdated } from './site.js';
 
@@ -117,6 +117,7 @@ Object.assign(app, {
     else go(kind, true);
   },
   loadLists: loadLists,
+  loadExams: loadExams,
   loadRetakes: loadRetakes,
   loadRooms: loadRooms,
   refresh: refresh,

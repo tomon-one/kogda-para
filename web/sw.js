@@ -58,6 +58,7 @@ var FILES = [
   'assets/js/ui/week.js',
   'assets/js/ui/dom.js',
   'assets/js/ui/lists.js',
+  'assets/js/ui/exams.js',
   'assets/js/ui/retakes.js',
   'assets/js/ui/rooms.js',
   'assets/js/ui/notifications.js',

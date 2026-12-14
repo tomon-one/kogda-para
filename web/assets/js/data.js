@@ -111,6 +111,13 @@ export function loadRetakes(force) {
   }, api.retakes, force);
 }
 
+export function loadExams(force) {
+  loadSection('exams', RETAKES_FRESH_MS, {
+    get: function () { return state.exams; },
+    set: function (value) { state.exams = value; },
+  }, api.exams, force);
+}
+
 export function loadRooms(date, force) {
   loadSection('rooms:' + date, ROOMS_FRESH_MS, {
     get: function () { return state.rooms[date]; },

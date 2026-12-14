@@ -70,7 +70,7 @@ test('уведомления: пояснения видны и с выключе
 });
 
 test('экзамены: вместо срока — что графика нет', () => {
-  const today = source('assets/js/ui/today.js');
-  assert.ok(today.includes("'Действующего графика экзаменов в таблице колледжа нет.'"));
-  assert.ok(!today.includes('в декабре'));
+  const exams = source('assets/js/ui/exams.js');
+  assert.ok(exams.includes("'Действующего графика экзаменов в таблице колледжа нет.'"));
+  assert.ok(!exams.includes('в декабре'));
 });
