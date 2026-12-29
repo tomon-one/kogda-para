@@ -1,4 +1,4 @@
-"""Рисует растровые иконки приложения из того же логотипа, что и векторная.
+"""Рисует растровые иконки приложения и сайта из того же логотипа, что и векторная.
 
 Зачем: адаптивной иконки (mipmap-anydpi-v26) хватает лаунчеру, но не всему.
 Системная плашка «скопировано», некоторые диалоги и оболочки просят обычный
@@ -11,27 +11,29 @@
 
 from __future__ import annotations
 
-import pathlib
+import math
 import re
 
-from PIL import Image, ImageDraw
+from logo_to_vector import (
+    BRAND,
+    CENTER,
+    DRAWABLE,
+    EDGE_Y,
+    GAP,
+    HANDS,
+    LOGO_LEFT,
+    LOGO_SCALE,
+    LOGO_TOP,
+    RADIUS,
+    STROKE,
+    WEB,
+    read_source,
+)
+from PIL import Image, ImageColor, ImageDraw
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "assets" / "logo-ngok.svg"
-RES = ROOT / "android" / "app" / "src" / "main" / "res"
-
-BRAND = (214, 4, 3)
-WHITE = (255, 255, 255)
-
-# Плотности экрана и размер иконки для каждой.
+RES = DRAWABLE.parent
+RED = ImageColor.getrgb(BRAND)
 DENSITIES = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
-
-# Те же величины, что в tools/logo_to_vector.py, в долях от стороны 108.
-DIAL_CX, DIAL_CY, DIAL_R = 54.0, 43.0, 21.0
-LOGO_WIDTH, LOGO_TOP = 46.0, 71.0
-# Рисуем крупнее вектора: у растровой иконки нет запаса на обрезку краёв.
-CANVAS = 108.0
-ZOOM = 1.25
 
 
 def bezier(p0, p1, p2, p3, steps: int = 12):
@@ -108,81 +110,55 @@ def parse_path(data: str) -> list[list[tuple[float, float]]]:
     return contours
 
 
-def logo_contours() -> tuple[list[list[tuple[float, float]]], float, float]:
-    svg = SOURCE.read_text(encoding="utf-8")
-    box = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg)
-    width, height = float(box.group(1)), float(box.group(2))
-    out: list[list[tuple[float, float]]] = []
-    for data in re.findall(r'<path d="([^"]+)"', svg):
-        for contour in parse_path(data):
-            # Исходник перевёрнут по вертикали и увеличен вдесятеро.
-            out.append([(px * 0.1, height - py * 0.1) for px, py in contour])
-    return out, width, height
+def draw_icon(canvas: int) -> Image.Image:
+    # Рисуем с запасом разрешения, чтобы на маленьких значках не терялись тонкие линии.
+    scale = 16
+    size = scale * canvas
+    shift = (canvas - 128) * scale / 2
 
+    def point(x: float, y: float):
+        return round(x * scale + shift), round(y * scale + shift)
 
-def draw_icon(size: int, contours, logo_w: float, logo_h: float, round_icon: bool) -> Image.Image:
-    scale = size / CANVAS * ZOOM
-    shift = (size - CANVAS * scale) / 2
-
-    def point(x: float, y: float) -> tuple[float, float]:
-        return (x * scale + shift, y * scale + shift)
-
-    image = Image.new("RGBA", (size, size), WHITE + (255,))
+    image = Image.new("RGB", (size, size), "white")
     draw = ImageDraw.Draw(image)
+    x, y = CENTER
+    r = RADIUS + STROKE / 2
+    arc = math.degrees(math.asin(GAP / RADIUS))
+    draw.arc([point(x - r, y - r), point(x + r, y + r)], 90 + arc, 450 - arc, fill=RED, width=round(STROKE * scale))
+    draw.line([point(*HANDS[0]), point(x, y), point(*HANDS[1])], fill=RED, width=round(STROKE * scale))
+    for cx, cy in [*HANDS, CENTER, (x - GAP, EDGE_Y), (x + GAP, EDGE_Y)]:
+        r = STROKE / 2
+        draw.ellipse([point(cx - r, cy - r), point(cx + r, cy + r)], fill=RED)
 
-    if round_icon:
-        mask = Image.new("L", (size, size), 0)
-        ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
-    else:
-        mask = None
-
-    # Циферблат: кольцо и две стрелки на девяти часах.
-    outer = [point(DIAL_CX - DIAL_R, DIAL_CY - DIAL_R), point(DIAL_CX + DIAL_R, DIAL_CY + DIAL_R)]
-    draw.ellipse([outer[0], outer[1]], fill=BRAND)
-    inner_r = DIAL_R - 4.5
-    draw.ellipse(
-        [point(DIAL_CX - inner_r, DIAL_CY - inner_r), point(DIAL_CX + inner_r, DIAL_CY + inner_r)],
-        fill=WHITE,
-    )
-    draw.rectangle(
-        [point(DIAL_CX - 1.8, DIAL_CY - DIAL_R + 7.5), point(DIAL_CX + 1.8, DIAL_CY + 0.5)],
-        fill=BRAND,
-    )
-    draw.rectangle(
-        [point(DIAL_CX - DIAL_R + 7, DIAL_CY - 1.6), point(DIAL_CX + 0.5, DIAL_CY + 1.6)],
-        fill=BRAND,
-    )
-
-    # Логотип колледжа под циферблатом.
-    logo_scale = LOGO_WIDTH / logo_w
-    left = (CANVAS - LOGO_WIDTH) / 2
-    for contour in contours:
-        if len(contour) < 3:
-            continue
-        draw.polygon(
-            [point(left + px * logo_scale, LOGO_TOP + py * logo_scale) for px, py in contour],
-            fill=BRAND,
-        )
-
-    if mask is not None:
-        background = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        background.paste(image, (0, 0), mask)
-        image = background
+    paths, _, height = read_source()
+    for data in paths:
+        for contour in parse_path(data):
+            draw.polygon([point(LOGO_LEFT + u * .1 * LOGO_SCALE, LOGO_TOP + (height - v * .1) * LOGO_SCALE)
+                          for u, v in contour], fill=RED)
     return image
 
 
 def main() -> None:
-    contours, logo_w, logo_h = logo_contours()
+    icon = draw_icon(152)
+    icon.resize((180, 180), Image.Resampling.LANCZOS).save(WEB / "apple-touch-icon.png", optimize=True)
+    # Для круглой маски оставляем поля. Приложение на Android обрезается системой отдельно.
+    safe = draw_icon(204)
+    safe.resize((512, 512), Image.Resampling.LANCZOS).save(WEB / "icon-512.png", optimize=True)
+    rounded = icon.convert("RGBA")
+    mask = Image.new("L", icon.size)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, icon.width - 1, icon.height - 1), radius=icon.width * 34 / 152, fill=255)
+    rounded.putalpha(mask)
+    rounded.resize((192, 192), Image.Resampling.LANCZOS).save(WEB / "icon-192.png", optimize=True)
+
+    circle = draw_icon(174).convert("RGBA")
+    mask = Image.new("L", circle.size)
+    ImageDraw.Draw(mask).ellipse((0, 0, circle.width - 1, circle.height - 1), fill=255)
+    circle.putalpha(mask)
     for density, size in DENSITIES.items():
         folder = RES / f"mipmap-{density}"
         folder.mkdir(parents=True, exist_ok=True)
-        draw_icon(size, contours, logo_w, logo_h, round_icon=False).save(
-            folder / "ic_launcher.png"
-        )
-        draw_icon(size, contours, logo_w, logo_h, round_icon=True).save(
-            folder / "ic_launcher_round.png"
-        )
-        print(f"mipmap-{density}: {size}x{size}")
+        for name, image in (("ic_launcher", rounded), ("ic_launcher_round", circle)):
+            image.resize((size, size), Image.Resampling.LANCZOS).save(folder / f"{name}.png", optimize=True)
 
 
 if __name__ == "__main__":

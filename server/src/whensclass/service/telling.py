@@ -11,7 +11,6 @@ import logging
 from ..config import settings
 from . import alerts
 from .bells import own_bells
-from .gates import groups_emptied
 
 log = logging.getLogger(__name__)
 
@@ -45,11 +44,8 @@ class Telling:
             alerts.forget("unread")
             alerts.notify("unread-ok", "Непрочитанных дней на сегодня и вперёд больше нет.", force=True, good=True)
 
-    def _tell_emptied(self, old, snapshot, today) -> None:
+    def _tell_emptied(self, emptied: list[tuple[str, dt.date, int]]) -> None:
         """Группа потеряла все будущие пары — владельцу, сразу как появилась новая."""
-        emptied = groups_emptied(
-            old, snapshot, today, dropped=bool(self._dropped), calendar=self.calendar_states,
-        )
         if not emptied:
             return
         names = ", ".join(f"{name} с {first:%d.%m} ({n} дн.)" for name, first, n in emptied[:3])

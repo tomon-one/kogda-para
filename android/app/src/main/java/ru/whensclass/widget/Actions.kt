@@ -23,24 +23,14 @@ class ShiftDayAction : ActionCallback {
         val step = parameters[KEY_STEP] ?: return
         // Границы те же, что гасят стрелки (дни на телефоне): иначе быстрое второе нажатие до
         // перерисовки уведёт за край окна.
-        val schedule = ScheduleWidget.parse(
-            runCatching { AppContainer.get(context).store.widgetState() }.getOrNull()?.scheduleJson
-        )
+        val schedule = runCatching { AppContainer.store(context).currentSchedule() }.getOrNull()
         val now = collegeNow()
         updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
             // От того же дня, что и стрелки: вечером день открытия — завтра.
-            val base = dayBase(
-                prefs[ScheduleWidget.KEY_DAY_BASE]?.let { java.time.LocalDate.ofEpochDay(it) }, schedule, now,
-            )
-            val low = firstOffset(schedule, base)
-            val high = maxOf(low, lastOffset(schedule, base))
-            val current = dayOffset(
-                prefs[ScheduleWidget.KEY_DAY_BASE]?.let { java.time.LocalDate.ofEpochDay(it) },
-                prefs[ScheduleWidget.KEY_DAY_OFFSET] ?: 0,
-                now,
-            )
-            // Назад — в прожитые дни недели: они уже лежат на телефоне.
-            val next = (current + step).coerceIn(low, high)
+            val stored = prefs[ScheduleWidget.KEY_DAY_BASE]?.let { java.time.LocalDate.ofEpochDay(it) }
+            val base = dayBase(stored, schedule, now)
+            val current = dayOffset(stored, prefs[ScheduleWidget.KEY_DAY_OFFSET] ?: 0, now)
+            val next = (current + step).coerceIn(dayOffsets(schedule, base))
             prefs.toMutablePreferences().apply {
                 this[ScheduleWidget.KEY_DAY_OFFSET] = next
                 // Вернулись на день открытия: дальше он снова считается по звонкам — только если по

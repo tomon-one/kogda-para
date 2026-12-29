@@ -13,7 +13,7 @@ import kotlinx.coroutines.delay
 import ru.whensclass.widget.collegeNow
 import ru.whensclass.widget.nextTick
 
-/** Сколько раз экран возвращался на передний план — растёт в MainActivity.onResume. */
+/** Сколько раз экран возвращался на передний план — растёт в ScheduleActivity.onResume. */
 object ScreenClock {
     var resumes by mutableIntStateOf(0)
 }

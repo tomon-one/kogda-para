@@ -17,14 +17,14 @@ const TOMORROW = iso(1);
 const YESTERDAY = iso(-1);
 
 /** Воркер с поддельным браузером: уведомления — в списке, окна — в другом. */
-function worker() {
+function worker(fetch, scope = SCOPE) {
   const shown = [];
   const opened = [];
   const posted = [];
   const handlers = {};
   const self = {
     registration: {
-      scope: SCOPE,
+      scope,
       showNotification(title, opts) {
         const n = { title, body: opts.body, tag: opts.tag, data: opts.data, closed: false };
         n.close = () => { n.closed = true; };
@@ -41,7 +41,7 @@ function worker() {
     },
     addEventListener(type, fn) { handlers[type] = fn; },
   };
-  vm.runInNewContext(SOURCE, { self, URL, Intl, Date, Promise, console });
+  vm.runInNewContext(SOURCE, { self, URL, Intl, Date, Promise, console, fetch });
   function push(message) {
     let done;
     handlers.push({ data: { json: () => message }, waitUntil(p) { done = p; } });
@@ -61,8 +61,23 @@ function worker() {
     });
     return !intercepted;
   }
-  return { registration: self.registration, shown, opened, posted, push, click, passesThrough, live: () => shown.filter((n) => !n.closed) };
+  return { handlers, registration: self.registration, shown, opened, posted, push, click, passesThrough, live: () => shown.filter((n) => !n.closed) };
 }
+
+test('смена подписки уходит на поддомен из обоих воркеров, мимо кэша', async () => {
+  for (const scope of [SCOPE, SCOPE + 'tested/']) {
+    const calls = [];
+    const w = worker((url, init) => calls.push([url, init.method, init.credentials, init.redirect]), scope);
+    let done;
+    w.handlers.pushsubscriptionchange({
+      oldSubscription: { endpoint: 'old' }, newSubscription: { toJSON: () => ({ endpoint: 'new' }) },
+      waitUntil(p) { done = p; },
+    });
+    await done;
+    assert.deepEqual(calls, [['https://api.kogda-para-nsk.ru/v2/push/move', 'POST', 'omit', 'error']]);
+    assert.ok(w.passesThrough('https://api.kogda-para-nsk.ru/v2/meta'));
+  }
+});
 
 function changes(lines, who) {
   return { t: 'changes', title: 'Расписание изменилось', who,
@@ -80,6 +95,16 @@ test('строки про прошедшие дни не показываютс�
   const w = worker();
   await w.push(changes([[YESTERDAY, 'отменили 1 пару: Физика']], 'group:a'));
   assert.equal(w.live()[0].body, 'Изменения касались прошедших дней.');
+});
+
+test('повторное изменение остаётся последним, сводка без даты открывает завтра', async () => {
+  const w = worker();
+  await w.push(changes([[TODAY, 'вернули'], [TODAY, 'отменили']], 'group:a'));
+  await w.push(changes([[TODAY, 'вернули']], 'group:a'));
+  assert.equal(w.live()[0].body, 'отменили\nвернули');
+  await w.push({ t: 'digest', title: 'Завтра' });
+  await w.click(w.live().find(n => n.tag === 'digest'));
+  assert.deepEqual(w.opened, [SCOPE + '?day=' + TOMORROW]);
 });
 
 test('лишние висящие строки уходят с дальнего дня, а не сегодняшние', async () => {
@@ -116,6 +141,18 @@ test('напоминание о паре, которую отменили или
   await w.push(changes([[TODAY, 'отменили 2 пару: Химия']], 'group:a'));
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(w.live().map((n) => n.tag), ['changes']);
+});
+
+test('запоздавшее напоминание не предлагает войти и не закрывает действующее', async () => {
+  const w = worker();
+  const now = Date.now();
+  await w.push({ t: 'lesson', subject: 'Химия', start: now - 1000, end: now + 60000 });
+  await w.push({ t: 'lesson', subject: 'Физика', start: now - 3600000, end: now - 10000,
+    join: 'https://example.org/lesson' });
+  assert.deepEqual(w.live().map(n => n.title), ['Пара уже идёт — Химия', 'Пара закончилась — Физика']);
+  assert.equal(w.live()[1].data.join, undefined);
+  await w.push({ t: 'lesson', title: 'Пару отменили — Химия', end: now - 100 });
+  assert.equal(w.live().find(n => n.tag === 'lesson').title, 'Пару отменили — Химия');
 });
 
 test('обработка push остаётся активной до закрытия напоминания об отмене', async () => {
@@ -195,7 +232,7 @@ test('картинка дня идёт в сеть мимо кэша и не п�
   const files = JSON.parse(SOURCE.match(/var FILES = (\[[\s\S]*?\]);/)[1].replace(/'/g, '"').replace(/,\s*\]/, ']'));
   assert.ok(files.every((f) => f.indexOf('day-image') < 0), 'в FILES только файлы сайта');
   const w = worker();
-  assert.equal(w.passesThrough(SCOPE + 'v1/day-image/isp-924-2/2026-11-18.png'), true);
+  assert.equal(w.passesThrough(SCOPE + 'v2/day-image/isp-924-2/2026-11-18.png'), true);
 });
 
 test('ссылка на экзамен открывает график аттестации', async () => {

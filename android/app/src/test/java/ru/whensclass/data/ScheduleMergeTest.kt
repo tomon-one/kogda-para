@@ -145,4 +145,21 @@ class ScheduleMergeTest {
         assertEquals(emptyList<GroupDto>(), subgroupsOf("ИСП-924", groups))
         assertNull(subgroupsOf("ДИ-926", groups).firstOrNull())
     }
+
+    @Test
+    fun savedSnapshotChangesOnlyWithContent() {
+        var count = 0
+        val cache = SnapshotCache { body ->
+            count++
+            body?.uppercase()
+        }
+        assertEquals("ONE", cache("one"))
+        assertEquals("ONE", cache("one"))
+        assertEquals(1, count)
+        assertEquals("TWO", cache("two"))
+        assertEquals(null, cache(null))
+        assertEquals(null, cache(null))
+        assertEquals("ONE", cache("one"))
+        assertEquals(4, count)
+    }
 }

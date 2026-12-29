@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,9 +31,12 @@ import ru.whensclass.widget.formatDayRange
 import ru.whensclass.widget.plural
 import java.time.LocalDate
 
+private const val RETAKES_HELP =
+    "С вопросами обратитесь к куратору, декану, руководителю направления или в учебный офис (каб. 320)."
+
 /**
  * Лист пересдач колледжа: по преподавателям, без групп и предметов. Даты служба разбирает по дням,
- * а что преподаватель ведёт сейчас — берёт из расписания (docs/api.md, /v1/retakes). Как вкладка на
+ * а что преподаватель ведёт сейчас — берёт из расписания (docs/api.md, /v2/retakes). Как вкладка на
  * сайте. [retakes] null — грузится; [failed] — не загрузился.
  */
 @Composable
@@ -78,12 +80,14 @@ internal fun RetakesScreen(
         }
     }
     val q = query.trim()
-    val moved = if (q.isEmpty()) emptyList() else redirects.filter {
-        matchesQuery(it.name, q) || matchesQuery(named(it.id, it.name), q)
-    }
-    val rows = if (q.isEmpty()) retakes.rows else retakes.rows.filter { row ->
-        matchesQuery(row.teacher, q) || matchesQuery(nameOf(row), q) || row.subjects.any { matchesQuery(it, q) } ||
-            moved.any { matchesQuery(row.teacher, it.to) }
+    val (moved, rows) = remember(retakes, fullNames, q) {
+        if (q.isEmpty()) return@remember emptyList<Moved>() to retakes.rows
+        val matches = searchQuery(q)
+        val transfers = redirects.filter { matches(it.name) || matches(named(it.id, it.name)) }
+        val targets = transfers.map { it.to }.distinct().map(::searchQuery)
+        transfers to retakes.rows.filter { row ->
+            matches(row.teacher) || matches(nameOf(row)) || row.subjects.any(matches) || targets.any { it(row.teacher) }
+        }
     }
 
     LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
@@ -102,7 +106,7 @@ internal fun RetakesScreen(
         if (rows.isEmpty() && moved.isEmpty()) {
             item(key = "пусто") {
                 Text(
-                    "Ничего не нашлось. Вопросы — куратору, декану или руководителю направления, в учебный офис (каб. 267).",
+                    "Ничего не нашлось. $RETAKES_HELP",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp),
@@ -155,7 +159,7 @@ private fun Memo() {
         listOf(
             "График составлен по преподавателям: найдите того, у кого долг, и приходите строго в указанное время.",
             "По прошедшим датам колледж договаривался с каждым отдельно.",
-            "Вопросы — куратору, декану или руководителю направления, в учебный офис (каб. 267).",
+            RETAKES_HELP,
         ).forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
 }
@@ -167,17 +171,13 @@ private fun Card(content: @Composable () -> Unit) =
 /** Кусок общей карточки: скруглён сверху у первой строки и снизу у последней. */
 @Composable
 private fun Piece(index: Int, count: Int, content: @Composable () -> Unit) {
-    val top = if (index == 0) 12.dp else 0.dp
-    val bottom = if (index == count - 1) 12.dp else 0.dp
-    Surface(
-        shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom),
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth(),
+    Column(
+        Modifier.fillMaxWidth()
+            .clipSection(first = index == 0, last = index == count - 1, radius = 12.dp)
+            .background(MaterialTheme.colorScheme.surface),
     ) {
-        Column {
-            if (index > 0) CardDivider()
-            content()
-        }
+        if (index > 0) CardDivider()
+        content()
     }
 }
 
@@ -187,7 +187,7 @@ private fun Line(label: String, text: String, muted: Boolean = false) {
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     Text(
         buildAnnotatedString {
-            withStyle(SpanStyle(color = labelColor)) { append("$label ") }
+            if (label.isNotEmpty()) withStyle(SpanStyle(color = labelColor)) { append("$label ") }
             append(text)
         },
         style = MaterialTheme.typography.bodyMedium,
@@ -215,7 +215,7 @@ private fun RetakeRow(row: RetakeDto, name: String, today: LocalDate, onOpenTeac
         if (row.slots.isEmpty()) {
             // Даты не разобрались — как в таблице.
             Line("Дата:", row.dates)
-            Line("Время:", row.time)
+            Line("", assessmentTime(row.time))
         } else {
             row.slots.forEach { slot ->
                 val from = runCatching { LocalDate.parse(slot.from) }.getOrNull()
@@ -233,7 +233,7 @@ private fun RetakeRow(row: RetakeDto, name: String, today: LocalDate, onOpenTeac
                         ) { append(day) }
                         if (slot.time.isNotBlank()) {
                             withStyle(SpanStyle(textDecoration = if (past) TextDecoration.LineThrough else null)) {
-                                append("  " + slot.time)
+                                append("  " + assessmentTime(slot.time))
                             }
                         }
                         if (past) withStyle(SpanStyle(color = muted)) { append("  прошло") }

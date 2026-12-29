@@ -34,7 +34,8 @@ class SnapshotStore:
         self.previous = state_dir / "snapshot.prev.json"
         self.seen_path = state_dir / "teachers_seen.json"
         self._seen: dict[str, dict] | None = None
-        self._lock = threading.RLock()  # повторный: put зовёт teachers под ним
+        self._writer = threading.Lock()
+        self._lock = threading.RLock()  # read_view вызывает teachers под тем же замком
         self._snapshot: Snapshot | None = None
         self._generated: dt.datetime | None = None
         self._teachers: TeacherIndex | None = None
@@ -67,21 +68,33 @@ class SnapshotStore:
             return self._teachers
 
     def put(
-        self, snapshot: Snapshot, generated: dt.datetime, teachers: TeacherIndex | None = None
+        self, snapshot: Snapshot, generated: dt.datetime, teachers: TeacherIndex | None = None,
+        *, encoded: bytes | None = None,
     ) -> None:
-        """`teachers` — индекс, уже собранный по этому снимку: его не строят заново."""
-        with self._lock:
+        """Индекс и исходный JSON одного разбора можно передать без пересборки."""
+        # Пока диск занят, запросы продолжают читать предыдущую версию.
+        with self._writer:
             snapshot.published_filling = snapshot.count_filling()
-            self._write(snapshot, generated)
-            self._snapshot = snapshot
-            self._generated = generated
-            self._teachers = teachers
-            self._remember_teachers(generated.astimezone(_zone()).date())
+            if teachers is None:
+                teachers = build_index(snapshot)
+            if encoded is None:
+                encoded = json.dumps(_to_dict(snapshot), ensure_ascii=False, separators=(",", ":")).encode()
+            self._write(b"".join((
+                b'{"generated":"', generated.isoformat().encode(), b'","snapshot":', encoded, b'}',
+            )))
+            with self._lock:
+                self._snapshot, self._generated, self._teachers = snapshot, generated, teachers
+                self._remember_teachers(generated.astimezone(_zone()).date())
+            try:
+                write_json(self.seen_path, self._seen)
+            except OSError as exc:
+                log.warning("список знакомых преподавателей не записался: %s", exc)
 
     def known_teacher(self, teacher_id: str) -> str | None:
         """Имя преподавателя, если он был хоть в одном снимке за SEEN_KEEP_DAYS."""
         cutoff = _today() - dt.timedelta(days=SEEN_KEEP_DAYS)
-        entry = self._load_seen().get(teacher_id)
+        with self._lock:
+            entry = self._load_seen().get(teacher_id)
         return entry["name"] if self._recent(entry, cutoff) else None
 
     @staticmethod
@@ -107,13 +120,7 @@ class SnapshotStore:
         for tid, name in self.teachers.names.items():
             seen[tid] = {"name": name, "seen": today.isoformat()}
         cutoff = today - dt.timedelta(days=SEEN_KEEP_DAYS)
-        seen = {k: v for k, v in seen.items() if self._recent(v, cutoff)}
-        self._seen = seen
-        try:
-            write_json(self.seen_path, seen)
-        except OSError as exc:
-            # Удобство, а не снимок: из-за него запись снимка не считается неудачной.
-            log.warning("список знакомых преподавателей не записался: %s", exc)
+        self._seen = {k: v for k, v in seen.items() if self._recent(v, cutoff)}
 
     def load(self) -> bool:
         """Поднимает снимок с диска. False, если его нет или он испорчен.
@@ -121,6 +128,10 @@ class SnapshotStore:
         Испорчен основной — поднимается прежний, snapshot.prev.json: лучше
         снимок двадцатиминутной давности, чем 503 до конца первого разбора.
         """
+        with self._writer:
+            return self._load()
+
+    def _load(self) -> bool:
         for path in (self.path, self.previous):
             try:
                 data = json.loads(path.read_text("utf-8"))
@@ -137,27 +148,14 @@ class SnapshotStore:
                 log.warning("основной снимок не поднялся — беру прежний, %s", path.name)
             with self._lock:
                 self._snapshot, self._generated, self._teachers = snapshot, generated, None
+                self._seen = None
             return True
         return False
 
-    def _write(self, snapshot: Snapshot, generated: dt.datetime) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            previous = json.loads(self.path.read_text("utf-8"))
-            _from_dict(previous["snapshot"])
-            dt.datetime.fromisoformat(previous["generated"])
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            # При восстановлении из резерва основной файл ещё может быть испорчен.
-            log.warning("основной снимок не прочитан — оставляю резервный")
-        else:
-            try:
-                write_json(self.previous, previous)
-            except OSError as exc:
-                log.warning("не смог сохранить предыдущий снимок: %s", exc)
-        payload = {"generated": generated.isoformat(), "snapshot": _to_dict(snapshot)}
-        write_json(self.path, payload)
+    def _write(self, data: bytes) -> None:
+        from ..parser.native import publish_snapshot
+
+        publish_snapshot(self.path, data)
 
 
 def _to_dict(snapshot: Snapshot) -> dict:

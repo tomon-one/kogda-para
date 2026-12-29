@@ -169,6 +169,73 @@ impl Index {
         index
     }
 
+    fn candidates(&self, name: &str) -> impl Iterator<Item = (&str, &Teacher)> {
+        let key = identity(name);
+        self.teachers
+            .iter()
+            .filter(move |(_, t)| {
+                !key.0.is_empty()
+                    && !key.1.is_empty()
+                    && !t.days.is_empty()
+                    && identity(&t.name) == key
+            })
+            .map(|(id, t)| (id.as_str(), t))
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.teachers
+            .iter()
+            .map(|(id, t)| (id.as_str(), t.name.as_str()))
+    }
+
+    pub(crate) fn resolve(&self, name: &str) -> Option<&str> {
+        let id = gid(name);
+        let id = self.aliases.get(&id).unwrap_or(&id);
+        self.teachers
+            .get_key_value(id)
+            .map(|(id, _)| id.as_str())
+            .or_else(|| self.exam_teacher(name))
+    }
+
+    pub(crate) fn exam_teacher(&self, name: &str) -> Option<&str> {
+        if self.teachers.contains_key(&gid(name)) {
+            return None;
+        }
+        let mut candidates = self.candidates(name);
+        if !short(name) {
+            return candidates
+                .find(|(_, t)| close(name, &t.name))
+                .map(|(id, _)| id);
+        }
+        let mut full = candidates.filter(|(_, t)| !short(&t.name));
+        let (id, _) = full.next()?;
+        full.next().is_none().then_some(id)
+    }
+
+    pub(crate) fn retake(&self, name: &str) -> (Option<&str>, Vec<&str>) {
+        let mut candidates = self.candidates(name);
+        let Some((id, t)) = candidates.next().filter(|_| candidates.next().is_none()) else {
+            return (None, Vec::new());
+        };
+        let mut counts = IndexMap::new();
+        for entry in t.days.values().flatten() {
+            let subject = entry.lesson.subject.trim_matches([' ', '.', ',', ';']);
+            *counts.entry(subject).or_insert(0usize) += 1;
+        }
+        counts.sort_by(|_, a, _, b| b.cmp(a));
+        (Some(id), counts.into_keys().take(3).collect())
+    }
+
+    pub fn list(&self, generated: &str) -> Value {
+        let mut names: Vec<_> = self.teachers.iter().collect();
+        names.sort_by_key(|(_, teacher)| &teacher.name);
+        let teachers: Vec<_> = names
+            .into_iter()
+            .map(|(id, t)| json!({"id":id,"name":t.name}))
+            .collect();
+        json!({"v":1, "gen":generated, "teachers": teachers})
+    }
+
     pub fn answer(
         &self,
         ctx: &Context,
@@ -210,7 +277,7 @@ impl Index {
                 return Value::Null;
             }
         };
-        let sheet = ctx.sheet(q, busy, fullest);
+        let sheet = ctx.sheet(q.today, busy, fullest);
         let monday = q.today - Duration::days(q.today.weekday().num_days_from_monday().into());
         let current: Vec<_> = teacher
             .groups
@@ -237,7 +304,10 @@ impl Index {
         } else {
             let edge = groups
                 .iter()
-                .map(|g| ctx.edge(g, q, sheet).map(|d| Some(d).max(done).unwrap()))
+                .map(|g| {
+                    ctx.edge(g, q.today, q.marks, sheet)
+                        .map(|d| Some(d).max(done).unwrap())
+                })
                 .min()
                 .flatten();
             sheet
@@ -277,13 +347,12 @@ impl Index {
             {
                 day["row"] = json!(place.row);
             }
-            if let Some(grid) = ctx
-                .snapshot
-                .bells
-                .get(&d)
-                .filter(|grid| grid.iter().any(|(n, span)| ctx.bells.get(n) != Some(span)))
-            {
+            if let Some(grid) = ctx.own_bells(d) {
                 day["bl"] = json!(grid);
+            }
+            if !q.marks {
+                days.push(day);
+                continue;
             }
             let mut kept = Vec::new();
             let mut missing = Vec::new();

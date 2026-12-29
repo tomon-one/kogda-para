@@ -7,6 +7,7 @@ Type=simple
 User=whensclass
 Group=whensclass
 EnvironmentFile=/etc/whensclass/env
+UnsetEnvironment=WHENSCLASS_VK_TOKEN WHENSCLASS_NTFY_TOPIC WHENSCLASS_SHEETS_API_KEY
 RuntimeDirectory=whensclass-rust-api
 RuntimeDirectoryMode=0750
 UMask=0007

@@ -4,7 +4,13 @@ import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import ru.whensclass.data.DayDto
+import ru.whensclass.data.ExamDayDto
+import ru.whensclass.data.ExamEventDto
+import ru.whensclass.data.ExamsDto
 import ru.whensclass.data.HttpFailure
+import ru.whensclass.data.RetakeDto
+import ru.whensclass.data.RetakeSlotDto
+import ru.whensclass.data.RetakesDto
 
 /** Слова и позиция экрана расписания. */
 class ScreenWordsTest {
@@ -58,5 +64,45 @@ class ScreenWordsTest {
         assertEquals(listOf(0, 1, 2), (0..2).map(plain::of))
         assertEquals(listOf(0, 1, 2), (0..2).map(plain::day))
         assertEquals(2, plain.toward(2))
+    }
+
+    @Test
+    fun `название вкладки по периоду, будущие графики доступны сразу`() {
+        val exams = ExamsDto(listOf(ExamDayDto("2026-12-25", "А", emptyList()), ExamDayDto("2026-12-21", "Б", emptyList())))
+        val retakes = RetakesDto(rows = listOf(RetakeDto("А", slots = listOf(RetakeSlotDto("2026-12-24", "2026-12-28")))))
+        fun on(day: Int) = assessment(exams, retakes, LocalDate.of(2026, 12, day))
+        assertEquals(Assessment("Аттестация", Tab.EXAMS, true), on(20))
+        assertEquals("Экзамены", on(21).title)
+        assertEquals("Экзамены", on(23).title)
+        assertEquals("Аттестация", on(24).title)
+        assertEquals("Аттестация", on(25).title)
+        assertEquals(Assessment("Пересдачи", Tab.RETAKES, true), on(28))
+        assertEquals(false, on(29).live)
+        assertEquals(Tab.RETAKES, assessment(null, retakes, LocalDate.of(2026, 12, 20)).first)
+        assertEquals(false, assessment(null, null, LocalDate.of(2026, 12, 20)).live)
+    }
+
+    @Test
+    fun `поиск экзаменов учитывает адресата только при запросе своего имени`() {
+        val own = ExamEventDto("Алгебра", listOf("Иванов"), "9:00", "", audience = listOf("group:a"))
+        val other = ExamEventDto("С++ [2]", listOf("Петров"), "11:00", "")
+        val day = ExamDayDto("2027-01-11", "Б-123/2", listOf(own, other))
+        fun find(query: String) = filterExams(listOf(day), query, "А-123/1", "group:a").singleOrNull()?.events
+
+        assertEquals(day.events, find("  "))
+        assertEquals(day.events, find("б-123"))
+        assertEquals(listOf(own), find(" а-123/1 "))
+        assertEquals(null, find("А-123"))
+        assertEquals(listOf(other), find("с++ [2]"))
+        assertEquals(listOf(other), find("ПЕТРОВ"))
+    }
+
+    @Test
+    fun `одно время обозначает начало, интервал и пояснение сохраняются`() {
+        assertEquals("Начало в 17:40", assessmentTime("17:40"))
+        assertEquals("Начало в 8:20", assessmentTime(" 8.20 "))
+        assertEquals("17:40–19:00", assessmentTime("17:40–19:00"))
+        assertEquals("после консультации", assessmentTime("после консультации"))
+        assertEquals("", assessmentTime(""))
     }
 }

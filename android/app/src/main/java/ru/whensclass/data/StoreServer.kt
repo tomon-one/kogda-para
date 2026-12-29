@@ -1,10 +1,13 @@
 package ru.whensclass.data
 
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import ru.whensclass.BuildConfig
+import ru.whensclass.notify.Notifications
 
 // ScheduleStore: что приложение помнит о сервере — состояние, недозвоны,
 // придержанные изменения, пропажа своей группы.
@@ -28,7 +31,7 @@ suspend fun ScheduleStore.putServerState(
 }
 
 /**
- * Сервер ответил расписанием, хотя /v1/meta в этом заходе сорвался: «не отвечает» — уже неправда.
+ * Сервер ответил расписанием, хотя /v2/meta в этом заходе сорвался: «не отвечает» — уже неправда.
  * true — отметка стояла и снята.
  */
 suspend fun ScheduleStore.forgetUnreachable(): Boolean {
@@ -42,9 +45,38 @@ suspend fun ScheduleStore.forgetUnreachable(): Boolean {
     return was
 }
 
+internal enum class NoticeChange { NONE, SHOW, UPDATE, CLEAR }
+
+internal fun MutablePreferences.receiveNotice(notice: NoticeDto?, now: Long): NoticeChange {
+    if (notice == null || notice.text.isBlank() || (notice.expiresAt ?: 0) <= now) {
+        if (KEY_SERVER_NOTICE !in this) return NoticeChange.NONE
+        remove(KEY_SERVER_NOTICE)
+        return NoticeChange.CLEAR
+    }
+    val encoded = Json.encodeToString(notice)
+    val edited = this[KEY_SERVER_NOTICE] != encoded
+    this[KEY_SERVER_NOTICE] = encoded
+    if (!notifyNotices) {
+        this[KEY_ANNOUNCED_NOTICE] = notice.key
+        return NoticeChange.NONE
+    }
+    if (this[KEY_ANNOUNCED_NOTICE] != notice.key) return NoticeChange.SHOW
+    return if (edited) NoticeChange.UPDATE else NoticeChange.NONE
+}
+
 suspend fun ScheduleStore.putNotice(notice: NoticeDto?) {
-    context.dataStore.edit {
-        if (notice == null) it.remove(KEY_SERVER_NOTICE) else it[KEY_SERVER_NOTICE] = json.encodeToString(notice)
+    var change = NoticeChange.NONE
+    context.dataStore.edit { change = it.receiveNotice(notice, System.currentTimeMillis()) }
+    when (change) {
+        NoticeChange.NONE -> return
+        NoticeChange.CLEAR -> Notifications.noticeGone(context)
+        NoticeChange.SHOW, NoticeChange.UPDATE -> {
+            notice ?: return
+            val shown = Notifications.notice(context, notice.text, notice.expiresAt ?: return, change == NoticeChange.UPDATE)
+            if (shown && change == NoticeChange.SHOW) {
+                context.dataStore.edit { it[KEY_ANNOUNCED_NOTICE] = notice.key }
+            }
+        }
     }
 }
 

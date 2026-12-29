@@ -12,39 +12,23 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import pathlib
-import re
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import asdict, dataclass
 
 import httpx
 
-from ..api.published import filled_until
 from ..config import settings
-from ..domain.models import SheetTooSmall, SourceFormatChanged
+from ..domain.models import SheetNotFound
 from ..parser.csv_schedule import Limits
-from ..parser.native import ParserUnavailable, parse_group_sheet
+from ..parser.native import parse_auxiliary
 from ..service import alerts
+from ..service.clock import RefreshTimeout, _today
 from . import gsheets
 from .gsheets import SheetInfo
-from .sheet_memory import SheetIndex, _recent_miss, _remember_miss
+from .sheet_memory import SheetIndex, _remember_miss
 
 log = logging.getLogger(__name__)
-
-# Листов в книге больше сотни: экзамены, аудитории, графики. Расписание групп
-# ищем среди тех, чьё имя говорит о расписании и не говорит об индивидуальном.
-_LOOKS_LIKE_SCHEDULE = re.compile(r"расписан|график", re.IGNORECASE)
-_NOT_SCHEDULE = re.compile(r"индивидуальн|преподавател|аудитор|экз", re.IGNORECASE)
-# Лист, который по имени и есть расписание групп. Нужен, чтобы отличить
-# честный отказ («это календарный график») от тревожного («это наш лист,
-# но прочитать его не вышло»).
-_LOOKS_LIKE_GROUPS = re.compile(r"групп", re.IGNORECASE)
-_NUMBERS = re.compile(r"\d{1,2}")
-
-
-class SheetNotFound(LookupError):
-    """Листа на нужный день нет или до него не добраться.
-
-    Свой класс, а не голый LookupError: тот ловит заодно любой KeyError и
-    IndexError, и ошибка в коде выглядела бы как «колледж ещё не выложил».
-    """
 
 
 def _api_error(exc: Exception) -> str:
@@ -62,6 +46,15 @@ hide_key = gsheets.hide_key
 _LIST_KEEP = dt.timedelta(hours=6)
 _last_list: list[SheetInfo] = []
 _last_list_at: dt.datetime | None = None
+
+
+@dataclass
+class BookView:
+    sheets: list[SheetInfo] | None = None
+    failure: Exception | None = None
+
+
+_book = ContextVar[BookView | None]("refresh_book", default=None)
 # Сколько раз подряд Sheets API не ответил. Мёртвый ключ (отозван, квота)
 # иначе заметен, лишь когда кончится покрытие запомненного листа.
 # Один отказ — чих, два подряд — тревога.
@@ -71,9 +64,18 @@ API_FAILURES_TO_ALERT = 2
 _KEY_CODES = (400, 401, 403)
 
 
-def looks_like_groups(title: str) -> bool:
-    """Лист по имени — расписание групп (кандидат, до которого стоит достучаться)."""
-    return bool(_LOOKS_LIKE_GROUPS.search(title))
+@contextmanager
+def book_view(*, reset=False):
+    """Поиск и слежка делят свежий список, пока жив текущий заход."""
+    if not reset and (current := _book.get()) is not None:
+        yield current
+        return
+    view = BookView()
+    token = _book.set(view)
+    try:
+        yield view
+    finally:
+        _book.reset(token)
 
 
 def list_sheets(max_age: dt.timedelta | None = None) -> list[SheetInfo]:
@@ -85,6 +87,11 @@ def list_sheets(max_age: dt.timedelta | None = None) -> list[SheetInfo]:
     """
     global _api_failures, _last_list, _last_list_at
 
+    current = _book.get()
+    if current is not None and current.sheets is not None:
+        return current.sheets
+    if current is not None and current.failure is not None:
+        raise current.failure
     if max_age and _last_list and _last_list_at and dt.datetime.now(dt.UTC) - _last_list_at < max_age:
         return _last_list
     if not settings.sheets_api_key:
@@ -101,6 +108,8 @@ def list_sheets(max_age: dt.timedelta | None = None) -> list[SheetInfo]:
         )
     try:
         sheets = gsheets.list_sheets_via_api(settings.sheets_api_key)
+    except RefreshTimeout:
+        raise
     except Exception as exc:  # ключ протух, квота, сеть
         log.warning("Sheets API не ответил (%s)", hide_key(exc))
         # Отказом ключа считаются только ответы Google о ключе и квоте; сеть
@@ -120,8 +129,13 @@ def list_sheets(max_age: dt.timedelta | None = None) -> list[SheetInfo]:
         now = dt.datetime.now(dt.UTC)
         if _last_list and _last_list_at and now - _last_list_at < _LIST_KEEP:
             log.info("список листов — прежний, от %s", _last_list_at)
+            if current is not None:
+                current.failure = exc
+                current.sheets = _last_list
             return _last_list
         if _is_network(exc):
+            if current is not None:
+                current.failure = exc
             # Сеть — это сеть, и Google на минуту (429, 5xx) тоже: полчаса
             # льготы и сетевая тревога, как у выгрузки листа, а не «не нашёл
             # лист» со stale сразу.
@@ -133,88 +147,59 @@ def list_sheets(max_age: dt.timedelta | None = None) -> list[SheetInfo]:
         alerts.notify("key-ok", "Само исправилось. Sheets API снова отвечает: ключ работает.",
                       force=True, good=True)
     _api_failures = 0
+    if current is not None:
+        current.sheets = sheets
     _last_list, _last_list_at = sheets, dt.datetime.now(dt.UTC)
     return sheets
 
 
 def candidates(sheets: list[SheetInfo], day: dt.date) -> list[SheetInfo]:
     """Кандидаты в порядке правдоподобия: сперва те, чьи числа ближе к дате."""
-    picked = [
-        s for s in sheets
-        if not s.hidden
-        and _LOOKS_LIKE_SCHEDULE.search(s.title)
-        and not _NOT_SCHEDULE.search(s.title)
-    ]
+    order = parse_auxiliary("--sheets", {"candidates": {
+        "titles": [(s.title, s.hidden) for s in sheets], "day": day.isoformat(),
+    }})
+    return [sheets[i] for i in order]
 
-    def distance(sheet: SheetInfo) -> int:
-        numbers = [int(n) for n in _NUMBERS.findall(sheet.title)]
-        days = [n for n in numbers if 1 <= n <= 31]
-        return min((abs(n - day.day) for n in days), default=99)
 
-    return sorted(picked, key=distance)
+def read_sheet(downloaded: dict[str, str], gid: str | None, title: str) -> str:
+    if gid is not None and gid in downloaded:
+        return downloaded[gid]
+    return gsheets.fetch_sheet_csv(gid=gid, title=title or None)
 
 
 def resolve_window(
-    start: dt.date, days: int, state_dir: pathlib.Path, deep: bool = False
+    start: dt.date, days: int, state_dir: pathlib.Path, deep: bool = False,
+    *, downloaded: dict[str, str] | None = None, lost=(), missing=None,
 ) -> list[tuple[str, str | None]]:
-    """Листы, покрывающие ближайшие `days` дней, по порядку.
-
-    Неделя вперёд часто перешагивает границу листа: лист живёт две недели,
-    а в пятницу человек уже смотрит понедельник. Поэтому берём не один лист,
-    а все, что попадают в окно, — если следующий уже опубликован.
-
-    С `deep=False` соседний лист берём только из памяти: искать его в сети —
-    это читать листы-кандидаты целиком, по мегабайту и больше. Раз в сутки
-    (deep) не жалко, каждые двадцать минут — расточительство.
-    """
-    first = resolve_for(start, state_dir, deep=deep)
-    sheets = [first]
-
+    """Один поиск на всё окно, включая замену перенесённой недели."""
     if settings.sheet_gid:
-        return sheets
+        return [(f"gid {settings.sheet_gid}", settings.sheet_gid)]
 
     end = start + dt.timedelta(days=days - 1)
     index = SheetIndex(state_dir)
-    current = first
-    seen = {first[1] or first[0]}
-    while (edge := _covered_to(index, current[0])) is not None and edge < end:
-        following = index.following(edge, until=end)
-        if following is None:
-            if not deep:
-                break
-            deep = False
-            try:
-                following = resolve_for(edge + dt.timedelta(days=1), state_dir, deep=True)
-            except SheetNotFound:
-                log.info("следующий лист ещё не опубликован, отдаём что есть")
-                break
-            except (httpx.HTTPError, OSError) as exc:
-                log.info("следующий лист не посмотрелся (%s), отдаём что есть", type(exc).__name__)
-                break
-            index = SheetIndex(state_dir)
-        title, gid = following
-        identity = gid or title
-        if identity in seen:
-            if identity == (current[1] or current[0]) and title != current[0]:
-                sheets[-1] = following
-            break
-        known = index.known.get(title, {})
-        if known.get("from", "") > end.isoformat():
-            break
-        sheets.append(following)
-        seen.add(identity)
-        current = following
-    return sheets
-
-
-def _covered_to(index: SheetIndex, title: str) -> dt.date | None:
-    info = index.known.get(title)
-    if not info:
-        return None
-    try:
-        return dt.date.fromisoformat(info["to"])
-    except (KeyError, ValueError):
-        return None
+    selected, day = index.window(start, end, deep, lost, missing)
+    if day is not None:
+        try:
+            result = gsheets.search_sheets(
+                index, downloaded if downloaded is not None else {}, repairing=bool(lost),
+                tabs=[asdict(tab) for tab in list_sheets()],
+                selected=selected, day=day.isoformat(), until=end.isoformat(), deep=deep,
+                limits=asdict(_candidate_limits()), today=_today().isoformat(),
+                probed=dt.date.today().isoformat(),
+            )
+        except (SheetNotFound, httpx.HTTPError, OSError) as exc:
+            if not selected or lost:
+                raise
+            log.info("следующий лист недоступен (%s), отдаём что есть", type(exc).__name__)
+            return selected
+        for date in result["misses"]:
+            _remember_miss(state_dir, dt.date.fromisoformat(date))
+        selected = [tuple(sheet) for sheet in result["selected"]]
+    if not selected:
+        raise SheetNotFound(f"не нашёл лист, покрывающий {start.isoformat()}")
+    if lost:
+        index.save()
+    return selected
 
 
 def _candidate_limits() -> Limits:
@@ -234,108 +219,11 @@ def _candidate_limits() -> Limits:
 
 
 def resolve_for(
-    day: dt.date, state_dir: pathlib.Path, deep: bool = False
+    day: dt.date, state_dir: pathlib.Path, deep: bool = False,
+    *, downloaded: dict[str, str] | None = None,
 ) -> tuple[str, str | None]:
-    """Возвращает (название листа, gid) для даты.
-
-    Сначала смотрит в память — обычно этого хватает и в сеть ходить не надо.
-    Аварийная настройка из окружения перебивает всё. `deep` — искать в сети,
-    даже если недавно уже искали и не нашли.
-    """
-    if settings.sheet_gid:
-        # Имя — только подпись в ответе и журнале.
-        return f"gid {settings.sheet_gid}", settings.sheet_gid
-
-    index = SheetIndex(state_dir)
-    remembered = index.covering(day)
-    if remembered:
-        return remembered
-    if not deep and _recent_miss(state_dir, day):
-        return _fallback(index, day)
-
-    # Листы, до содержимого которых мы так и не добрались. Если день в итоге
-    # окажется не покрыт, разница принципиальная: «колледж ещё не выложил» —
-    # это одно, а «мы не смогли посмотреть» — совсем другое.
-    unread: list[str] = []
-    # Кого из них не прочла сеть: если только сеть, это сетевой сбой (льгота
-    # полчаса, тревога «таблица не прочиталась»), а не «лист не нашёлся».
-    network: dict[str, Exception] = {}
-
-    for sheet in candidates(list_sheets(), day):
-        if sheet.gid is None:
-            # Без gid лист не прочитать: сырой экспорт знает только gid. Sheets
-            # API gid отдаёт всегда, так что это его сбой. Молчать нельзя: это
-            # «мы не посмотрели».
-            log.info("у листа %r нет gid — его не прочитать", sheet.title)
-            if _LOOKS_LIKE_GROUPS.search(sheet.title):
-                unread.append(sheet.title)
-            continue
-        try:
-            text = gsheets.fetch_sheet_csv(gid=sheet.gid, title=sheet.title)
-            if not text.strip():
-                if _LOOKS_LIKE_GROUPS.search(sheet.title):
-                    unread.append(sheet.title)
-                continue
-            snapshot = parse_group_sheet(text, sheet.title, sheet.gid, limits=_candidate_limits(), around=day)
-        except ParserUnavailable:
-            raise
-        except gsheets.SheetClosed:
-            # Закрытая таблица — не «добраться не вышло»: смотреть надо доступ,
-            # а не сеть и ключ. Наверх — как в заходе по gid.
-            raise
-        except SheetTooSmall as exc:
-            # Каркас дат без пар или один-два дня — лист прочитан, колледж его
-            # только заводит (каникулы, начало семестра). Это «ещё не
-            # выложено», а не «добраться не вышло» со stale у всех.
-            log.info("лист %r ещё не заполнен: %s", sheet.title, exc)
-            continue
-        except SourceFormatChanged as exc:
-            # «Не похож на расписание групп» — обычно честный отказ: в книге
-            # лежат и календарный график, и расписание аудиторий. Но если так
-            # ответил лист, который по имени и есть расписание групп, то либо
-            # формат переделали, либо мы разучились его читать.
-            if _LOOKS_LIKE_GROUPS.search(sheet.title):
-                unread.append(sheet.title)
-            log.info("лист %r не похож на расписание групп: %s", sheet.title, exc)
-            continue
-        except Exception as exc:
-            # Тревожимся только за листы, которые по имени и есть расписание
-            # групп: в книге сотня кандидатов, и половина из них — графики
-            # и расписания аудиторий, до которых нам дела нет.
-            if _LOOKS_LIKE_GROUPS.search(sheet.title):
-                unread.append(sheet.title)
-                if _is_network(exc):
-                    network[sheet.title] = exc
-            log.warning("лист %r не прочитался: %s", sheet.title, exc)
-            continue
-
-        coverage = snapshot.coverage
-        if not coverage:
-            continue
-        # До последнего дописанного дня, а не до конца каркаса дат.
-        last = filled_until(snapshot) or coverage[1]
-        index.remember(sheet.title, sheet.gid, coverage[0], last)
-        if coverage[0] <= day <= last:
-            return sheet.title, sheet.gid
-
-    # Ни один лист не покрывает день. Это не обязательно поломка: между листами
-    # есть воскресенье, которого нет ни в одном из них.
-    #
-    # Но если мы при этом до чего-то не добрались, промолчать нельзя. Иначе
-    # прежний снимок останется под видом свежего, приложение скажет «колледж
-    # ещё не выложил» — а проверить это утверждение мы как раз и не смогли.
-    # Пусть лучше служба уйдёт в stale и скажет, что беда у нас.
-    if unread and set(unread) <= set(network):
-        raise network[unread[-1]]
-    if unread:
-        raise SheetNotFound(
-            f"лист на {day.isoformat()} не нашёлся, а до "
-            + ", ".join(repr(title) for title in unread)
-            + " добраться не вышло"
-        )
-
-    _remember_miss(state_dir, day)
-    return _fallback(index, day)
+    """Один лист для утренней проверки."""
+    return resolve_window(day, 1, state_dir, deep=deep, downloaded=downloaded)[0]
 
 
 def _is_network(exc: Exception) -> bool:
@@ -343,15 +231,3 @@ def _is_network(exc: Exception) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code == 429 or exc.response.status_code >= 500
     return isinstance(exc, (httpx.TransportError, OSError))
-
-
-def _fallback(index: SheetIndex, day: dt.date) -> tuple[str, str | None]:
-    fallback = index.nearest(day)
-    if fallback:
-        log.info(
-            "лист на %s не нашёлся, беру ближайший: %r",
-            day.isoformat(), fallback[0],
-        )
-        return fallback
-
-    raise SheetNotFound(f"не нашёл лист, покрывающий {day.isoformat()}")

@@ -35,7 +35,7 @@ import java.time.temporal.ChronoUnit
 import ru.whensclass.R
 import ru.whensclass.data.ScheduleDto
 import ru.whensclass.data.sheetLink
-import ru.whensclass.ui.MainActivity
+import ru.whensclass.ui.ScheduleActivity
 
 /** Содержимое дневного виджета — отдельно от [ScheduleWidget], чтобы отрисовать при отладке без установки. */
 @Composable
@@ -79,6 +79,7 @@ fun ScheduleWidgetContent(
     ) {
         // День виджета: пары, пометки графика и непрочитанность — из одной записи.
         val today = schedule?.days?.firstOrNull { it.date == day.toString() }
+        val range = dayOffsets(schedule, day.minusDays(offset.toLong()))
         Header(
             groupName ?: "Расписание",
             day,
@@ -86,8 +87,8 @@ fun ScheduleWidgetContent(
             fetchedAt,
             millisOf(now),
             // Шаги листания — от дня, с которого виджет открыт (вечером это завтра).
-            firstOffset(schedule, day.minusDays(offset.toLong())),
-            lastOffset(schedule, day.minusDays(offset.toLong())),
+            range.first,
+            range.last,
             busy,
             done,
             failed,
@@ -137,7 +138,7 @@ fun ScheduleWidgetContent(
                     freePairStart = ru.whensclass.ui.startsFreePair(day.toString(), schedule.days, schedule.groupNames),
                     // Время — как на экране: «до полудня» своя фраза (к полудню виджет
                     // перерисовывается, MidnightUpdater); простоя экрана виджет не знает.
-                    now = collegeNow(),
+                    now = now,
                 ),
                 colors, open = actionStartActivity(openDay(context, day)),
             )
@@ -173,22 +174,17 @@ fun ScheduleWidgetContent(
     }
 }
 
-/**
- * До какого дня вперёд есть данные — в шагах листания. Не по длине списка: расписание приходит с
- * понедельника, вместе с прожитыми днями.
- */
-internal fun lastOffset(schedule: ScheduleDto?, today: LocalDate): Int =
-    offsets(schedule, today).maxOrNull()?.coerceIn(0, ScheduleWidget.MAX_OFFSET) ?: 0
-
-/** Насколько далеко назад есть данные: прожитые дни недели лежат на телефоне, и листать к ним можно, как на экране. */
-internal fun firstOffset(schedule: ScheduleDto?, today: LocalDate): Int =
-    offsets(schedule, today).minOrNull()?.coerceIn(-ScheduleWidget.MAX_OFFSET, 0) ?: 0
-
-private fun offsets(schedule: ScheduleDto?, today: LocalDate): List<Int> {
-    return schedule?.days
-        ?.mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }
-        ?.map { ChronoUnit.DAYS.between(today, it).toInt() }
-        .orEmpty()
+/** Границы листания от дня открытия, в том числе назад к прошедшим дням. */
+internal fun dayOffsets(schedule: ScheduleDto?, base: LocalDate): IntRange {
+    var first = 0
+    var last = 0
+    for (day in schedule?.days.orEmpty()) {
+        val date = runCatching { LocalDate.parse(day.date) }.getOrNull() ?: continue
+        val offset = ChronoUnit.DAYS.between(base, date).toInt()
+        first = minOf(first, offset)
+        last = maxOf(last, offset)
+    }
+    return first.coerceAtLeast(-ScheduleWidget.MAX_OFFSET)..last.coerceAtMost(ScheduleWidget.MAX_OFFSET)
 }
 
 @Composable
@@ -316,14 +312,14 @@ internal data class Fit(val narrow: Boolean, val dense: Boolean, val scale: Floa
 
 /** Приложение открывается на том же дне, что показывает виджет; null — на том, что откроется само. */
 internal fun openDay(context: android.content.Context, day: LocalDate?): Intent {
-    val intent = Intent(context, MainActivity::class.java)
+    val intent = Intent(context, ScheduleActivity::class.java)
         // CLEAR_TOP: без него каждое нажатие клало бы в стек ещё копию экрана; SINGLE_TOP: без него
         // CLEAR_TOP пересоздаёт живой экран.
         .addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP,
         )
-    if (day != null) intent.putExtra(MainActivity.EXTRA_DAY, day.toString())
+    if (day != null) intent.putExtra(ScheduleActivity.EXTRA_DAY, day.toString())
     return intent
 }
 

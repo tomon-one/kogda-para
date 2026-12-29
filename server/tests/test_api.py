@@ -90,6 +90,39 @@ def test_groups(client):
     assert "isp-924-2" in ids
 
 
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_teacher_during_publication(client, version):
+    old = client.app.state.store
+    tid = next(iter(old.teachers.names))
+    path = f"/{version}/teacher/{tid}"
+    expected = client.get(path)
+    assert expected.status_code == 200
+
+    class SwitchingStore:
+        # Сразу после получения снимка публикуется пустой индекс.
+        current = old
+        known_teacher = old.known_teacher
+
+        def read_view(self, include_teachers=False):
+            view = self.current.read_view(include_teachers)
+            self.current = FakeStore(None)
+            return view
+
+        @property
+        def snapshot(self):
+            return self.read_view()[0]
+
+        def __getattr__(self, name):
+            return getattr(self.current, name)
+
+    app = FastAPI()
+    app.include_router(router)
+    app.state.store = SwitchingStore()
+    with TestClient(app) as changing:
+        assert changing.get(path).json() == expected.json()
+        assert changing.get(path).status_code == 503
+
+
 def test_schedule(client):
     response = client.get("/v1/schedule/isp-924-2", params={"from": "2026-09-07"})
     assert response.status_code == 200
@@ -425,7 +458,7 @@ def test_broken_snapshot_on_disk_falls_back_to_the_previous(tmp_path, fixture_cs
     assert again.load() is True and again.generated == generated
 
 
-def test_failed_write_after_fallback_keeps_the_previous_snapshot(tmp_path, fixture_csv, monkeypatch):
+def test_failed_write_after_fallback_keeps_the_previous_snapshot(tmp_path, fixture_csv):
     from whensclass.storage import snapshot_store
 
     store = snapshot_store.SnapshotStore(tmp_path)
@@ -437,12 +470,13 @@ def test_failed_write_after_fallback_keeps_the_previous_snapshot(tmp_path, fixtu
     restarted = snapshot_store.SnapshotStore(tmp_path)
     assert restarted.load()
 
-    def fail(*args):
-        raise OSError("диск не записал снимок")
-
-    monkeypatch.setattr(snapshot_store, "write_json", fail)
+    # Запись во временный файл проходит, замена каталога файлом — нет.
+    restarted.path.rename(tmp_path / "broken")
+    restarted.path.mkdir()
     with pytest.raises(OSError):
         restarted.put(snapshot, first + dt.timedelta(minutes=40))
+    assert restarted.generated == first
+    assert not list(tmp_path.glob(".tmp*"))
     again = snapshot_store.SnapshotStore(tmp_path)
     assert again.load() and again.generated == first
 
@@ -533,6 +567,11 @@ def test_home_gzip_preserves_schedule_and_notice_without_duplicate_fields(client
     assert client.get("/v1/meta").json()["notice"] == body["notice"]
     unchanged = client.get(path, headers={"If-None-Match": tag})
     assert unchanged.status_code == 304 and unchanged.content == b""
+    rich = dict(body["notice"], id="yard", md="**Вход со двора**")
+    notice.write_text(json.dumps(rich))
+    edited = client.get(path, headers={"If-None-Match": tag})
+    assert edited.status_code == 200 and edited.json()["notice"] == rich
+    tag = edited.headers["ETag"]
     notice.write_text(json.dumps({"text": "Вход со двора", "until": dt.datetime.now(dt.UTC).isoformat()}))
     changed = client.get(path, headers={"If-None-Match": tag})
     assert changed.status_code == 200 and changed.json()["notice"] is None

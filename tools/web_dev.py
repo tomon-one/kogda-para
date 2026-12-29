@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Сайт на этой машине — для разработки.
 
-Отдаёт web/ на / и на /tested/ (как nginx на сервере), а /v1/ пересылает
+Отдаёт web/ на / и на /tested/ (как nginx на сервере), а /v2/ пересылает
 службе: по умолчанию боевой, --api http://127.0.0.1:8081 — локальной.
 Из web/ сервис-воркер не ставится: страница видит «__BUILD__» и не
 регистрирует его, чтобы правки были видны сразу; из сборки с номером (--root)
 — ставится, как на сервере.
 
-    python3 tools/web_dev.py [--port 8090] [--api https://kogda-para-nsk.ru]
+    python3 tools/web_dev.py [--port 8090] [--api https://api.kogda-para-nsk.ru]
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ import urllib.error
 import urllib.request
 
 WEB = pathlib.Path(__file__).resolve().parent.parent / "web"
+API = "https://api.kogda-para-nsk.ru"
+SITE = "https://kogda-para-nsk.ru"
 TYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -35,16 +37,18 @@ CSP = ("default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'non
 
 
 def make_handler(api: str, web: pathlib.Path):
+    site = SITE if api == API else api
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
-            if path.startswith("/v1/") or path == "/healthz":
+            if path.startswith(("/v1/", "/v2/")) or path == "/healthz":
                 self.proxy()
                 return
             if path.startswith("/download/"):
                 # Сборки здесь нет — за ней на сервер.
                 self.send_response(302)
-                self.send_header("Location", api + path)
+                self.send_header("Location", site + path)
                 self.end_headers()
                 return
             if path.startswith("/tested/"):
@@ -71,7 +75,8 @@ def make_handler(api: str, web: pathlib.Path):
             self.wfile.write(body)
 
         def proxy(self) -> None:
-            request = urllib.request.Request(api + self.path)
+            host = api if self.path.startswith("/v2/") else site
+            request = urllib.request.Request(host + self.path)
             if self.headers.get("If-None-Match"):
                 request.add_header("If-None-Match", self.headers["If-None-Match"])
             try:
@@ -99,7 +104,7 @@ def make_handler(api: str, web: pathlib.Path):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=8090)
-    parser.add_argument("--api", default="https://kogda-para-nsk.ru")
+    parser.add_argument("--api", default=API)
     # Каталог со сборкой, как её собирает выкладка, — проверить сервис-воркер.
     parser.add_argument("--root", type=pathlib.Path, default=WEB)
     args = parser.parse_args()

@@ -2,9 +2,9 @@
 // Правила те же, что в приложении (ScheduleRepository.kt, ScheduleMerge.kt,
 // DayList.kt, DayFormat.kt).
 
-import { addDays, dayOfYear, isDate, plural, weekday } from './time.js';
-import { isCancelled, isOnline, onlineLabel, pairLabel, roomLabel } from './format.js';
-import { ownOnly } from './group-merge.js';
+import { addDays, collegeNow, dayOfYear, isDate, plural, weekday } from './time.js';
+import { isCancelled, isOnline, onlineLabel, pairLabel, roomLabel, subjectBase, subjectKey, withoutCredit } from './format.js';
+import { isNeighbours, onlyAt } from './group-merge.js';
 
 /** Дней в окне: эта неделя и следующая, с понедельника. */
 export var DAYS = 14;
@@ -17,71 +17,15 @@ export function windowMark(from) {
   return from + '/' + DAYS;
 }
 
-export { isNeighbours, ownOnly, MAX_GROUPS, combineGroups } from './group-merge.js';
+export { isNeighbours, ownOnly, MAX_GROUPS, combineGroups, shortLabels, onlyAt, subgroupsOf } from './group-merge.js';
+export { hasCredit, subjectKey, withoutCredit } from './format.js';
 
-/**
- * Подписи групп для значков (shortLabels в GroupMarks.kt): подгруппы той же
- * группы, что своя, — коротко, «/1», «/2»; остальные — полным названием.
- */
-export function shortLabels(names) {
-  var m = /^(.+)\/(\d+)$/.exec(String(names[0] || '').trim());
-  return names.map(function (name) {
-    var n = /^(.+)\/(\d+)$/.exec(String(name).trim());
-    return m && n && n[1] === m[1] ? '/' + n[2] : name;
-  });
-}
-
-/**
- * Подпись пары, которой нет у своей группы: «Только у /4», «Только у /2, БД-1125».
- * Длинный список в узкой строке не читается — тогда «Только у других групп»:
- * кто именно, видно по значкам под временем.
- */
-export function onlyAt(slots, names) {
-  var labels = shortLabels(names);
-  var whose = (slots || []).slice().sort(function (a, b) { return a - b; }).map(function (i) { return labels[i]; })
-    .filter(Boolean).join(', ');
-  return !whose || whose.length > ONLY_AT_MAX ? 'Только у других групп' : 'Только у ' + whose;
-}
-
-var ONLY_AT_MAX = 20;
-
-/** Остальные подгруппы своей группы по номеру: для «ИСП-924/1» — «ИСП-924/2», … */
-export function subgroupsOf(name, groups) {
-  var m = /^(.+)\/(\d+)$/.exec(String(name || '').trim());
-  if (!m) return [];
-  return (groups || []).map(function (g) {
-    var n = /^(.+)\/(\d+)$/.exec(String(g.name || '').trim());
-    return n && n[1] === m[1] && g.name.trim() !== name.trim() ? { n: Number(n[2]), g: g } : null;
-  }).filter(Boolean)
-    .sort(function (a, b) { return a.n - b.n; })
-    .map(function (x) { return x.g; });
-}
-
-// Пометка зачёта или экзамена в названии из таблицы: «Экономика отрасли ЗАЧЕТ» —
-// тот же предмет, что без неё, и своё имя в таблице сокращений у обоих вариантов одно.
-var CREDIT_MARK = /\s+(?:\(зач[её]ты?\)|зач[её]ты?)\s*$/i;
-
-export function withoutCredit(subject) {
-  return subject.replace(CREDIT_MARK, '').trim();
-}
-
-export function hasCredit(lesson) {
-  return CREDIT_MARK.test(lesson.s) || CREDIT_MARK.test(lesson.sn || '');
-}
-
-function subjectBase(subject) {
-  return withoutCredit(subject).replace(/\s+экзамен\s*$/i, '').trim() || subject;
-}
-
-export function subjectKey(subject) {
-  return subjectBase(subject).toLowerCase();
-}
-
-export function rememberSubjects(catalog, days) {
+export function rememberSubjects(catalog, days, source) {
   var subjects = Object.assign(Object.create(null), catalog || {});
   (days || []).forEach(function (day) {
     (day.l || []).forEach(function (lesson) {
-      if (!isCancelled(lesson) && (lesson.sn || !(lesson.s in subjects))) {
+      if (isCancelled(lesson) || (source && isNeighbours(source, lesson))) return;
+      if (lesson.sn || !(lesson.s in subjects)) {
         subjects[lesson.s] = lesson.sn ? withoutCredit(lesson.sn) : null;
       }
     });
@@ -123,7 +67,7 @@ export function rememberSubjectSources(history, schedules) {
     if (!schedule) return;
     var teacher = schedule.kind === 'teacher';
     var id = subjectSourceId(schedule.g, teacher);
-    remembered[id] = rememberSubjects(remembered[id], (teacher ? schedule : ownOnly(schedule)).days);
+    remembered[id] = rememberSubjects(remembered[id], schedule.days, schedule);
   });
   return remembered;
 }
@@ -165,6 +109,8 @@ export function daysWithGaps(schedule) {
   if (cov.length !== 2 || !isDate(cov[0]) || !isDate(cov[1])) return present;
   var known = present.map(function (d) { return d.d; }).filter(isDate).sort();
   if (!known.length) return present;
+  // Ответ ограничен двумя неделями. При ошибке в годе не создаём сотни карточек.
+  if (known[known.length - 1] >= addDays(known[0], DAYS)) return present;
   var have = {};
   present.forEach(function (d) { have[d.d] = d; });
   var out = [];
@@ -218,8 +164,7 @@ export function currentLessonNumber(bells, day, now) {
  * прочитала. `now` — {date, sec} (collegeNow).
  */
 export function teacherNow(schedule, now) {
-  var day = null;
-  (schedule.days || []).forEach(function (d) { if (d.d === now.date) day = d; });
+  var day = (schedule.days || []).find(function (d) { return d.d === now.date; });
   if (!day) return 'Сегодня пар нет';
   // Что в этот день, служба не знает: «свободен» было бы выдумкой.
   if (day.un) return null;
@@ -243,17 +188,16 @@ export function teacherNow(schedule, now) {
     }
   }
 
-  var windows = [];
+  var next = null, previous = null;
   lessons.forEach(function (l) {
     var range = bells[String(l.n)] || [];
     var start = parseTime(range[0]);
-    if (start != null) windows.push({ start: start, end: parseTime(range[1]), from: range[0], to: range[1] });
+    if (start == null) return;
+    if (start > now.sec && (!next || start < next.start)) next = { start: start, from: range[0] };
+    var end = parseTime(range[1]);
+    if (end != null && end <= now.sec && (!previous || end > previous.end)) previous = { end: end, to: range[1] };
   });
-  var next = windows.filter(function (w) { return w.start > now.sec; })
-    .sort(function (a, b) { return a.start - b.start; })[0];
   if (!next) return 'На сегодня пар больше нет';
-  var previous = windows.filter(function (w) { return w.end != null && w.end <= now.sec; })
-    .sort(function (a, b) { return b.end - a.end; })[0];
   return previous ? 'Свободен с ' + previous.to + ' до ' + next.from : 'Свободен до ' + next.from;
 }
 
@@ -287,6 +231,12 @@ export function dayBells(schedule, day) {
   return (day && day.bl) || (schedule && schedule.bells) || {};
 }
 
+// Кабинеты 55 и 55/… относятся ко второму входу.
+export function possibleAnthem(lesson, bells) {
+  return lesson.n === 1 && (bells[1] || [])[0] === '08:20' && !isOnline(lesson) && !isCancelled(lesson) &&
+    /^(\d{3}|(?!55)\d{2})(\/\d)?[А-Яа-яA-Za-z]?$/.test((lesson.r || '').trim());
+}
+
 /**
  * С какого дня открыть список (openingDay в DayList.kt): сегодня, а когда
  * последний звонок сегодня уже прозвенел — завтра, как «Аудитории».
@@ -304,6 +254,28 @@ export function bellsOn(schedule, date) {
   var days = (schedule && schedule.days) || [];
   for (var i = 0; i < days.length; i++) if (days[i].d === date) return dayBells(schedule, days[i]);
   return dayBells(schedule, null);
+}
+
+// Службе нужно время прочитать лист. Разносим запросы клиентов за общим Wi-Fi.
+export function refreshDue(schedule, ms, last, offset) {
+  var now = collegeNow(ms);
+  var minute = Math.floor((now.sec - offset) / 60);
+  if (minute < 6 * 60) return false;
+  var slot = minute - minute % 20;
+  var bells = bellsOn(schedule, now.date);
+  Object.keys(bells).forEach(function (key) {
+    var start = parseTime((bells[key] || [])[0]);
+    if (start == null) return;
+    [-20, -10, -5, 0, 5, 10].forEach(function (delta) {
+      var at = Math.floor(start / 60) + delta;
+      if (at <= minute && at > slot) slot = at;
+    });
+  });
+  var planned = ms - ms % 1000 - (now.sec - slot * 60) * 1000;
+  // checked меняется в начале разбора. Через две минуты проверяем результат и возможный повтор.
+  var due = planned + offset * 1000;
+  return last > ms || last < due || (last < due + 120000 && ms >= due + 120000) ||
+    ms - last >= 5 * 60000;
 }
 
 /** «09:00–10:30»; одно начало, если конца нет; null — пары нет в сетке. */
@@ -456,6 +428,12 @@ function text(value) {
   return typeof value === 'number' ? String(value) : undefined;
 }
 
+function copyNames(source, target, key) {
+  if (!Array.isArray(source[key])) return;
+  var names = source[key].filter(function (name) { return typeof name === 'string'; });
+  if (names.length) target[key] = names;
+}
+
 /**
  * Ответ службы — к форме из docs/api.md: поле чужого типа отбрасывается или
  * приводится. Иначе одно такое поле (кабинет числом, звонок строкой)
@@ -468,7 +446,8 @@ function cleanBells(raw) {
   if (raw && typeof raw === 'object') {
     Object.keys(raw).forEach(function (n) {
       var range = raw[n];
-      if (Array.isArray(range)) out[n] = range.filter(function (t) { return typeof t === 'string'; });
+      if (!Array.isArray(range) || typeof range[0] !== 'string') return;
+      out[n] = typeof range[1] === 'string' ? [range[0], range[1]] : [range[0]];
     });
   }
   return out;
@@ -489,7 +468,7 @@ export function cleanSchedule(body) {
   }
   out.bells = cleanBells(body.bells);
   body.days.forEach(function (day) {
-    if (!day || typeof day.d !== 'string') return;
+    if (!day || !isDate(day.d)) return;
     var clean = { d: day.d, l: [] };
     if (typeof day.col === 'string') clean.col = day.col;
     if (typeof day.row === 'number') clean.row = day.row;
@@ -499,10 +478,8 @@ export function cleanSchedule(body) {
     if (day.st === 'session' || day.st === 'holidays' || day.st === 'practice') clean.st = day.st;
     if (day.un === 'kept' || day.un === 'missing') {
       clean.un = day.un;
-      var ug = Array.isArray(day.ug) ? day.ug.filter(function (g) { return typeof g === 'string'; }) : [];
-      if (ug.length) clean.ug = ug;
-      var uk = Array.isArray(day.uk) ? day.uk.filter(function (g) { return typeof g === 'string'; }) : [];
-      if (uk.length) clean.uk = uk;
+      copyNames(day, clean, 'ug');
+      copyNames(day, clean, 'uk');
     }
     (Array.isArray(day.l) ? day.l : []).forEach(function (l) {
       if (!l || typeof l.n !== 'number') return;
@@ -511,15 +488,13 @@ export function cleanSchedule(body) {
         var value = text(l[key]);
         if (value) lesson[key] = value;
       });
-      if (Array.isArray(l.t)) {
-        var teachers = l.t.filter(function (t) { return typeof t === 'string'; });
-        if (teachers.length) lesson.t = teachers;
-      }
+      copyNames(l, lesson, 't');
       if (l.o) lesson.o = 1;
       if (l.x) lesson.x = 1;
       clean.l.push(lesson);
     });
     out.days.push(clean);
   });
+  if (body.days.length && !out.days.length) throw new Error('В расписании нет корректных дат');
   return out;
 }

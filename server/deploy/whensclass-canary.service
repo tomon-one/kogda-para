@@ -1,9 +1,3 @@
-# /etc/systemd/system/whensclass-canary.service — ставит владелец.
-# Канарейка раз в сутки: не переделали ли таблицу (tools/check_source.py).
-# Раньше — строка crontab root без env: без темы ntfy и ключа Sheets API
-# и от root, без ужесточения службы, по каталогу, куда пишет
-# служба. Теперь от whensclass, с тем же env и теми же
-# ограничениями, что у службы; вывод — в journald.
 [Unit]
 Description=WhensClass canary: does the college sheet still parse
 Wants=network-online.target
@@ -11,11 +5,13 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=180
 User=whensclass
 Group=whensclass
 WorkingDirectory=/opt/whensclass
 EnvironmentFile=/etc/whensclass/env
-ExecStart=/opt/whensclass/.venv/bin/python tools/check_source.py --quiet --state-dir /var/lib/whensclass
+UnsetEnvironment=WHENSCLASS_VK_TOKEN WHENSCLASS_VAPID_KEY
+ExecStart=/opt/whensclass/bin/whensclass-http --canary /var/lib/whensclass
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
@@ -26,11 +22,6 @@ ReadOnlyPaths=-/var/lib/whensclass/apk
 # Файлы состояния — только владельцу, как у службы (hardening.conf).
 UMask=0077
 
-# Узкий профиль процесса: канарейка разбирает
-# сетевой ввод, и если её всё же захватят, пусть это будет процесс без
-# лишних семейств адресов, системных вызовов и чужих процессов в /proc.
-# Только то, что не мешает Python и httpx; ProcSubset не ставим — он
-# прячет /proc/meminfo, который читают библиотеки.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
 SystemCallArchitectures=native

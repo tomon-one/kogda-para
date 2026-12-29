@@ -1,8 +1,9 @@
 import { h, actionLink, snackbar, copyText, icon } from './dom.js';
+import { apiFetch } from '../api.js';
 import * as store from '../store.js';
 import { dayTitle, capitalize, weekday } from '../time.js';
 import { comparisonCard, comparisonImage } from './compare.js';
-import { currentLessonNumber, dayBells, daySummary, daysWithGaps, freeDay, hasCredit, lessonTime, onlyAt, shortLabels, startsFreePair, stateDayText, subjectKey, unreadNotes, withoutCredit } from '../schedule.js';
+import { currentLessonNumber, dayBells, daySummary, daysWithGaps, freeDay, hasCredit, lessonTime, onlyAt, possibleAnthem, shortLabels, startsFreePair, stateDayText, subjectKey, unreadNotes, withoutCredit } from '../schedule.js';
 import {
   dayCaption, dayImageLink, isCancelled, isKnownWebinar, isOnline, isWebLink, kindName, linkEnd, linkHost, onlineLabel,
   roomLabel, shortenName,
@@ -16,9 +17,13 @@ import {
 export function dayCards(schedule, now, before, beforeDay, comparison) {
   var days = comparison ? comparison.days : daysWithGaps(schedule);
   var teacher = schedule.kind === 'teacher';
-  // Картинка — дня группы: у преподавателя день собран из чужих групп.
-  var groupIds = teacher ? [] : schedule.groupIds || [schedule.g];
-  var subject = subjectFormatter();
+  var groups = schedule.groupNames || [];
+  var view = {
+    teacher: teacher, subject: subjectFormatter(), groups: groups, labels: shortLabels(groups),
+    anthem: store.get('showAnthem') === true ? anthemMark : null,
+    // У преподавателя день собран из разных групп, общей картинки нет.
+    groupIds: teacher ? [] : schedule.groupIds || [schedule.g],
+  };
   var placed = false;
   var list = h('div', { class: 'days' });
   days.forEach(function (day, i) {
@@ -31,10 +36,9 @@ export function dayCards(schedule, now, before, beforeDay, comparison) {
       list.appendChild(h('div', { class: 'week-next' }, 'Следующая неделя'));
     }
     if (comparison) {
-      list.appendChild(comparisonCard(day, now, comparison, subject, comparisonImageButton, onlineLink));
+      list.appendChild(comparisonCard(day, now, comparison, view.subject, comparisonImageButton, onlineLink, view.anthem));
     } else {
-      var freePairStart = startsFreePair(days, i, schedule.groupNames);
-      list.appendChild(dayCard(day, dayBells(schedule, day), now, teacher, schedule.groupNames || [], freePairStart, groupIds, subject));
+      list.appendChild(dayCard(day, dayBells(schedule, day), now, view, startsFreePair(days, i, groups)));
     }
   });
   // Если сохранённое окно целиком в прошлом, предупреждение должно быть на виду.
@@ -65,7 +69,8 @@ export function holidayNote(date) {
   return day >= '01-01' && day <= '01-08' ? '🎄 С Новым годом!' : null;
 }
 
-function dayCard(day, bells, now, teacher, groups, freePairStart, groupIds, subject) {
+function dayCard(day, bells, now, view, freePairStart) {
+  var groups = view.groups, groupIds = view.groupIds, teacher = view.teacher;
   var isToday = day.d === now.date;
   var past = day.d < now.date;
   var current = isToday ? currentLessonNumber(bells, day.d, now) : null;
@@ -73,7 +78,6 @@ function dayCard(day, bells, now, teacher, groups, freePairStart, groupIds, subj
   var shareSlot = groupIds.findIndex(function (id, slot) {
     return id && lessons.some(function (l) { return shareLesson(l, slot); });
   });
-  var imageLessons = shareSlot < 0 ? [] : lessons.filter(function (l) { return shareLesson(l, shareSlot); });
   var stateText = stateDayText(day.st);
   var chips = [];
   if (stateText) chips.push(stateText);
@@ -85,7 +89,7 @@ function dayCard(day, bells, now, teacher, groups, freePairStart, groupIds, subj
   }, h('div', { class: 'day-title' },
     h('div', { class: 'day-heading' },
       h('h2', { class: 'day-name' }, dayTitle(day.d, now.date)),
-      imageLessons.length ? dayImageButton(groupIds[shareSlot], day.d, imageLessons, bells, shareSlot > 0 ? groups[shareSlot] : null) : null),
+      shareSlot >= 0 ? dayImageButton(groupIds[shareSlot], day, shareSlot, bells, shareSlot > 0 ? groups[shareSlot] : null) : null),
     chips.length ? h('div', { class: 'day-states' },
       chips.map(function (chip) { return h('span', { class: 'day-state' }, chip); })) : null,
     summary ? h('span', { class: 'day-summary' }, summary) : null));
@@ -108,15 +112,12 @@ function dayCard(day, bells, now, teacher, groups, freePairStart, groupIds, subj
   // Своих пар нет, а у выбранных групп есть: это уже сказала сводка под датой
   // («Пары только у …»), у самих пар подпись не повторяем. Отменённые сводка
   // не считает — у них подпись остаётся.
-  var allForeign = groups.length > 0 && lessons.every(function (l) { return isForeign(l, groups); });
+  var own = groups.length ? lessons.filter(function (l) { return !isForeign(l, groups); }) : lessons;
   lessons.forEach(function (lesson, index) {
-    // Пара только у других групп — не «идёт сейчас»: человек на ней не сидит.
-    var foreign = isForeign(lesson, groups);
     // С порядком: у одного номера бывают две пары — подгруппы в разных кабинетах.
     var key = day.d + ':' + lesson.n + ':' + (lesson.gr || (lesson.slots || []).join('-')) + ':' + index;
-    card.appendChild(lessonRow(lesson, bells, lesson.n === current && !isCancelled(lesson) && !foreign, key, groups, allForeign && !isCancelled(lesson), subject));
+    card.appendChild(lessonRow(lesson, bells, current, key, view, !own.length));
   });
-  var own = groups.length ? lessons.filter(function (l) { return !isForeign(l, groups); }) : lessons;
   if (own.length && own.every(isCancelled)) {
     // Преподавателю отмена всех пар — сорванные часы, не удача.
     card.appendChild(h('p', { class: 'day-cancelled' }, teacher ? 'Все пары отменены' : 'Всё отменили. Повезло'));
@@ -141,8 +142,10 @@ export function subjectFormatter() {
     if (!bySubject.has(key)) bySubject.set(key, custom[name]);
   });
   return function (lesson) {
-    var name = Object.prototype.hasOwnProperty.call(custom, lesson.s) ? custom[lesson.s] : bySubject.get(subjectKey(lesson.s));
-    if (name) return withoutCredit(name);
+    if (bySubject.size) {
+      var name = Object.prototype.hasOwnProperty.call(custom, lesson.s) ? custom[lesson.s] : bySubject.get(subjectKey(lesson.s));
+      if (name) return withoutCredit(name);
+    }
     var text = short && lesson.sn ? capitalize(lesson.sn) : lesson.s;
     return hasCredit(lesson) ? withoutCredit(text) : text;
   };
@@ -157,8 +160,15 @@ function isForeign(lesson, groups) {
   return groups.length > 0 && (lesson.slots || []).indexOf(0) < 0;
 }
 
-function lessonRow(lesson, bells, isNow, key, groups, saidAbove, subject) {
+function anthemMark(lesson, bells) {
+  return possibleAnthem(lesson, bells) ? h('div', { class: 'anthem-mark' }, 'Возможен гимн') : null;
+}
+
+function lessonRow(lesson, bells, current, key, view, allForeign) {
+  var groups = view.groups;
   var foreign = isForeign(lesson, groups);
+  var cancelled = isCancelled(lesson);
+  var isNow = !foreign && !cancelled && lesson.n === current;
   var time = lessonTime(bells, lesson.n);
   var place;
   if (isOnline(lesson)) {
@@ -173,8 +183,8 @@ function lessonRow(lesson, bells, isNow, key, groups, saidAbove, subject) {
   // строкой, в обычном — друг под другом.
   var body = h('div', { class: 'lesson-body' },
     // Чья пара — первой строкой: сначала видно, что она не своя.
-    foreign && !saidAbove ? h('div', { class: 'sub only-at' }, onlyAt(lesson.slots, groups)) : null,
-    h('div', { class: 'subject' + (isCancelled(lesson) ? ' cancelled' : '') }, subject(lesson)),
+    foreign && (!allForeign || cancelled) ? h('div', { class: 'sub only-at' }, onlyAt(lesson.slots, groups)) : null,
+    h('div', { class: 'subject' + (cancelled ? ' cancelled' : '') }, view.subject(lesson)),
     h('div', { class: 'lesson-meta' },
       place,
       // Подпись группы — вместо преподавателя: у преподавателя важно, кому
@@ -183,6 +193,7 @@ function lessonRow(lesson, bells, isNow, key, groups, saidAbove, subject) {
       // местом он висел бы посреди его строк.
       whoLines(lesson.gr != null ? [lesson.gr] : (lesson.t || []).map(shortenName), kind)
         .map(function (line) { return h('div', { class: 'sub' }, line); })),
+    view.anthem ? view.anthem(lesson, bells) : null,
     lesson.u ? onlineLink(lesson.u, key) : null,
     note(lesson));
   return h('div', { class: 'lesson' + (isNow ? ' now' : '') + (foreign ? ' foreign' : '') },
@@ -190,7 +201,7 @@ function lessonRow(lesson, bells, isNow, key, groups, saidAbove, subject) {
       h('div', { class: 'pair' }, lesson.n + ' пара'),
       time ? timeBlock(time) : null,
       isNow ? nowLabel() : null,
-      groups.length ? groupMarks(lesson.slots || [], groups) : null),
+      groups.length ? groupMarks(lesson.slots || [], groups, view.labels) : null),
     body);
 }
 
@@ -206,9 +217,8 @@ function whoLines(who, kind) {
  * пара есть (пустые рамки путают): своя — закрашенным, другие — бледным.
  * Подпись — короткое название группы (shortLabels).
  */
-function groupMarks(slots, groups) {
-  var whose = slots.slice().sort().map(function (i) { return groups[i]; }).filter(Boolean);
-  var labels = shortLabels(groups);
+function groupMarks(slots, groups, labels) {
+  var whose = groups.filter(function (name, i) { return name && slots.indexOf(i) >= 0; });
   var box = h('div', { class: 'marks names', role: 'img', 'aria-label': 'Пара у групп: ' + whose.join(', ') });
   labels.forEach(function (label, i) {
     if (slots.indexOf(i) >= 0) box.appendChild(groupMark(label, i === 0, groups[i]));
@@ -227,10 +237,11 @@ export function groupMark(label, own, name) {
  * занятия. Где нет — файл скачивается. Ошибка — словами: код ответа человеку
  * ни о чём не говорит.
  */
-function dayImageButton(group, day, lessons, bells, name) {
+function dayImageButton(group, day, slot, bells, name) {
   var label = name ? 'Поделиться расписанием ' + name : 'Поделиться расписанием дня';
-  return imageButton(label, 'share-day-' + group + '-' + day, function () {
-    return sendDayImage(dayImageLink(group, day), day, dayCaption(lessons, bells));
+  return imageButton(label, 'share-day-' + group + '-' + day.d, function () {
+    var lessons = day.l.filter(function (l) { return shareLesson(l, slot); });
+    return sendDayImage(dayImageLink(group, day.d), day.d, dayCaption(lessons, bells));
   });
 }
 
@@ -265,7 +276,7 @@ function sendDayImage(url, day, caption) {
     return Promise.resolve();
   }
   var status = 0;
-  return fetch(url, { credentials: 'same-origin', cache: 'no-cache' }).then(function (response) {
+  return apiFetch(url).then(function (response) {
     status = response.status;
     if (!response.ok) throw new Error('ответ ' + status);
     return response.blob();

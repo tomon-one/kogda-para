@@ -60,6 +60,45 @@ class FakeStore:
         return None
 
 
+def test_standalone_reader_tracks_changed_snapshot_without_writing(tmp_path, monkeypatch):
+    from whensclass.vk import __main__ as reader
+
+    snapshot = tmp_path / "snapshot.json"
+    payload = {"generated": "2026-12-13T01:00:00Z", "snapshot": {
+        "sheet_title": "Группы", "groups": [{"name": "А", "id": "a", "column": 2}],
+        "dates": ["2026-12-14"], "schedule": {"a": {}}}}
+    snapshot.write_text(json.dumps(payload))
+    (tmp_path / "retakes.json").write_text('{"rows":[]}')
+    names = []
+
+    wakeups = iter((False, True))
+
+    class Reader:
+        def __init__(self, store, stop, **options):
+            self.store = store
+            self.retakes = options["retakes"]
+
+        def start(self):
+            names.append(self.store.snapshot.groups[0].name)
+            payload["snapshot"]["groups"][0]["name"] = "Б"
+            replacement = tmp_path / "new"
+            replacement.write_text(json.dumps(payload))
+            replacement.replace(snapshot)
+            (tmp_path / "retakes.json").write_text('{"rows":[1]}')
+
+        def shutdown(self):
+            names.append(self.store.snapshot.groups[0].name)
+            assert self.retakes.payload == {"rows": [1]}
+
+    monkeypatch.setattr(reader, "Event", lambda: SimpleNamespace(wait=lambda _: next(wakeups)))
+    monkeypatch.setattr(reader, "signal", SimpleNamespace(SIGINT=2, SIGTERM=15, signal=lambda *_: None))
+    monkeypatch.setattr(reader, "VkBot", Reader)
+    monkeypatch.setattr(settings, "vk_token", "test")
+    reader.main(tmp_path)
+    assert names == ["А", "Б"]
+    assert set(tmp_path.iterdir()) == {snapshot, tmp_path / "retakes.json"}
+
+
 # --- нормализация и поиск -----------------------------------------------------
 
 

@@ -6,116 +6,155 @@
 
 from __future__ import annotations
 
-import json
+import datetime as dt
+import fcntl
 import logging
+import time
+from contextlib import contextmanager
+from functools import lru_cache
 
 from ..config import settings
-from ..sources import sheet_index
-from ..sources.sheet_memory import SheetIndex
-from ..storage.atomic import write_json
-from .clock import _today
+from ..parser.native import ParserUnavailable, parse_auxiliary
+from ..sources import gsheets, sheet_index
+from .bells import BELLS
+from .clock import RefreshTimeout, _zone, refresh_budget
 
 log = logging.getLogger(__name__)
+
+
+@contextmanager
+def refresh_slot(directory):
+    """Канарейка и служба читают одну книгу и обновляют общий индекс листов."""
+    with (directory / "refresh.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
+@lru_cache(maxsize=1)
+def _daily(starts, hours, interval, before, day, start, recheck, retry, book_retry):
+    """Между изменениями звонков и сбоями план на весь день уже рассчитан."""
+    runs = parse_auxiliary("--sheets", {"daily": {
+        "starts": starts, "hours": hours, "interval": interval, "before": before,
+        "day": day, "start": start, "recheck": recheck, "retry": retry, "book_retry": book_retry,
+    }})
+    return {minute: action for start, end, action in runs for minute in range(start, end + 1)}
 
 
 class SheetWatch:
     """Слежка за книгой; методы `Refresher`."""
 
-    def _load_seen_titles(self) -> set[str] | None:
-        try:
-            data = json.loads(self._seen_path.read_text("utf-8"))
-        except (OSError, ValueError):
-            return None
-        return set(data) if isinstance(data, list) else None
+    def _init_watch(self) -> None:
+        # При недоступном диске продолжаем наблюдение в памяти.
+        self._unsaved_watch = {}
+        self._last_run: tuple[str, int] | None = None
+        self._retry: tuple[str, int, str | None, bool, bool] | None = None
+        self._book_retry: tuple[str, int, str] | None = None
+        self._retryable = False
 
-    def _save_seen_titles(self) -> None:
+    @refresh_budget()
+    def poll(self, now: dt.datetime | None = None) -> None:
+        """Один заход на минуту, даже если совпали несколько поводов."""
+        now = now or dt.datetime.now(_zone())
+        first, last = settings.active_hours
+        if not first <= now.hour <= last or gsheets.throttled():
+            return
+        day = now.date().isoformat()
+        minute = now.hour * 60 + now.minute
+        snapshot = self.store.snapshot
+        grid = snapshot.bells.get(now.date()) if snapshot else None
         try:
-            write_json(self._seen_path, sorted(self._seen_titles or ()))
-        except OSError as exc:
-            log.warning("имена листов для слежки не записались: %s", exc)
+            action = _daily(
+                tuple(start for start, _ in (grid or BELLS).values()), settings.active_hours,
+                settings.refresh_minutes, settings.refresh_before_lesson_minutes,
+                day, minute if self.checked_at is None and self._last_run is None else None,
+                self._recheck, self._retry, self._book_retry,
+            ).get(minute)
+        except ParserUnavailable:
+            with self._lock:
+                self._fail("Не удалось получить график проверок расписания")
+                self._publish_refresh_status()
+            return
+        if not action:
+            return
 
-    def _load_retry_titles(self) -> dict[str, int]:
-        try:
-            data = json.loads(self._retry_path.read_text("utf-8"))
-        except (OSError, ValueError):
-            return {}
-        if not isinstance(data, dict):
-            return {}
-        return {t: n for t, n in data.items() if isinstance(t, str) and isinstance(n, int)}
+        with refresh_slot(self.state_dir) as acquired, sheet_index.book_view() as book:
+            if not acquired or self._last_run == (day, minute):
+                return
+            self._last_run = day, minute
+            started = time.monotonic()
+            # Поиск новой вкладки сам обновляет расписание, в том числе при отказе разбора.
+            watch = bool(action["watch"]) and not settings.freeze
+            searched = watch and self._look() is not None
+            refresh = action["refresh"]
+            run = bool(refresh) and not searched and not gsheets.throttled()
+            if run:
+                self.refresh(today=now.date(), force=action["force"])
 
-    def _save_retry_titles(self) -> None:
-        try:
-            write_json(self._retry_path, self._retry_titles)
-        except OSError as exc:
-            log.warning("листы для перепроверки не записались: %s", exc)
+            # Отсчитываем паузу с момента сбоя, включая время долгого запроса.
+            end = now + dt.timedelta(seconds=time.monotonic() - started)
+            failed = day, end.hour * 60 + end.minute
+            if watch:
+                retry_book = book.failure and (
+                    isinstance(book.failure, RefreshTimeout) or sheet_index._is_network(book.failure)
+                )
+                self._book_retry = (*failed, action["watch"]) if retry_book else None
+            if searched or run:
+                self._retry = (*failed, refresh, action["force"], searched) if self._retryable else None
 
     def look_for_new_sheet(self) -> bool:
         """Не появился ли в книге лист, которого мы ещё не видели.
 
         Проверка дешёвая: один маленький запрос к Sheets API. Нужна ради
         перехода между листами — самого опасного места в службе: о неделе,
-        выложенной в пятницу днём, ночной поиск узнал бы только в субботу.
+        выложенной в пятницу днём, утренний поиск узнал бы только в субботу.
         Без ключа Sheets API список листов не получить — тогда просто False.
         """
         if settings.freeze:
             return False
-        with self._lock:
-            return self._look()
+        with self._lock, refresh_budget(), sheet_index.book_view():
+            return bool(self._look())
 
-    def _look(self) -> bool:
-        try:
-            titles = {
-                sheet.title
-                for sheet in sheet_index.candidates(sheet_index.list_sheets(), _today())
-            }
-        except Exception as exc:
-            # Не дозвонились — не беда: ночной поиск никуда не делся.
-            log.warning("список листов не посмотрелся: %s", exc)
-            return False
+    def _look(self) -> bool | None:
+        """None, если список листов не потребовал обновлять расписание."""
+        with sheet_index.book_view() as book:
+            try:
+                sheets = sheet_index.list_sheets()
+                # Сохранённый список годится для выгрузки известных вкладок,
+                # но по нему нельзя судить о появлении или удалении листа.
+                if book.failure:
+                    return None
+                result = parse_auxiliary("--sheets", {"watch": {
+                    "titles": [(s.title, s.hidden) for s in sheets],
+                    "directory": str(self.state_dir), **self._unsaved_watch,
+                }})
+            except Exception as exc:
+                book.failure = exc
+                log.warning("список листов не посмотрелся: %s", sheet_index.hide_key(exc))
+                return None
 
-        if self._seen_titles is None:
-            # Самый первый взгляд — файла ещё нет: запоминаем, с чем сравнивать.
-            # Гнать поиск прямо сейчас незачем — служба и так обновилась на старте.
-            self._seen_titles = titles
-            self._save_seen_titles()
-            return False
+        self._unsaved_watch = {}
+        if result["error"]:
+            log.warning("список вкладок не записался: %s", result["error"])
+            self._unsaved_watch = {"seen": result["titles"], "retry": result["retry"]}
+        if not result["fresh"]:
+            return None
 
-        due = {
-            t for t, n in self._retry_titles.items()
-            if t in titles and (n <= RETRY_LOOKS or n % RETRY_LATER == 0)
-        }
-        fresh = (titles - self._seen_titles) | due
-        self._seen_titles = titles
-        self._save_seen_titles()
-        if not fresh:
-            if self._retry_titles:
-                # Счёт идёт и между перепроверками: «реже» — по нему.
-                for title in list(self._retry_titles):
-                    if title in titles:
-                        self._retry_titles[title] += 1
-                    else:
-                        del self._retry_titles[title]
-                self._save_retry_titles()
-            return False
-
-        log.info("в книге появился лист: %s — ищу заново", ", ".join(sorted(fresh)))
+        log.info("в книге появился лист: %s — ищу заново", ", ".join(result["fresh"]))
         changed = self.refresh(force=True)
-        # Лист «групп», заведённый пустым, поиск отвергает, а заполненный позже
-        # нашёлся бы только ночью: такие имена перепроверяются на следующих
-        # слежках — первые RETRY_LOOKS раз каждый, дальше реже, пока поиск их
-        # не примет. Счёт на диске: перезапуск его не теряет.
-        known = set(SheetIndex(self.state_dir).known)
-        for title in fresh | set(self._retry_titles):
-            if title in known or title not in titles or not sheet_index.looks_like_groups(title):
-                self._retry_titles.pop(title, None)
+        if result["retry"]:
+            try:
+                accepted = parse_auxiliary("--sheets", {"watched": {
+                    "directory": str(self.state_dir), "retry": result["retry"],
+                }})
+            except (ParserUnavailable, RefreshTimeout) as exc:
+                log.warning("проверка принятых вкладок отложена: %s", exc)
             else:
-                self._retry_titles[title] = self._retry_titles.get(title, 0) + 1
-        self._save_retry_titles()
+                if accepted["error"]:
+                    log.warning("очередь вкладок не записалась: %s", accepted["error"])
+                if self._unsaved_watch or accepted["error"]:
+                    self._unsaved_watch = {"seen": result["titles"], "retry": accepted["retry"]}
         return changed
-
-
-# Сколько раз слежка (раз в полчаса) перепроверяет новый лист «групп», который
-# поиск ещё не принял, каждый раз — шесть часов; дальше — каждую RETRY_LATER-ю
-# слежку (раз в два часа), пока не примет.
-RETRY_LOOKS = 12
-RETRY_LATER = 4

@@ -75,7 +75,7 @@ pub fn topic(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-fn same_subject(a: &str, b: &str) -> bool {
+pub(crate) fn same_subject(a: &str, b: &str) -> bool {
     let norm = |s: &str| {
         re!(r"[^\w]+")
             .replace_all(&s.to_lowercase().replace('ё', "е"), "")

@@ -1,62 +1,38 @@
-"""Собирает векторные ресурсы Android из логотипа колледжа.
-
-Зачем: Android не умеет читать SVG, ему нужен свой векторный формат. Скрипт
-избавляет от ручного переписывания контуров и от подбора масштаба на глаз.
-Звать, если логотип колледжа обновится или понадобится переделать иконку.
-
-Делает два файла:
-  drawable/logo_ngok.xml              — логотип как есть, для экранов приложения
-  drawable/ic_launcher_foreground.xml — иконка: свой знак приложения, а под ним
-                                        логотип колледжа подписью
+"""Собирает векторы для Android и сайта из assets/logo-ngok.svg.
 
     python tools/logo_to_vector.py
+    python tools/make_launcher_icons.py
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import pathlib
 import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "assets" / "logo-ngok.svg"
 DRAWABLE = ROOT / "android" / "app" / "src" / "main" / "res" / "drawable"
-
+WEB = ROOT / "web" / "assets"
 BRAND = "#D60403"
 
-# Рисунок держится в центральных 72dp квадрата 108x108: края адаптивной иконки
-# на разных оболочках обрезаются по-разному.
-ICON_SIZE = 108.0
-
-# Знак приложения — циферблат со стрелками на девяти часах, времени первой
-# пары. Логотип колледжа стоит под ним подписью и потому мельче: приложение
-# опознают по своему знаку, а чужой логотип здесь говорит, чьё это расписание.
-DIAL_CX, DIAL_CY, DIAL_R = 54.0, 43.0, 21.0
-LOGO_WIDTH = 46.0
-LOGO_TOP = 71.0
-
-
-def circle(cx: float, cy: float, r: float) -> str:
-    """Круг дугами: отдельного элемента для круга в ресурсах Android нет."""
-    return f"M{cx - r},{cy} a{r},{r} 0 1,0 {2 * r},0 a{r},{r} 0 1,0 {-2 * r},0 Z"
+# Координаты рисунка в квадрате 128 × 128. У часовой стрелки учтены 20 минут.
+CENTER = (64, 33)
+RADIUS = 25.5
+STROKE = 4.6
+GAP = 7.5
+EDGE_Y = round(CENTER[1] + math.sqrt(RADIUS ** 2 - GAP ** 2), 2)
+HANDS = ((52.7378, 37.0991), (78.1335, 41.16))
+NINE = ((52, 33), (64, 16.68))
+# Ось по шпилю, чуть правее середины исходного SVG.
+LOGO_SCALE, LOGO_LEFT, LOGO_TOP = 0.277, 0.1515, 52
 
 
-def path(data: str, even_odd: bool = False) -> str:
-    fill_type = '\n        android:fillType="evenOdd"' if even_odd else ""
-    return (f'    <path\n        android:fillColor="{BRAND}"{fill_type}\n'
-            f'        android:pathData="{data}" />')
-
-
-def dial() -> str:
-    """Циферблат: красное кольцо и две стрелки, показывающие девять часов."""
-    ring = f"{circle(DIAL_CX, DIAL_CY, DIAL_R)} {circle(DIAL_CX, DIAL_CY, DIAL_R - 4.5)}"
-    hour_w, minute_w = 3.6, 3.2
-    # Часовая — вверх, минутная — влево: так читается «девять».
-    hour = (f"M{DIAL_CX - hour_w / 2},{DIAL_CY - DIAL_R + 7.5} "
-            f"h{hour_w} v{DIAL_R - 5.5} h{-hour_w} Z")
-    minute = (f"M{DIAL_CX - DIAL_R + 7},{DIAL_CY - minute_w / 2} "
-              f"h{DIAL_R - 4.5} v{minute_w} h{-(DIAL_R - 4.5)} Z")
-    return "\n".join([path(ring, even_odd=True), path(hour), path(minute)])
+def dial(hands: tuple) -> str:
+    (x, y), (a, b) = hands
+    return (f"M{CENTER[0] - GAP} {EDGE_Y}A{RADIUS} {RADIUS} 0 1 1 {CENTER[0] + GAP} {EDGE_Y} "
+            f"M{x} {y}L{CENTER[0]} {CENTER[1]}L{a} {b}")
 
 
 def read_source() -> tuple[list[str], float, float]:
@@ -70,9 +46,12 @@ def read_source() -> tuple[list[str], float, float]:
     return paths, float(box.group(1)), float(box.group(2))
 
 
-def contours(paths: list[str], indent: str) -> str:
+def contours(paths: list[str], indent: str, stroke: bool = False) -> str:
+    outline = (f'{indent}    android:strokeColor="{BRAND}" android:strokeWidth="52" android:strokeLineJoin="round"\n'
+               if stroke else "")
     return "\n".join(
         f'{indent}<path\n{indent}    android:fillColor="{BRAND}"\n'
+        f'{outline}'
         f'{indent}    android:pathData="{d}" />'
         for d in paths
     )
@@ -104,35 +83,77 @@ def main() -> None:
         encoding="utf-8",
     )
 
-    scale = LOGO_WIDTH / width
-    (DRAWABLE / "ic_launcher_foreground.xml").write_text(
-        f"""<?xml version="1.0" encoding="utf-8"?>
-<!--
-  Иконка приложения: свой знак — циферблат на девяти часах — и логотип
-  колледжа подписью под ним. Собрано скриптом tools/logo_to_vector.py.
--->
+    inner_flip = flip.replace("\n", "\n    ")
+    # Укорачиваем только нижнюю черту, чтобы она поместилась в безопасный круг 66 dp.
+    for suffix, hands in (("", HANDS), ("_0900", NINE)):
+        vector = f"""<?xml version="1.0" encoding="utf-8"?>
+<!-- Собран скриптом tools/logo_to_vector.py. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-{dial()}
-    <group
-        android:translateX="{(ICON_SIZE - LOGO_WIDTH) / 2:.2f}"
-        android:translateY="{LOGO_TOP:.2f}"
-        android:scaleX="{scale:.5f}"
-        android:scaleY="{scale:.5f}">
+    android:viewportWidth="234"
+    android:viewportHeight="234">
+    <group android:translateX="53" android:translateY="53">
+        <group android:pivotX="64" android:pivotY="33" android:translateY="-2"
+            android:scaleX="1.16" android:scaleY="1.16">
+            <path
+                android:strokeColor="{BRAND}"
+                android:strokeWidth="5.6"
+                android:strokeLineCap="round"
+                android:strokeLineJoin="round"
+                android:pathData="{dial(hands)}" />
+        </group>
         <group
-            {flip}>
-{contours(paths, "            ")}
+            android:translateX="{LOGO_LEFT}"
+            android:translateY="{LOGO_TOP}"
+            android:scaleX="{LOGO_SCALE}"
+            android:scaleY="{LOGO_SCALE}">
+            <group
+                {inner_flip}>
+{contours(paths[:-1], "                ", stroke=True)}
+                <group android:pivotX="2300" android:scaleX="0.76" android:translateY="200">
+{contours(paths[-1:], "                    ", stroke=True)}
+                </group>
+            </group>
         </group>
     </group>
 </vector>
+"""
+        for variant, color in (("", BRAND), ("_dark", "#FF706B")):
+            target = DRAWABLE / f"ic_launcher{variant}{suffix}_foreground.xml"
+            target.write_text(vector.replace(BRAND, color), encoding="utf-8")
+
+        # На строке состояния остаётся только силуэт. Стрелки совпадают с ярлыком.
+        arrows = "M9.35,6.6 H12 V3.1" if hands == NINE else "M9.5,7.51 L12,6.6 L15.03,8.35"
+        (DRAWABLE / f"ic_notification{suffix}.xml").write_text(
+            f"""<?xml version="1.0" encoding="utf-8"?>
+<!-- Собран скриптом tools/logo_to_vector.py. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path
+        android:strokeColor="#FFFFFF" android:strokeWidth="1.9"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M9.8,11.53 A5.4,5.4 0 1,1 14.2,11.53 {arrows}" />
+    <path
+        android:strokeColor="#FFFFFF" android:strokeWidth="1.6"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M1,19 H4 L5.7,14.7 L7.4,18 H9.3 L12,11 L14.7,18 H16.6 L18.3,14.7 L20,19 H23 M2,22.5 H22" />
+</vector>
 """,
-        encoding="utf-8",
-    )
-    print(f"собрано из {SOURCE.name}: {len(paths)} контуров, "
-          f"логотип в иконке {LOGO_WIDTH:.0f}x{height * scale:.1f}dp")
+            encoding="utf-8",
+        )
+    (WEB / "icon.svg").write_text(web_icon(paths, height), encoding="utf-8")
+
+
+def web_icon(paths: list[str], height: float, hands: tuple = HANDS) -> str:
+    building = "".join(f'<path d="{d}"/>' for d in paths)
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="-12 -12 152 152">
+<rect x="-12" y="-12" width="152" height="152" rx="34" fill="#fff"/>
+<path d="{dial(hands)}" fill="none" stroke="{BRAND}" stroke-width="{STROKE}" stroke-linecap="round" stroke-linejoin="round"/>
+<g fill="{BRAND}" transform="translate({LOGO_LEFT} {LOGO_TOP}) scale({LOGO_SCALE}) translate(0 {height}) scale(.1 -.1)">{building}</g>
+</svg>
+"""
 
 
 if __name__ == "__main__":

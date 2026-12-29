@@ -26,7 +26,6 @@ import ru.whensclass.widget.widgetIds
 internal suspend fun collectDiagnostics(
     context: Context,
     store: ScheduleStore,
-    schedule: ScheduleDto?,
 ): String {
     val zone = ZoneId.systemDefault()
     val lines = mutableListOf(
@@ -36,16 +35,18 @@ internal suspend fun collectDiagnostics(
     )
 
     // Идентификатор рядом с именем: по нему расписание ищется на сервере.
-    val teacher = store.teacherMode()
+    val state = store.screen.first()
+    val schedule = state.main.schedule
+    val teacher = state.teacherMode
     lines += if (teacher) {
-        "Преподаватель: ${store.teacherName.first() ?: "не выбран"} " +
-            "[${store.teacherId.first() ?: "—"}]"
+        "Преподаватель: ${state.main.groupName ?: "не выбран"} " +
+            "[${state.teacherId ?: "—"}]"
     } else {
-        "Группа: ${store.groupName.first() ?: "не выбрана"} " +
-            "[${store.groupId.first() ?: "—"}]"
+        "Группа: ${state.main.groupName ?: "не выбрана"} " +
+            "[${state.groupId ?: "—"}]"
     }
     // Только у студента: у преподавателя список от старого выбора экран прячет.
-    if (!teacher) store.currentExtraGroups().takeIf { it.isNotEmpty() }?.let { extras ->
+    if (!teacher) state.extraGroups.takeIf { it.isNotEmpty() }?.let { extras ->
         lines += "Ещё группы: " + extras.joinToString(", ") {
             "${it.name} [${it.id}]" + if (it.gone) " — нет в таблице" else ""
         }
@@ -56,7 +57,7 @@ internal suspend fun collectDiagnostics(
     } else {
         // Две даты: старая проверка при свежем снимке — телефон перестал ходить за расписанием;
         // старые обе — расписание встало на сервере.
-        lines += "Расписание: телефон проверял ${stamp(store.fetchedAt.first(), zone)}, " +
+        lines += "Расписание: телефон проверял ${stamp(state.main.fetchedAt, zone)}, " +
             // gen — не обязательно правка: сервер пишет новый и после перезапуска и ночного поиска листа.
             "снимок сервера от ${stamp(schedule.generatedAt, zone)}"
         schedule.sheet?.let { lines += "Лист: $it" }
@@ -66,15 +67,15 @@ internal suspend fun collectDiagnostics(
         }
         lines += "Дней на телефоне: ${schedule.days.size}"
     }
-    lines += "Сервер: ${store.serverStatus.first()}"
+    lines += "Сервер: ${state.serverStatus}"
     store.lastInstall()?.let { lines += "Последняя установка из приложения: $it" }
     lines += widgets(context)
-    lines += reminders(context, store)
+    lines += reminders(context, state)
     // Выключатели сообщений — первая причина «не приходят сообщения об отменах».
     fun yes(on: Boolean) = if (on) "вкл" else "выкл"
-    lines += "Сообщать об изменениях: ${yes(store.notifyChangesEnabled())}, " +
-        "о сбоях: ${yes(store.notifyServerEnabled())}, о версиях: ${yes(store.notifyUpdatesEnabled())}, " +
-        "о пропаже групп: ${yes(store.notifyGroupsGoneEnabled())}"
+    lines += "Сообщать об изменениях: ${yes(state.notifyChanges)}, " +
+        "о сбоях: ${yes(state.notifyServer)}, о версиях: ${yes(state.notifyUpdates)}, " +
+        "объявления: ${yes(state.notifyNotices)}, о пропаже групп: ${yes(state.notifyGroupsGone)}"
     // То, что телефон делает с приложением сам.
     val phone = ru.whensclass.notify.PhoneState.read(context)
     val off = listOfNotNull(
@@ -82,7 +83,9 @@ internal suspend fun collectDiagnostics(
         Notifications.CHANNEL_CHANGES.takeIf { phone.changesChannelOff },
         Notifications.CHANNEL_SERVER.takeIf { phone.serverChannelOff },
         Notifications.CHANNEL_SUBGROUP.takeIf { phone.subgroupChannelOff },
+        Notifications.CHANNEL_DIGEST.takeIf { phone.digestChannelOff },
         Notifications.CHANNEL_UPDATE.takeIf { phone.updateChannelOff },
+        Notifications.CHANNEL_NOTICES.takeIf { phone.noticeChannelOff },
     ).map { "«${Notifications.channelName(it)}»" }
     if (off.isNotEmpty()) lines += "Каналы выключены в телефоне: ${off.joinToString(", ")}"
     lines += "Фон: " + phone.backgroundLimits.joinToString("; ").ifEmpty { "ограничений не видно" } +
@@ -108,12 +111,12 @@ private suspend fun widgets(context: Context): String = runCatching {
  * Почему могло не прийти напоминание — тремя условиями: выключены в приложении, запрещены системой,
  * нет разрешения на точное время.
  */
-private suspend fun reminders(context: Context, store: ScheduleStore): String {
-    if (!store.notifyEnabled.first()) return "Напоминания: выключены"
+private fun reminders(context: Context, state: ScreenState): String {
+    if (!state.notifyEnabled) return "Напоминания: выключены"
     val allowed = runCatching {
         NotificationManagerCompat.from(context).areNotificationsEnabled()
     }.getOrDefault(false)
-    return "Напоминания: за ${store.notifyBeforeMinutes()} мин, " +
+    return "Напоминания: за ${state.notifyBefore} мин, " +
         "уведомления ${if (allowed) "разрешены" else "запрещены"}, " +
         // Те же слова, что на экране настроек.
         "точное время ${if (LessonAlarms.exactAllowed(context)) "да" else "нет"}"

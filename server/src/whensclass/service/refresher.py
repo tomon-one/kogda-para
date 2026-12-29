@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import logging
 import pathlib
 import threading
@@ -18,29 +17,18 @@ import traceback
 import httpx
 
 from ..config import settings
-from ..domain.models import ChangedAgainstPrevious, SheetTooSmall, SourceFormatChanged
+from ..domain.models import ChangedAgainstPrevious, SourceFormatChanged
 from ..domain.teachers import build_index
 from ..parser.csv_schedule import Limits
-from ..parser.groups import SUBGROUP_RE
-from ..parser.native import parse_group_sheet
-from ..parser.sections import fill_subgroup
-from ..parser.shift import check_shift, shift_seed
+from ..parser.native import parse_window
 from ..sources import gsheets, sheet_index
 from ..sources.sheet_memory import SheetIndex
 from ..storage import history
-from ..storage.atomic import write_json
 from ..storage.snapshot_store import SnapshotStore
 from . import alerts
-from .clock import _today
-from .crosscheck import retyped_day_evidence, teacher_evidence
+from .clock import RefreshTimeout, _today, refresh_budget, remaining
+from .crosscheck import teacher_evidence
 from .failing import CRASHES_TO_ALERT, Failing
-from .gates import (
-    _check_days_emptied,
-    _check_group_drop,
-    _check_lost_names,
-    _check_today_kept,
-    _hold_unread,
-)
 from .levers import Levers
 from .sheet_watch import SheetWatch
 from .telling import Telling
@@ -52,29 +40,8 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
     def __init__(self, store: SnapshotStore, state_dir: pathlib.Path):
         self.store = store
         self.state_dir = state_dir
-        self.status = "empty"          # empty | ok | stale
-        # «Само исправилось» — только если починилось без рук: без рычага и
-        # без перезапуска (выкладки) посреди сбоя.
-        self._started = dt.datetime.now(dt.UTC)
-        self._lever_used = False
-        self.checked_at: dt.datetime | None = None
-        # С какого момента и почему не обновляемся. Лежит на диске: «лежим с
-        # четверга» должно пережить перезапуск при выкладке.
-        self._failing_path = state_dir / "failing.json"
-        self.failing_since: dt.datetime | None = None
-        self.last_error: str | None = None
-        self._alerted = False
-        # Сбой из одних сетевых чихов: такой наружу не показываем, пока не
-        # пролежал FETCH_GRACE, — как и тревогу владельцу.
-        self._fetch_only = True
-        # Тревога «диск» уже ушла: следующая — только после окна тишины
-        # (окна помнятся между перезапусками).
-        alerts.keep_in(state_dir / "alerts.json")
-        self._load_failing()
-        # Сколько заходов подряд начались и не кончились: служба умерла
-        # посреди разбора (память — MemoryMax) и перезапустилась. Без счётчика
-        # на диске перезапуск по systemd стирал бы это без следа.
-        self._running_path = state_dir / "refresh.running"
+        self._init_failing()
+        self._init_watch()
         # Рычаг владельца: следующий лист принять без сверки с прежним
         # снимком (ChangedAgainstPrevious). Файл, а не настройка: разовый, его
         # стирает первый принятый лист (руководство по серверу, «Когда что-то
@@ -85,36 +52,19 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         # День, пустой у всех групп, -> когда его впервые увидели таким. Живёт
         # от разбора до разбора: что не подтвердилось, отсчитывается сначала.
         # В памяти: перезапуск начинает час заново — в безопасную сторону.
-        self._cleared_since: dict[dt.date, dt.datetime] = {}
+        self._cleared_since: dict[str, str] = {}
         # Рычаг владельца: колледж правит таблицу, и сбой — не у сервера.
         # Людям — «подождите», а не «сбой» (`editing`); снимается сам, когда
         # лист снова принят, или через EDITING_TTL.
         self._editing_path = state_dir / "college-editing"
-        try:
-            self._crashes = int(self._running_path.read_text("utf-8").strip() or 0)
-        except (OSError, ValueError):
-            self._crashes = 0
         # Хеш текста каждого листа с прошлого удачного разбора: экспорт не
         # отдаёт ETag, «не изменилось» узнаём сами.
-        self._source_hashes: dict[str, str] = {}
+        self._source_hashes: dict[tuple[str, str | None], str] = {}
+        self._recheck = False
         # Листы окна, пропущенные в последнем разборе (заголовок -> почему).
         self._dropped: dict[str, str] = {}
-        # Следующие листы окна, текст которых не скачан.
-        self._unavailable: list[tuple[str, str | None, gsheets.SheetTooLarge | httpx.HTTPError]] = []
         self._sheets: list[tuple[str, str | None]] | None = None
-        # Имена листов, которые слежка уже видела в книге; None — ещё не
-        # смотрела. На диске: иначе лист, заведённый, пока служба
-        # перезапускалась, нашёлся бы только ночью.
-        self._seen_path = state_dir / "seen_titles.json"
-        self._seen_titles: set[str] | None = self._load_seen_titles()
-        # Новые листы «групп», которые поиск пока не принял (пустые, одна
-        # шапка): слежка перепроверяет их, а не забывает до ночи.
-        self._retry_path = state_dir / "retry_titles.json"
-        self._retry_titles: dict[str, int] = self._load_retry_titles()
-        # Задачи планировщика идут в разных потоках и в начале каждого часа
-        # совпадают: обновление раз в 20 минут и проверка книги раз в 30.
-        # Без замка они переписывают друг другу status и набор листов.
-        # Замок повторный: слежка за книгой сама зовёт refresh.
+        # Слежка за книгой сама вызывает refresh под тем же замком.
         self._lock = threading.RLock()
         # Кому сказать, что снимок сменился: уведомления сайта (push.service).
         # (прежний снимок, его преподаватели, новый, его преподаватели, сегодня)
@@ -123,7 +73,8 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
 
     def refresh(self, today: dt.date | None = None, force: bool = False) -> bool:
         """Перечитывает таблицу. True, если снимок обновился."""
-        with self._lock:
+        with self._lock, refresh_budget(), sheet_index.book_view():
+            self._retryable = False
             if settings.freeze:
                 self._freeze()
                 self._publish_refresh_status()
@@ -137,7 +88,24 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             self._mark_running()
             alerts.resend()
             try:
-                return self._refresh(today or _today(), force)
+                remaining()
+                day = today or _today()
+                try:
+                    return self._refresh(day, force)
+                except gsheets.SheetMoved as exc:
+                    title, gid, status = exc.args
+                    log.warning("лист %r по gid %s не отдаётся (%s) — ищу заново", title, gid, status)
+                    retry = {"lost": [(title, gid)]}
+                except sheet_index.SheetNotFound:
+                    log.warning("листы окна больше не покрывают %s — ищу заново", day)
+                    retry = {"lost": self._sheets, "missing": day.isoformat()}
+                # Книга изменилась. Первый набор CSV больше не нужен, срок тот же.
+                with sheet_index.book_view(reset=True):
+                    return self._refresh(day, force=True, retry=retry)
+            except RefreshTimeout as exc:
+                self._retryable = True
+                self._fail(str(exc), kind="fetch")
+                return False
             except Exception as exc:
                 # Страховка на весь заход: неожиданное исключение, ушедшее в
                 # планировщик, молча сорвало бы заход при status ok и без тревоги.
@@ -156,66 +124,57 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
                 self._clear_running()
                 self._publish_refresh_status()
 
+    def _unchanged(self, today: dt.date) -> bool:
+        # Возврат принятой версии отменяет отсчёт стирания.
+        self._cleared_since = {}
+        old = self.store.snapshot
+        coverage = old.coverage if old else None
+        if coverage and not (coverage[0] <= today <= coverage[1]):
+            self._sheets = None
+        self.status = "ok"
+        self._recovered()
+        return False
 
-    def _publish_refresh_status(self) -> None:
-        try:
-            write_json(self.state_dir / "refresh-status.json", {
-                "status": self.status,
-                "checked": self.checked_at.isoformat(timespec="seconds").replace("+00:00", "Z")
-                if self.checked_at else None,
-                "since": self.failing_since.isoformat(timespec="seconds").replace("+00:00", "Z")
-                if self.failing_since else None,
-            })
-        except OSError as exc:
-            log.warning("не удалось сохранить статус обновления: %s", exc)
-
-    def _refresh(self, today: dt.date, force: bool, retried: bool = False) -> bool:
+    def _refresh(self, today: dt.date, force: bool, retry: dict | None = None) -> bool:
         self.checked_at = dt.datetime.now(dt.UTC)
         texts: list[tuple[str, str | None, str, str]] = []
-        self._unavailable = []
+        # Поиск и разбор используют одну версию листа только в этом заходе.
+        downloaded: dict[str, str] = {}
+        unavailable: list[tuple[str, str | None, gsheets.SheetTooLarge | httpx.HTTPError]] = []
         try:
             if self._sheets is None or force:
                 # С понедельника, как окно приложения: иначе в воскресенье на
                 # стыке листов в снимке останется только будущий лист.
                 monday = today - dt.timedelta(days=today.weekday())
+                self._sheets = None
                 self._sheets = sheet_index.resolve_window(
-                    monday, settings.window_days + today.weekday(), self.state_dir, deep=force
+                    monday, settings.window_days + today.weekday(), self.state_dir, deep=force, downloaded=downloaded,
+                    **(retry or {}),
                 )
 
-            for title, gid in self._sheets:
-                try:
-                    text = gsheets.fetch_sheet_csv(gid=gid, title=title or None)
-                except gsheets.SheetTooLarge as exc:
-                    if not texts:
-                        raise
-                    # Следующий лист больше предела — окно без него, как без
-                    # отвергнутого: правки сегодняшнего листа идут дальше.
+            # После отказа по листу преподавателей тот же CSV групп не доказывает восстановление.
+            can_skip = not force and not (self._recheck and self.status != "ok")
+            same_window = not self._dropped and self._sheets == list(self._source_hashes)
+            known = self._source_hashes if can_skip and same_window else {}
+            fetched = gsheets.fetch_window(self._sheets, downloaded, known, retry is not None)
+            if fetched is None:
+                remaining()
+                return self._unchanged(today)
+            for (title, gid), item in zip(self._sheets, fetched, strict=True):
+                if isinstance(item, gsheets.SheetTooLarge):
                     log.warning("следующий лист %r больше предела — пока без него", title)
-                    self._unavailable.append((title, gid, exc))
-                    continue
-                except httpx.HTTPError as exc:
-                    # 400 — мёртвый gid (проверено curl), 404 — на всякий
-                    # случай. Остальные 4xx (429, 403) — Google на минуту,
-                    # это обычный сетевой сбой: индекс цел, тревога подождёт.
-                    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
-                    if status in (400, 404) and not retried:
-                        # Лист удалили или пересоздали: gid из памяти мёртв.
-                        # Забываем его и ищем заново в том же заходе.
-                        log.warning(
-                            "лист %r по gid %s не отдаётся (%s) — забываю и ищу заново",
-                            title, gid, status,
-                        )
-                        SheetIndex(self.state_dir).forget(title)
-                        self._sheets = None
-                        return self._refresh(today, force=True, retried=True)
-                    if not texts:
-                        raise
-                    reason = f"HTTP {status}" if status is not None else type(exc).__name__
+                elif isinstance(item, httpx.HTTPError):
+                    self._retryable |= sheet_index._is_network(item)
+                    reason = type(item).__name__
+                    if isinstance(item, httpx.HTTPStatusError):
+                        reason = f"HTTP {item.response.status_code}"
                     log.warning("следующий лист %r не скачался (%s)", title, reason)
-                    self._unavailable.append((title, gid, exc))
+                else:
+                    texts.append((title, gid, *item))
                     continue
-                texts.append((title, gid, text, hashlib.sha256(text.encode("utf-8")).hexdigest()))
+                unavailable.append((title, gid, item))
 
+            remaining()
             old = self.store.snapshot
             coverage = old.coverage if old else None
             # Выпавший из окна лист (отвергнутый или недописанный) стал нужен
@@ -224,40 +183,28 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             needed = bool(self._dropped) and coverage is not None and coverage[1] < today
             today_place = old.places.get(today) if old else None
             if today_place is not None:
-                needed |= any(gid == today_place.gid for _, gid, _ in self._unavailable)
-            newly_unavailable = any(title not in self._dropped for title, _, _ in self._unavailable)
-            if not force and not needed and not newly_unavailable and all(
-                self._source_hashes.get(t) == h for t, _, _, h in texts
-            ):
-                # Лист равен принятому: стирание, если оно было, отменено.
-                self._cleared_since = {}
-                # Не изменился ни один лист — перерисовывать нечего. Но если
-                # сегодня уже за краем прежнего снимка, набор листов пора
-                # пересобрать — как и при разборе ниже.
-                if coverage and not (coverage[0] <= today <= coverage[1]):
-                    self._sheets = None
-                self.status = "ok"
-                self._recovered()
-                return False
+                needed |= any(gid == today_place.gid for _, gid, _ in unavailable)
+            newly_unavailable = any(title not in self._dropped for title, _, _ in unavailable)
+            hashes = {(title, gid): digest for title, gid, _, digest in texts}
+            same_sources = list(hashes.items()) == list(self._source_hashes.items())
+            if hashes and can_skip and same_sources and not needed and not newly_unavailable:
+                return self._unchanged(today)
 
-            try:
-                parsed = self._parse(texts, today)
-            except NotYetPublished as exc:
-                if self.store.snapshot is None:
-                    self._fail(f"не нашёл лист на {today}: {exc}", kind="sheet")
+            window, teachers = self._parse(texts, today, unavailable)
+            snapshot = window.snapshot
+            remaining()
+            if snapshot is None:
+                if not window.pending or old is None:
+                    reason = ", ".join(window.dropped.values()) or "набор листов пуст"
+                    self._fail(f"не нашёл лист на {today}: {reason}", kind="sheet")
                     return False
-                log.info("окно — только недописанные будущие листы (%s): держу прежний снимок", exc)
+                log.info("в окне только недописанные будущие листы, держу прежний снимок")
                 for title, gid, text, digest in texts:
                     history.archive(self.state_dir, gid, text, digest, rejected=self._dropped.get(title))
-                self._source_hashes = {title: digest for title, _, _, digest in texts}
+                self._source_hashes = hashes
                 self.status = "ok"
                 self._recovered()
                 return False
-            if parsed is None:
-                self._fail(f"не нашёл лист на {today}: набор листов пуст", kind="sheet")
-                return False
-            snapshot, teachers = parsed
-            _check_today_kept(self.store.snapshot, snapshot, today)
         except SourceFormatChanged as exc:
             # Самый опасный случай: таблицу переделали. Держим прежнее, а
             # отвергнутый лист кладём в архив с причиной: колледж его скоро
@@ -272,7 +219,7 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             lever = (
                 ". Если по листу видно, что правка законная, — рычаг accept-next "
                 "(руководство по серверу, «Когда что-то не так»)"
-                if isinstance(exc, ChangedAgainstPrevious) or getattr(exc, "against_previous", False)
+                if isinstance(exc, ChangedAgainstPrevious)
                 else ""
             )
             self._fail(
@@ -281,16 +228,9 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             )
             return False
         except sheet_index.SheetNotFound as exc:
-            if not retried and self._sheets:
-                # Память поиска считала, что окно покрывает сегодня, а в листах
-                # сегодня нет: колледж перенёс неделю в другой лист. Память про
-                # эти листы уже не правда — забыть и искать заново.
-                log.warning("листы окна не покрывают %s, хоть память так считала — ищу заново", today)
-                index = SheetIndex(self.state_dir)
-                for title, _ in self._sheets:
-                    index.forget(title)
-                self._sheets = None
-                return self._refresh(today, force=True, retried=True)
+            if retry is None and self._sheets:
+                # Вчера эта неделя была здесь, сегодня её могли перенести.
+                raise
             # Лист прочитан, но отвергнут воротами «пропал сегодняшний день»:
             # это такая же версия листа, как отвергнутая по формату, и
             # разбирать инцидент без неё нечем.
@@ -304,6 +244,7 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             self._fail(f"таблица колледжа закрыта: {exc}", kind="closed")
             return False
         except (httpx.HTTPError, OSError) as exc:
+            self._retryable = sheet_index._is_network(exc)
             # Сетью считается только сеть: прочее ловит страховка в refresh()
             # и говорит сразу, а не тревогой через полчаса.
             # Наружу — только тип: в тексте httpx приводит адрес запроса с
@@ -318,31 +259,17 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         if coverage and not (coverage[0] <= today <= coverage[1]):
             # Сегодняшний день вышел за край листа — набор листов пора
             # пересобрать. То, что окно шире листа, поводом не считаем:
-            # следующий лист ищется ночью, чтобы не выгружать книгу впустую.
+            # следующий лист ищется утром, чтобы не выгружать книгу впустую.
             log.info(
                 "лист %r больше не покрывает %s — пересоберу набор",
                 snapshot.sheet_title, today,
             )
             self._sheets = None
-            # Память поиска могла запомнить лист длиннее, чем он теперь: колледж
-            # перенёс недели в новый лист и стёр их из старого. Не поправить её —
-            # поиск снова возьмёт старый лист, и новый не прочтётся никогда.
-            memory = SheetIndex(self.state_dir)
-            for title, gid, _, _ in texts:
-                days = [day for day, place in snapshot.places.items() if place.gid == gid]
-                known = memory.known.get(title or "")
-                if days and known and known.get("to", "") >= today.isoformat() > max(days).isoformat():
-                    memory.remember(title, gid, min(days), max(days))
+            SheetIndex(self.state_dir).shorten(today, list(hashes), snapshot.places)
 
-        old = self.store.snapshot
-        if snapshot.unread:
-            snapshot.unread_since = (
-                old.unread_since if old is not None and old.unread and old.unread_since
-                else dt.datetime.now(dt.UTC)
-            )
         before = (old, self.store.teachers) if self.on_update else (None, None)
         try:
-            self.store.put(snapshot, dt.datetime.now(dt.UTC), teachers=teachers)
+            self.store.put(snapshot, dt.datetime.now(dt.UTC), teachers=teachers, encoded=window.encoded)
         except OSError as exc:
             self._fail(
                 f"Снимок не записался на диск: {type(exc).__name__}",
@@ -351,7 +278,8 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             )
             return False
         self._accepted()
-        self._source_hashes = {title: digest for title, _, _, digest in texts}
+        self._recheck = window.recheck
+        self._source_hashes = hashes
         for title, gid, text, digest in texts:
             dropped = self._dropped.get(title)
             history.archive(self.state_dir, gid, text, digest, rejected=dropped)
@@ -359,13 +287,13 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         self._recovered()
         self._tell_unread(old, snapshot, today)
         self._tell_bells(old, snapshot)
-        self._tell_emptied(old, snapshot, today)
+        self._tell_emptied(window.emptied)
         self._announce(before, snapshot, teachers, today)
-        if self._next_rejected:
-            name, exc = self._next_rejected
+        if window.next_rejected:
+            name, reason = window.next_rejected
             alerts.notify(
                 "next-format",
-                f"Следующий лист {name!r} отвергнут, окно пока без него: {exc}. Текущий "
+                f"Следующий лист {name!r} отвергнут, окно пока без него: {reason}. Текущий "
                 "принят. Когда тот станет нужен сегодня, отказ станет сбоем.",
             )
         if self._suspicions:
@@ -382,162 +310,24 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         )
         return True
 
-
-    def _parse(self, texts, today: dt.date):
-        """Тексты листов -> (снимок, индекс преподавателей) или None.
-
-        Индекс строится здесь, до записи снимка: снимок, на котором индекс не
-        собирается, не должен лечь на диск — его поднимал бы и перезапуск.
-        ValueError разборщика — это тоже формат: лист отвергается и уходит в архив.
-        """
-        self._dropped = {}
-        self._suspicions: list[str] = []
-        cleared_ok = self._cleared_held()
-        # Следующий лист окна, отвергнутый по формату: (имя, отказ).
-        self._next_rejected: tuple[str, SourceFormatChanged] | None = None
-        fetch_failure: httpx.HTTPError | None = None
-        for title, gid, exc in self._unavailable:
-            if isinstance(exc, httpx.HTTPError):
-                fetch_failure = exc
-                self._dropped[title] = "следующий лист не скачался"
-            else:
-                name = title or f"gid {gid}"
-                self._dropped[title] = f"следующий лист отвергнут: {exc}"
-                self._next_rejected = (name, SheetRejected(title, f"лист {name!r}: {exc}"))
+    def _parse(self, texts, today, unavailable):
+        cleared_since, self._cleared_since = self._cleared_since, {}
         self._accepting = self._accept_next()
-        # С чем сверять: прежний принятый снимок, а по рычагу — ни с чем.
-        # История групп для сдвига по соседям (shift_seed) берётся из него и
-        # так: это не сверка, а знакомые предметы.
-        previous = None if self._accepting else self.store.snapshot
-        teacher_pairs = teacher_evidence(today)
         try:
-            snapshot = None
-            for title, gid, text, _ in texts:
-                name = title or f"gid {gid}"
-                try:
-                    current = parse_group_sheet(
-                        text, name, gid, limits=_limits(), around=today, previous=self.store.snapshot,
-                        teacher_pairs=teacher_pairs,
-                    )
-                    _hold_unread(current, self.store.snapshot)
-                    # Сдвиг ищется по порядку колонок, а он у каждого листа
-                    # свой: проверять лист отдельно, до склейки. Историю даёт
-                    # прежний снимок и — для следующего листа — только что
-                    # разобранный текущий.
-                    seed = shift_seed(self.store.snapshot, current)
-                    if snapshot is not None:
-                        for group, traces in shift_seed(snapshot, current).items():
-                            seed.setdefault(group, set()).update(traces)
-                    self._suspicions += check_shift(current, seed=seed, previous=previous)
-                    _check_lost_names(previous, current, gid)
-                except SheetTooSmall as exc:
-                    future = exc.starts is not None and exc.starts > today
-                    if snapshot is None and not future:
-                        raise SheetRejected(title, f"лист {name!r}: {exc}") from exc
-                    # Следующий лист колледж только начал: без него окно
-                    # короче, и за краем — «ещё не опубликовано». Валить из-за
-                    # него весь набор нельзя: правки сегодняшнего не дойдут.
-                    log.warning(
-                        "следующий лист %r ещё недописан (%s) — пока без него", name, exc
-                    )
-                    self._dropped[title] = f"следующий лист ещё недописан: {exc}"
-                    continue
-                except SourceFormatChanged as exc:
-                    # Имя листа — в тексте: в окне их бывает два.
-                    rejected = SheetRejected(
-                        title, f"лист {name!r}: {exc}",
-                        against_previous=isinstance(exc, ChangedAgainstPrevious),
-                    )
-                    if snapshot is None:
-                        raise rejected from exc
-                    # Черновик следующей вкладки с ошибкой формата выпадает из
-                    # окна, как недописанный, а владельцу — тревога.
-                    log.warning("следующий лист %r отвергнут (%s) — пока без него", name, exc)
-                    self._dropped[title] = f"следующий лист отвергнут: {exc}"
-                    self._next_rejected = (name, rejected)
-                    continue
-                if snapshot is None:
-                    snapshot = current
-                    continue
-                first = {g.id for g in snapshot.groups}
-                snapshot = snapshot.merged_with(current)
-                # Подгруппа, названная только в следующем листе: в днях текущего
-                # лист пишет группу целиком.
-                for ref in current.groups:
-                    if ref.id not in first and SUBGROUP_RE.fullmatch(ref.name):
-                        fill_subgroup(snapshot, ref, set(current.dates))
-            if snapshot is None:
-                if fetch_failure is not None:
-                    raise fetch_failure
-                if self._dropped and len(self._dropped) == len(texts):
-                    # Все листы окна — недописанные будущие: каникулы, колледж
-                    # заводит следующий лист. Это «ещё не выложено» при ok, а
-                    # не сбой.
-                    raise NotYetPublished(", ".join(self._dropped.values()))
-                return None
-            if snapshot.coverage and snapshot.coverage[1] < today:
-                # Без отвергнутого листа окну нечем покрыть сегодня: он не
-                # «следующий», а нужный — значит, отказ.
-                if self._next_rejected:
-                    raise self._next_rejected[1]
-                if fetch_failure is not None:
-                    raise fetch_failure
-            # Таймаут соседнего листа не стирает его уже опубликованные дни.
-            # Сначала проверяем свежую часть окна: когда пропуск нужен сегодня,
-            # действует обычная льгота сетевого сбоя и остаётся весь снимок.
-            if fetch_failure is not None and self.store.snapshot is not None:
-                for title, gid, exc in self._unavailable:
-                    if gid is not None and isinstance(exc, httpx.HTTPError):
-                        retained = self.store.snapshot.for_sheet(title or f"gid {gid}", gid)
-                        if retained is not None:
-                            snapshot = snapshot.merged_with(retained)
-            dropped = _check_group_drop(previous, snapshot)
-            if dropped:
-                self._suspicions.append(dropped)
-            confirm_retyped = retyped_day_evidence(
-                previous, snapshot, {gid: text for _, gid, text, _ in texts if gid}, teacher_pairs,
-            ) if previous is not None else None
-            _check_days_emptied(previous, snapshot, today, dropped=bool(self._dropped),
-                                cleared_ok=cleared_ok, calendar=self.calendar_states,
-                                confirm_retyped=confirm_retyped)
-            teachers = build_index(snapshot)
+            window = parse_window(
+                texts, today, _limits(), self.store.snapshot, self._accepting, unavailable,
+                teacher_evidence(today), self.calendar_states, cleared_since,
+            )
+            self._dropped = window.dropped
+            self._suspicions = window.warnings
+            self._cleared_since = window.cleared_since
+            if window.error is not None:
+                raise window.error
+            snapshot = window.snapshot
+            # После перезапуска индекс должен собраться по тому же снимку.
+            return window, build_index(snapshot) if snapshot is not None else None
         except ValueError as exc:
             raise SourceFormatChanged(f"разбор споткнулся о значение: {exc}") from exc
-        return snapshot, teachers
-
-    def _cleared_held(self):
-        """Проверка для `_check_days_emptied`: день пуст у всех групп не меньше
-        DAY_CLEARED_HOLD. Зовётся раз на разбор: отсчёты прошлого разбора живут,
-        только если день снова пуст у всех, — иначе с нуля."""
-        before, self._cleared_since = self._cleared_since, {}
-        now = dt.datetime.now(dt.UTC)
-
-        def held(day: dt.date) -> bool:
-            first = self._cleared_since[day] = before.get(day, now)
-            if now - first < DAY_CLEARED_HOLD:
-                return False
-            log.warning("%s пуст у всех групп с %s — принимаю как выходной", day, first.isoformat())
-            self._suspicions.append(f"{day:%d.%m} пуст у всех групп больше часа — принят как выходной")
-            return True
-        return held
-
-
-class NotYetPublished(Exception):
-    """В окне только листы, которые колледж ещё заводит, и все — в будущем."""
-
-
-class SheetRejected(SourceFormatChanged):
-    """Отказ, который знает, какой лист окна его дал."""
-
-    def __init__(self, title: str | None, message: str, against_previous: bool = False):
-        super().__init__(message)
-        self.title = title
-        self.against_previous = against_previous
-
-
-# День, пустой в листе у всех групп, принимается, если пуст столько подряд:
-# выходной держится, а стёртое по ошибке колледж за это время возвращает.
-DAY_CLEARED_HOLD = dt.timedelta(hours=1)
 
 
 def _limits() -> Limits:

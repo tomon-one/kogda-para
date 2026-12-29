@@ -1,9 +1,8 @@
 import datetime as dt
 import gzip
 import json
-import os
 import random
-from pathlib import Path
+import subprocess
 
 import pytest
 from fastapi import FastAPI
@@ -15,17 +14,13 @@ from whensclass.api import home, routes
 from whensclass.api.native_schedule import NativeSchedule
 from whensclass.parser.csv_schedule import FIXTURE
 from whensclass.parser.export import parse_export
+from whensclass.service import clock
 from whensclass.storage.snapshot_store import SnapshotStore
 
 
 @pytest.fixture
-def native(tmp_path):
-    parser = Path(os.environ.get(
-        "WHENSCLASS_TEST_SCHEDULE_BIN", "server/rust-parser/target/release/whensclass-parser",
-    )).resolve()
-    if not parser.is_file():
-        pytest.skip("нужна release-сборка парсера")
-    backend = NativeSchedule(tmp_path, parser)
+def native(tmp_path, rust_binary):
+    backend = NativeSchedule(tmp_path, rust_binary)
     yield backend
     backend.close()
 
@@ -151,3 +146,24 @@ def test_teacher_sheet_reports_an_unavailable_rust_binary(tmp_path, monkeypatch)
     monkeypatch.setattr(parser, "BINARY", tmp_path / "missing-parser")
     with pytest.raises(parser.ParserUnavailable):
         parser.parse_teacher_sheet(SHEET)
+
+
+def test_teacher_lookup_uses_only_remaining_time(monkeypatch):
+    from whensclass.parser import native as parser
+
+    elapsed = 0
+    monkeypatch.setattr(clock, "monotonic", lambda: elapsed)
+    timeouts = []
+
+    def timeout(*args, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        raise subprocess.TimeoutExpired("parser", kwargs["timeout"])
+
+    monkeypatch.setattr(parser.subprocess, "run", timeout)
+    with clock.refresh_budget():
+        elapsed = 117
+        with pytest.raises(clock.RefreshTimeout):
+            parser.parse_teacher_sheet("лист")
+    with pytest.raises(parser.ParserUnavailable):
+        parser.parse_teacher_sheet("лист")
+    assert timeouts == [3, 30]

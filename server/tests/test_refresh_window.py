@@ -3,18 +3,156 @@
 """
 
 import datetime as dt
+import hashlib
+import json
+import time
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from test_refresh_failures import TODAY, a_teacher, cell_replace
+from test_refresh_failures import TODAY, a_teacher, cell_replace, weeks_later
+from test_sheet_lookup import groups_csv
 
 from whensclass.config import settings
 from whensclass.parser.csv_schedule import FIXTURE
 from whensclass.parser.export import read_csv
+from whensclass.service import clock
 from whensclass.service import refresher as refresher_mod
 from whensclass.service.refresher import Refresher
 from whensclass.sources import gsheets, sheet_index
-from whensclass.storage.snapshot_store import SnapshotStore
+from whensclass.storage.snapshot_store import SnapshotStore, _to_dict
+
+
+def test_new_window_downloads_selected_sheet_once_per_refresh(tmp_path, monkeypatch, sent, fixture_csv, google):
+    title = "расписание групп 01.-19.09"
+    conditional = []
+    exchange = gsheets._exchange
+
+    def record(url, **params):
+        if params.get("if_digest"):
+            conditional.append(params["if_digest"])
+        return exchange(url, **params)
+
+    text = fixture_csv
+    monkeypatch.setattr(settings, "sheet_gid", None)
+    monkeypatch.setattr(sheet_index, "list_sheets", lambda: [gsheets.SheetInfo(title, "42")])
+    google.reply = lambda request: httpx.Response(200, text=text)
+    monkeypatch.setattr(gsheets, "_exchange", record)
+    monkeypatch.setattr(sheet_index, "_candidate_limits", lambda: FIXTURE)
+    monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
+    monkeypatch.setattr(refresher_mod, "teacher_evidence", lambda day: lambda when: [])
+    store = SnapshotStore(tmp_path)
+    refresher = Refresher(store, tmp_path)
+    assert refresher.refresh(today=TODAY)
+    assert _requests(google) == ["42"]
+    assert not conditional
+    before = store.snapshot
+    text = cell_replace(text, "Математика", "Алгебра")
+    assert refresher.refresh(today=TODAY)
+    assert _requests(google) == ["42", "42"]
+    assert conditional == [hashlib.sha256(fixture_csv.encode()).hexdigest()]
+    assert store.snapshot.schedule != before.schedule
+
+
+def test_published_window_matches_memory_and_survives_restart(tmp_path, sheet, sent):
+    store = SnapshotStore(tmp_path)
+    assert Refresher(store, tmp_path).refresh(today=TODAY)
+    saved = json.loads(store.path.read_bytes())
+    assert saved["snapshot"] == json.loads(json.dumps(_to_dict(store.snapshot)))
+    restored = SnapshotStore(tmp_path)
+    assert restored.load()
+    assert restored.read_view(True) == store.read_view(True)
+
+
+@pytest.mark.parametrize("unavailable_next", [False, True])
+def test_missing_gid_reloads_book_and_publishes_new_export(
+    tmp_path, monkeypatch, google, sent, fixture_csv, unavailable_next,
+):
+    title = "Расписание групп 01.-19.09"
+    monkeypatch.setattr(settings, "sheet_gid", None)
+    monkeypatch.setattr(settings, "sheets_api_key", "test-key")
+    monkeypatch.setattr(settings, "window_days", 24 if unavailable_next else 3)
+    monkeypatch.setattr(sheet_index, "_candidate_limits", lambda: FIXTURE)
+    monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
+    monkeypatch.setattr(refresher_mod, "teacher_evidence", lambda day: lambda when: [])
+    sheet_index.SheetIndex(tmp_path).remember(title, "1", TODAY - dt.timedelta(days=1), TODAY)
+    calls = []
+
+    def reply(request):
+        gid = parse_qs(urlsplit(request.path).query).get("gid")
+        calls.append(gid[0] if gid else "book")
+        if not gid:
+            sheets = [{"properties": {"title": title, "sheetId": 2}}]
+            if unavailable_next:
+                sheets.append({"properties": {"title": "Расписание групп 21.09", "sheetId": 3}})
+            return httpx.Response(200, json={"sheets": sheets})
+        if gid == ["1"]:
+            return httpx.Response(404)
+        if gid == ["3"]:
+            return httpx.Response(503)
+        return httpx.Response(200, text=fixture_csv)
+
+    google.reply = reply
+    store = SnapshotStore(tmp_path)
+    assert Refresher(store, tmp_path).refresh(today=TODAY)
+    assert calls == ["1", "book", "2"] + (["3"] if unavailable_next else [])
+    assert sheet_index.SheetIndex(tmp_path).covering(TODAY) == (title, "2")
+    restored = SnapshotStore(tmp_path)
+    assert restored.load() and restored.snapshot.places[TODAY].gid == "2"
+
+
+@pytest.mark.parametrize(("code", "network_error"), [(400, False), (404, False), (404, True)])
+def test_replaced_middle_week_is_not_skipped_before_a_known_later_week(
+    tmp_path, monkeypatch, google, sent, code, network_error,
+):
+    monday = TODAY - dt.timedelta(days=1)
+    days = [monday + dt.timedelta(weeks=i) for i in range(3)]
+    titles = [f"Расписание групп {day:%d.%m}" for day in days]
+    monkeypatch.setattr(settings, "window_days", 15)
+    monkeypatch.setattr(settings, "sheet_gid", None)
+    monkeypatch.setattr(settings, "min_groups", 3)
+    monkeypatch.setattr(settings, "sheets_api_key", "test-key")
+    monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
+    monkeypatch.setattr(refresher_mod, "teacher_evidence", lambda day: lambda when: [])
+    index = sheet_index.SheetIndex(tmp_path)
+    exports = {}
+    for i, (day, title) in enumerate(zip(days, titles, strict=True), 1):
+        last = day + dt.timedelta(days=5)
+        index.remember(title, str(i), day, last)
+        exports[str(i)] = groups_csv(day, last, last)
+    exports["4"] = exports.pop("2")
+    calls = []
+
+    def reply(request):
+        gid = parse_qs(urlsplit(request.path).query).get("gid")
+        calls.append(gid[0] if gid else "book")
+        if not gid:
+            return httpx.Response(200, json={"sheets": [
+                {"properties": {"title": title, "sheetId": new_id}}
+                for title, new_id in zip(titles, [1, 4, 3], strict=True)
+            ]})
+        if gid == ["2"]:
+            return httpx.Response(code)
+        if network_error and gid == ["4"]:
+            return httpx.Response(503)
+        return httpx.Response(200, text=exports[gid[0]])
+
+    google.reply = reply
+    store = SnapshotStore(tmp_path)
+    refresher = Refresher(store, tmp_path)
+    if network_error:
+        assert not refresher.refresh(today=TODAY)
+        assert store.snapshot is None and not store.path.exists()
+        assert calls.count("book") == 1
+        assert sheet_index.SheetIndex(tmp_path).covering(days[1]) == (titles[1], "2")
+        calls.clear()
+        network_error = False
+    assert refresher.refresh(today=TODAY)
+    assert calls.count("book") == 1
+    assert [store.snapshot.places[d].gid for d in days] == ["1", "4", "3"]
+    assert sheet_index.SheetIndex(tmp_path).covering(days[1]) == (titles[1], "4")
+    assert calls.count("4") == 1
+
 
 # --- Недописанный следующий лист -------------------------------------------
 
@@ -36,7 +174,152 @@ def _first_day_only(fixture_csv: str, new_date: str) -> str:
     return buf.getvalue()
 
 
-def test_half_built_next_sheet_is_left_out_not_fatal(tmp_path, sent, fixture_csv, monkeypatch):
+def _serve(google, texts, titles=("лист", "следующий")):
+    def reply(request):
+        gid = parse_qs(urlsplit(request.path).query)["gid"][0]
+        value = texts[titles[int(gid) - 1]]
+        if isinstance(value, httpx.ReadTimeout):
+            time.sleep(0.5)
+            return None
+        if isinstance(value, httpx.HTTPStatusError):
+            return value.response
+        if isinstance(value, int):
+            return httpx.Response(value)
+        return httpx.Response(200, content=value.encode())
+
+    google.reply = reply
+
+
+def _requests(google):
+    return [parse_qs(urlsplit(path).query)["gid"][0] for path, _ in google.requests]
+
+
+def test_window_omits_csv_only_if_every_sheet_matches(google):
+    sheets = [("лист", "1"), ("следующий", "2")]
+    texts = {"лист": "Первая\r\n", "следующий": "Вторая\n"}
+    known = {sheet: hashlib.sha256(texts[sheet[0]].encode()).hexdigest() for sheet in sheets}
+    _serve(google, texts)
+    texts["лист"] = "\ufeff" + texts["лист"]
+    assert gsheets.fetch_window(sheets, {}, known, False) is None
+    texts["следующий"] = ""
+    result = gsheets.fetch_window(sheets, {}, known, False)
+    assert result == [("Первая\r\n", known[sheets[0]]), ("", hashlib.sha256(b"").hexdigest())]
+    assert _requests(google) == ["1", "2", "1", "2"]
+
+
+def test_window_keeps_search_results_and_only_downloads_missing_sheets(google):
+    sheets = [("лист", "1"), ("следующий", "2"), ("третий", "3")]
+    texts = {"лист": "новая правка", "следующий": "вторая", "третий": "третья"}
+    _serve(google, texts, tuple(texts))
+    cached = {"1": "первая"}
+    result = gsheets.fetch_window(sheets, cached, {}, False)
+    assert [text for text, _ in result] == ["первая", "вторая", "третья"]
+    assert _requests(google) == ["2", "3"]
+    cached["3"] = texts["третий"]
+    texts["следующий"] = 429
+    for _ in range(2):
+        result = gsheets.fetch_window(sheets, cached, {}, False)
+        assert result[0][0] == "первая" and result[2][0] == "третья"
+        assert isinstance(result[1], httpx.HTTPError)
+    assert _requests(google) == ["2", "3", "2"]
+
+
+def test_window_has_one_deadline_for_all_exports(google, monkeypatch):
+    def reply(request):
+        time.sleep(0.35)
+        return httpx.Response(200, content=b"csv")
+
+    google.reply = reply
+    monkeypatch.setattr(clock, "REFRESH_SECONDS", 0.55)
+    with clock.refresh_budget(), pytest.raises(clock.RefreshTimeout):
+        gsheets.fetch_window([("a", "1"), ("b", "2"), ("c", "3")], {}, {}, False)
+    assert _requests(google) == ["1", "2"]
+
+
+def test_window_stops_at_login_page_and_identifies_the_sheet(google):
+    _serve(google, {"лист": "строка", "следующий": "<html>"})
+    with pytest.raises(gsheets.SheetClosed, match="gid 2"):
+        gsheets.fetch_window([("лист", "1"), ("следующий", "2"), ("третий", "3")], {}, {}, False)
+    assert _requests(google) == ["1", "2"]
+
+
+@pytest.mark.parametrize("code", [400, 404])
+def test_dead_middle_gid_stops_window_and_reloads_book_once(
+    tmp_path, google, monkeypatch, sent, fixture_csv, code,
+):
+    calls = []
+
+    def window(*args, deep, **kwargs):
+        calls.append(deep)
+        if deep:
+            return [("лист", "1"), ("следующий", "3")]
+        return [("лист", "1"), ("следующий", "2"), ("лишний", "4")]
+
+    _serve(google, {"лист": fixture_csv, "старый": code, "новый": weeks_later(fixture_csv, 2)},
+           ("лист", "старый", "новый"))
+    monkeypatch.setattr(sheet_index, "resolve_window", window)
+    monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
+    store = SnapshotStore(tmp_path)
+    assert Refresher(store, tmp_path).refresh(today=TODAY)
+    assert store.snapshot.places[TODAY + dt.timedelta(weeks=2)].gid == "3"
+    assert calls == [False, True]
+    assert _requests(google) == ["1", "2", "1", "3"]
+
+
+def test_window_stops_at_quota_and_keeps_received_week(tmp_path, google, monkeypatch, sent, fixture_csv):
+    sheets = [("лист", "1"), ("следующий", "2"), ("третий", "3")]
+    monkeypatch.setattr(sheet_index, "resolve_window", lambda *a, **k: sheets)
+    monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
+    _serve(google, {"лист": fixture_csv, "следующий": 429})
+    store = SnapshotStore(tmp_path)
+    refresher = Refresher(store, tmp_path)
+    assert refresher.refresh(today=TODAY)
+    assert TODAY in store.snapshot.dates and refresher.status == "ok"
+    assert gsheets.throttled()
+    monkeypatch.setattr(gsheets, "_pause_until", 0.0)
+    assert gsheets.throttled()
+    assert not refresher.refresh(today=TODAY)
+    assert _requests(google) == ["1", "2"]
+
+
+def test_later_week_does_not_hide_unavailable_today(tmp_path, google, monkeypatch, sent, fixture_csv):
+    sheets = [("первый", "1"), ("середина", "2"), ("третий", "3")]
+    monkeypatch.setattr(sheet_index, "resolve_window", lambda *a, **k: sheets)
+    monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
+    texts = {"первый": fixture_csv, "середина": weeks_later(fixture_csv, 2), "третий": weeks_later(fixture_csv, 4)}
+    _serve(google, texts, tuple(texts))
+    today = TODAY + dt.timedelta(weeks=2)
+    store = SnapshotStore(tmp_path)
+    refresher = Refresher(store, tmp_path)
+    assert refresher.refresh(today=today)
+    before = store.snapshot
+    assert before.places[today].gid == "2"
+    texts["середина"] = 503
+    assert not refresher.refresh(today=today)
+    assert store.snapshot is before
+    assert refresher.last_error == "таблица не прочиталась: HTTPStatusError"
+    assert refresher._retryable
+
+
+def test_same_csv_after_failure_updates_replaced_gid(tmp_path, google, monkeypatch, sent, fixture_csv):
+    gid = "1"
+    monkeypatch.setattr(sheet_index, "resolve_window", lambda *a, **k: [("лист", gid)])
+    monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
+    store = SnapshotStore(tmp_path)
+    refresher = Refresher(store, tmp_path)
+    google.reply = httpx.Response(200, content=fixture_csv.encode())
+    assert refresher.refresh(today=TODAY)
+    assert store.snapshot.places[TODAY].gid == "1"
+    google.reply = httpx.Response(503)
+    assert not refresher.refresh(today=TODAY)
+    gid = "2"
+    google.reply = httpx.Response(200, content=fixture_csv.encode())
+    assert refresher.refresh(today=TODAY)
+    assert store.snapshot.places[TODAY].gid == "2"
+    assert _requests(google) == ["1", "1", "2"]
+
+
+def test_half_built_next_sheet_is_left_out_not_fatal(tmp_path, sent, fixture_csv, monkeypatch, google):
     """Колледж завёл следующий лист и вписал в него один день: лист
     пропускается до поры, а не валит весь набор со stale у всех."""
     texts = {
@@ -46,7 +329,7 @@ def test_half_built_next_sheet_is_left_out_not_fatal(tmp_path, sent, fixture_csv
     monkeypatch.setattr(
         sheet_index, "resolve_window", lambda *a, **k: [("лист", "1"), ("следующий", "2")]
     )
-    monkeypatch.setattr(gsheets, "fetch_sheet_csv", lambda gid=None, title=None: texts[title])
+    _serve(google, texts)
     monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
 
     store = SnapshotStore(tmp_path)
@@ -71,17 +354,12 @@ def test_half_built_next_sheet_is_left_out_not_fatal(tmp_path, sent, fixture_csv
         response=httpx.Response(503),
     ),
 ])
-def test_future_fetch_failure_does_not_block_current_changes(tmp_path, sent, fixture_csv, monkeypatch, error):
+def test_future_fetch_failure_does_not_block_current_changes(tmp_path, sent, fixture_csv, monkeypatch, google, error):
+    monkeypatch.setattr(settings, "http_timeout", 0.2)
     texts = {"лист": fixture_csv, "следующий": error}
 
-    def fetch(gid=None, title=None):
-        value = texts[title]
-        if isinstance(value, Exception):
-            raise value
-        return value
-
     monkeypatch.setattr(sheet_index, "resolve_window", lambda *a, **k: [("лист", "1"), ("следующий", "2")])
-    monkeypatch.setattr(gsheets, "fetch_sheet_csv", fetch)
+    _serve(google, texts)
     monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
     store = SnapshotStore(tmp_path)
     refresher = Refresher(store, tmp_path)
@@ -95,27 +373,23 @@ def test_future_fetch_failure_does_not_block_current_changes(tmp_path, sent, fix
     assert refresher.last_error == f"таблица не прочиталась: {type(error).__name__}"
 
 
-def test_published_future_sheet_survives_timeout_and_restart(tmp_path, sent, fixture_csv, monkeypatch):
-    future = _weeks_later(fixture_csv, 2)
-    texts = {"1": fixture_csv, "2": future}
-
-    def fetch(gid=None, title=None):
-        if texts[gid] is None:
-            raise httpx.ReadTimeout("не дождались ответа")
-        return texts[gid]
+def test_published_future_sheet_survives_timeout_and_restart(tmp_path, sent, fixture_csv, monkeypatch, google):
+    future = weeks_later(fixture_csv, 2)
+    texts = {"лист": fixture_csv, "следующий": future}
 
     monkeypatch.setattr(sheet_index, "resolve_window", lambda *a, **k: [("лист", "1"), ("следующий", "2")])
-    monkeypatch.setattr(gsheets, "fetch_sheet_csv", fetch)
+    _serve(google, texts)
     monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
     store = SnapshotStore(tmp_path)
     live = Refresher(store, tmp_path)
     assert live.refresh(today=TODAY)
     published = store.snapshot.for_sheet("следующий", "2")
     assert published.total_lessons() > 0
-    texts["2"] = None
+    monkeypatch.setattr(settings, "http_timeout", 0.2)
+    texts["следующий"] = httpx.ReadTimeout("таймаут")
     live.refresh(today=TODAY)
     assert store.snapshot.for_sheet("следующий", "2") == published
-    texts["1"] = cell_replace(fixture_csv, a_teacher(fixture_csv), "Смит А. А.")
+    texts["лист"] = cell_replace(fixture_csv, a_teacher(fixture_csv), "Смит А. А.")
 
     restarted = SnapshotStore(tmp_path)
     assert restarted.load()
@@ -127,13 +401,13 @@ def test_published_future_sheet_survives_timeout_and_restart(tmp_path, sent, fix
     assert refresher.last_error == "таблица не прочиталась: ReadTimeout"
     assert restarted.snapshot.for_sheet("следующий", "2") == published
 
-    texts["2"] = future
+    texts["следующий"] = future
     assert refresher.refresh(today=published.dates[0])
     assert refresher.last_error is None
 
 
 def test_next_sheet_with_a_format_error_is_left_out_with_an_alarm(
-    tmp_path, sent, fixture_csv, monkeypatch
+    tmp_path, sent, fixture_csv, monkeypatch, google
 ):
     """Черновик следующей вкладки с ошибкой формата (день недели не тот)
     выпадает из окна, а владельцу — тревога. Если без него окну нечем покрыть
@@ -145,7 +419,7 @@ def test_next_sheet_with_a_format_error_is_left_out_with_an_alarm(
     monkeypatch.setattr(
         sheet_index, "resolve_window", lambda *a, **k: [("лист", "1"), ("следующий", "2")]
     )
-    monkeypatch.setattr(gsheets, "fetch_sheet_csv", lambda gid=None, title=None: texts[title])
+    _serve(google, texts)
     monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
 
     store = SnapshotStore(tmp_path)
@@ -169,19 +443,16 @@ def test_next_sheet_with_a_format_error_is_left_out_with_an_alarm(
 
 
 def test_next_sheet_over_the_size_limit_is_left_out_with_an_alarm(
-    tmp_path, sent, fixture_csv, monkeypatch
+    tmp_path, sent, fixture_csv, monkeypatch, google
 ):
     """Следующий лист больше предела: выпадает из окна, как отвергнутый, а не
     роняет весь заход. Текущий принят, владельцу — тревога о следующем."""
-    def fetch(gid=None, title=None):
-        if title == "следующий":
-            raise gsheets.SheetTooLarge("лист следующий — 30000000 знаков", title)
-        return fixture_csv
-
+    monkeypatch.setattr(gsheets, "MAX_SHEET_CHARS", len(fixture_csv))
+    texts = {"лист": fixture_csv, "следующий": fixture_csv + "x"}
     monkeypatch.setattr(
         sheet_index, "resolve_window", lambda *a, **k: [("лист", "1"), ("следующий", "2")]
     )
-    monkeypatch.setattr(gsheets, "fetch_sheet_csv", fetch)
+    _serve(google, texts)
     monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
 
     r = Refresher(SnapshotStore(tmp_path), tmp_path)
@@ -191,7 +462,7 @@ def test_next_sheet_over_the_size_limit_is_left_out_with_an_alarm(
 
 
 def test_week_moved_to_a_new_sheet_is_found_in_the_same_refresh(
-    tmp_path, sent, fixture_csv, monkeypatch
+    tmp_path, sent, fixture_csv, monkeypatch, google
 ):
     """Колледж вынес текущую неделю в новый лист и стёр её из прежнего, а память
     поиска помнит прежний длиннее. Сегодня пропало — служба забывает память про
@@ -219,7 +490,7 @@ def test_week_moved_to_a_new_sheet_is_found_in_the_same_refresh(
         return [("лист", "1")]
 
     monkeypatch.setattr(sheet_index, "resolve_window", lambda *a, **k: (deep.append(k.get("deep")), window(*a, **k))[1])
-    monkeypatch.setattr(gsheets, "fetch_sheet_csv", lambda gid=None, title=None: texts[title])
+    _serve(google, texts, ("лист", "новый"))
     monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
 
     store = SnapshotStore(tmp_path)
@@ -228,18 +499,8 @@ def test_week_moved_to_a_new_sheet_is_found_in_the_same_refresh(
     texts.update({"лист": text(rows[:cut]), "новый": text(head + rows[cut:])})
     assert r.refresh(today=TODAY) is True
     assert r.status == "ok" and TODAY in store.snapshot.dates
-    assert deep[-1] is True
-
-def _weeks_later(fixture_csv: str, weeks: int) -> str:
-    """Тот же лист, но даты на `weeks` недель позже (дни недели те же)."""
-    import re
-
-    def move(m):
-        day = dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
-        day += dt.timedelta(weeks=weeks)
-        return f"{day:%d.%m.%Y}"
-
-    return re.sub(r"\b(\d{2})\.(\d{2})\.(\d{4})\b", move, fixture_csv)
+    assert deep == [False, True]
+    assert _requests(google) == ["1", "1", "1", "2"]
 
 
 def test_unfilled_sheet_after_a_break_is_not_a_failure(tmp_path, sent, fixture_csv, monkeypatch):
@@ -248,7 +509,7 @@ def test_unfilled_sheet_after_a_break_is_not_a_failure(tmp_path, sent, fixture_c
     единственный в окне: это прежний снимок при ok, а не stale у всех."""
     from whensclass.parser.csv_schedule import Limits
 
-    texts = {"старый": fixture_csv, "новый": _weeks_later(fixture_csv, 3)}
+    texts = {"старый": fixture_csv, "новый": weeks_later(fixture_csv, 3)}
     window = [[("старый", "1")]]
     monkeypatch.setattr(sheet_index, "resolve_window", lambda *a, **k: window[0])
     monkeypatch.setattr(gsheets, "fetch_sheet_csv", lambda gid=None, title=None: texts[title])
@@ -293,7 +554,7 @@ def test_window_of_sheets_starts_on_monday_like_the_app(tmp_path, sheet, sent, m
     на стыке листов в снимке останется только будущий лист."""
     asked = []
 
-    def window(start, days, state_dir, deep=False):
+    def window(start, days, state_dir, deep=False, *, downloaded=None):
         asked.append((start, days))
         return [("лист", "656498718")]
 
@@ -304,7 +565,7 @@ def test_window_of_sheets_starts_on_monday_like_the_app(tmp_path, sheet, sent, m
 
 
 def test_only_the_failing_sheet_is_archived_as_rejected(
-    tmp_path, sent, fixture_csv, monkeypatch
+    tmp_path, sent, fixture_csv, monkeypatch, google
 ):
     """Отвергнутым в архив ложится только упавший лист: исправный текущий не
     получает чужое «нашёл всего». Отвергнутый следующий выпадает из окна,
@@ -314,7 +575,7 @@ def test_only_the_failing_sheet_is_archived_as_rejected(
     monkeypatch.setattr(
         sheet_index, "resolve_window", lambda *a, **k: [("лист", "1"), ("следующий", "2")]
     )
-    monkeypatch.setattr(gsheets, "fetch_sheet_csv", lambda gid=None, title=None: texts[title])
+    _serve(google, texts)
     monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
     r = Refresher(SnapshotStore(tmp_path / "а"), tmp_path / "а")
     assert r.refresh(today=TODAY) is True
@@ -329,7 +590,7 @@ def test_only_the_failing_sheet_is_archived_as_rejected(
 
 
 def test_one_changed_sheet_of_two_rebuilds_the_whole_window(
-    tmp_path, sent, fixture_csv, monkeypatch
+    tmp_path, sent, fixture_csv, monkeypatch, google
 ):
     """Окно из двух листов, изменился один —
     снимок пересобирается из обоих."""
@@ -347,11 +608,15 @@ def test_one_changed_sheet_of_two_rebuilds_the_whole_window(
     monkeypatch.setattr(
         sheet_index, "resolve_window", lambda *a, **k: [("лист", "1"), ("следующий", "2")]
     )
-    monkeypatch.setattr(gsheets, "fetch_sheet_csv", lambda gid=None, title=None: texts[title])
+    _serve(google, texts)
     monkeypatch.setattr(refresher_mod, "_limits", lambda: FIXTURE)
     store = SnapshotStore(tmp_path)
     r = Refresher(store, tmp_path)
     assert r.refresh(today=TODAY) is True
+    before = store.snapshot
+    assert r.refresh(today=TODAY) is False
+    assert r.status == "ok" and store.snapshot is before
+    assert _requests(google) == ["1", "2", "1", "2"]
     texts["лист"] = cell_replace(fixture_csv, a_teacher(fixture_csv), "Смит А. А.")
     assert r.refresh(today=TODAY) is True
     days = set(store.snapshot.dates)

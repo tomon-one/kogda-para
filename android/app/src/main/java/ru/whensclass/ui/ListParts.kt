@@ -1,7 +1,5 @@
 package ru.whensclass.ui
 
-import androidx.core.net.toUri
-import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -10,34 +8,56 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import ru.whensclass.data.GroupDto
+
+internal fun List<GroupDto>.search(query: String): List<GroupDto> {
+    if (query.isBlank()) return this
+    val matches = searchQuery(query)
+    return filter { matches(it.name) }
+}
 
 /**
  * Подходит ли имя под запрос. Без регистра, «ё» как «е», без пробелов, дефисов и косых: дефис на
  * русской клавиатуре спрятан, «исп924» должно находить «ИСП-924/1», а «Еринобу» — «Ёринобу».
  */
-internal fun matchesQuery(name: String, query: String): Boolean {
+internal fun searchQuery(query: String): (String) -> Boolean {
     val wanted = searchKey(query)
-    if (wanted.isEmpty()) return true
-    val key = searchKey(name)
-    if (key.contains(wanted)) return true
+    if (wanted.isEmpty()) return { true }
     // Набрано в английской раскладке: «bcg» — «исп». До searchKey: «;», «,» и «[» в раскладке — буквы.
-    val swapped = searchKey(query.lowercase().map { LAYOUT_TO.getOrElse(LAYOUT_FROM.indexOf(it)) { _ -> it } }.joinToString(""))
-    if (swapped.isNotEmpty() && key.contains(swapped)) return true
+    val swapped = searchKey(buildString {
+        for (c in query.lowercase()) append(LAYOUT_TO.getOrElse(LAYOUT_FROM.indexOf(c)) { c })
+    })
     // Латиницей: «alag» — «Алагян»; kh или h, ts или c — как кто привык.
-    val latin = looseLatin(wanted)
-    return latin.any { it in 'a'..'z' } && looseLatin(key.map { TRANSLIT[it] ?: it.toString() }.joinToString("")).contains(latin)
+    val latin = looseLatin(wanted).takeIf { text -> text.any { it in 'a'..'z' } }
+    return { name ->
+        val key = searchKey(name)
+        wanted in key || swapped.isNotEmpty() && swapped in key ||
+            latin != null && latin in looseLatin(buildString {
+                for (c in key) append(TRANSLIT[c] ?: c.toString())
+            })
+    }
 }
 
 private const val LAYOUT_FROM = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`"
@@ -68,21 +88,27 @@ internal fun letterOf(name: String): String {
     }
 }
 
+// Разные радиусы углов требуют обрезки по контуру. Для прямого края достаточно
+// вынести соответствующие углы обычного скруглённого прямоугольника за границу блока.
+internal fun Modifier.clipSection(first: Boolean, last: Boolean, radius: Dp): Modifier =
+    if (first || last) clip(SectionShape(first, last, radius)) else this
+
+private data class SectionShape(val first: Boolean, val last: Boolean, val corner: Dp) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val radius = minOf(with(density) { corner.toPx() }, size.minDimension / 2)
+        val top = if (first) 0f else -radius
+        val bottom = if (last) size.height else size.height + radius
+        return Outline.Rounded(RoundRect(Rect(0f, top, size.width, bottom), CornerRadius(radius)))
+    }
+}
+
 /**
  * Список с разделами по букве: у каждого заголовок и одна карточка, строки в ней через тонкую
  * черту. Порядок — как в списке с сервера.
  */
-internal fun <T> LazyListScope.lettered(
-    list: List<T>,
-    name: (T) -> String,
-    key: (T) -> Any,
-    onPick: (T) -> Unit,
-    /** Своя строка вместо названия (у преподавателей — со звёздочкой); нажатие — её дело. */
-    row: (@Composable (T) -> Unit)? = null,
-) {
-    val custom = row
-    list.groupBy { letterOf(name(it)) }.forEach { (letter, rows) ->
-        item(key = "буква $letter") {
+internal fun LazyListScope.lettered(list: List<GroupDto>, row: @Composable (GroupDto, Modifier) -> Unit) {
+    list.groupBy { letterOf(it.name) }.forEach { (letter, rows) ->
+        item(key = "буква $letter", contentType = "letter") {
             Text(
                 letter,
                 style = MaterialTheme.typography.titleSmall,
@@ -91,33 +117,29 @@ internal fun <T> LazyListScope.lettered(
                 modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp),
             )
         }
-        itemsIndexed(rows, key = { _, row -> key(row) }) { index, row ->
-            val top = if (index == 0) 20.dp else 0.dp
-            val bottom = if (index == rows.lastIndex) 20.dp else 0.dp
+        // Несколько строк на один элемент LazyColumn, чтобы при открытии не создавать
+        // отдельную композицию на каждое имя. Длинный раздел не строится целиком.
+        val batch = 4
+        items(
+            count = (rows.size + batch - 1) / batch,
+            key = { "строки $letter $it" },
+            contentType = { "entries" },
+        ) { block ->
+            val start = block * batch
+            val end = minOf(start + batch, rows.size)
+            val divider = LocalDivider.current ?: MaterialTheme.colorScheme.divider
+            val line = Modifier.fillMaxWidth().drawBehind {
+                val y = size.height - 0.5.dp.toPx()
+                drawLine(divider, Offset(16.dp.toPx(), y), Offset(size.width, y), 1.dp.toPx())
+            }
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(top, top, bottom, bottom))
+                Modifier.fillMaxWidth()
+                    .clipSection(first = start == 0, last = end == rows.size, radius = 20.dp)
                     .background(MaterialTheme.colorScheme.surface),
             ) {
-                if (custom != null) {
-                    custom(row)
-                } else {
-                    Text(
-                        name(row),
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clickable { onPick(row) }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                    )
-                }
-                if (index != rows.lastIndex) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 16.dp),
-                        color = LocalDivider.current ?: MaterialTheme.colorScheme.divider,
-                    )
+                for (index in start until end) {
+                    val entry = rows[index]
+                    key(entry.id) { row(entry, if (index == rows.lastIndex) Modifier.fillMaxWidth() else line) }
                 }
             }
         }
@@ -170,14 +192,7 @@ internal fun LoadFailed(what: String, loadDiagnostics: (suspend () -> String)?, 
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
-                .clickable {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, "https://t.me/toomonn".toUri())
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }
-                }
+                .clickable { openLink(context, "https://t.me/toomonn") }
                 .padding(vertical = 4.dp),
         )
         // Связь вернулась — повторить здесь же, а не перезапуском.

@@ -257,31 +257,7 @@ internal fun Section(
 private fun ExactAlarms(allowed: Boolean, reminders: Boolean) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     val context = LocalContext.current
-    // На части прошивок такого экрана нет: тогда сказать и открыть свойства приложения, как у шагов марки.
-    val open = {
-        val opened = runCatching {
-            context.startActivity(
-                Intent(
-                    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                    "package:${context.packageName}".toUri(),
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-        }.isSuccess
-        if (!opened) {
-            Toast.makeText(
-                context,
-                "Экран «Будильники и напоминания» не открылся — ищите его в свойствах приложения",
-                Toast.LENGTH_LONG,
-            ).show()
-            runCatching {
-                context.startActivity(
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-            }
-        }
-        Unit
-    }
+    val open = { openSettings(context, Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM) }
     val what = if (reminders) "напоминание и выделение на виджетах" else "выделение на виджетах"
     ExternalRow(
         "Точное время",
@@ -315,16 +291,7 @@ internal fun ChannelOff(channel: String) {
         ActionButton(
             label = "Включить",
             modifier = Modifier.fillMaxWidth(),
-            onClick = {
-                runCatching {
-                    context.startActivity(
-                        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                            .putExtra(Settings.EXTRA_CHANNEL_ID, channel)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }
-            },
+            onClick = { openSettings(context, Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS, channel) },
         )
     }
 }
@@ -352,16 +319,7 @@ private fun PhoneLimits(phone: ru.whensclass.notify.PhoneState) {
             ActionButton(
                 label = "Открыть настройки приложения",
                 modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                "package:${context.packageName}".toUri(),
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }
-                },
+                onClick = { openSettings(context) },
             )
         }
     }
@@ -397,15 +355,29 @@ internal fun NotificationsDenied(allowed: Boolean) {
         ActionButton(
             label = "Разрешить",
             modifier = Modifier.fillMaxWidth(),
-            onClick = {
-                runCatching {
-                    context.startActivity(
-                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                }
-            },
+            onClick = { openSettings(context, Settings.ACTION_APP_NOTIFICATION_SETTINGS) },
         )
     }
+}
+
+private fun openSettings(
+    context: android.content.Context,
+    action: String = Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+    channel: String? = null,
+) {
+    val intent = Intent(action)
+    if (action == Settings.ACTION_APP_NOTIFICATION_SETTINGS || action == Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS) {
+        intent.putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        if (channel != null) intent.putExtra(Settings.EXTRA_CHANNEL_ID, channel)
+    } else {
+        intent.data = "package:${context.packageName}".toUri()
+    }
+    if (Background.start(context, intent)) return
+    val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())
+    val message = if (action != fallback.action && Background.start(context, fallback)) {
+        "Раздел недоступен. Проверьте настройки приложения"
+    } else {
+        "Не удалось открыть настройки приложения"
+    }
+    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
 }

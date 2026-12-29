@@ -4,22 +4,27 @@
 import * as api from './api.js';
 import * as store from './store.js';
 
+function cleanList(list) {
+  if (!Array.isArray(list)) return null;
+  var clean = list.filter(function (row) {
+    return row && typeof row.id === 'string' && typeof row.name === 'string';
+  });
+  return list.length && !clean.length ? null : clean;
+}
+
 export function cachedGroups() {
-  return store.get('groups') || [];
+  return cleanList(store.get('groups')) || [];
 }
 
 export function cachedTeachers() {
-  return store.get('teachers') || [];
+  return cleanList(store.get('teachers')) || [];
 }
 
 /** Свежий список: {list} или {busy} — сервер занят (429), или {} — не ответил. */
 function freshList(key, request) {
   return request().then(function (list) {
-    if (!Array.isArray(list)) return {};
-    var clean = list.filter(function (x) {
-      return x && typeof x.id === 'string' && typeof x.name === 'string';
-    });
-    if (list.length && !clean.length) return {};
+    var clean = cleanList(list);
+    if (!clean) return {};
     store.set(key, clean);
     return { list: clean };
   }, function (error) {
@@ -42,27 +47,27 @@ export function freshTeachers() {
  * отвечает 404, — поэтому их не спрашиваем: закреплённая остаётся в памяти и
  * снова видна, если группа вернётся.
  */
-export function followRenamedPins(teachers) {
+export async function followRenamedPins(teachers) {
   var ids = new Set(teachers.map(function (teacher) { return teacher.id; }));
-  return pinned('teachers').filter(function (id) { return !ids.has(id); }).reduce(function (chain, old) {
-    return chain.then(function () {
-      return api.teacherOne(old).then(function (body) {
-        if (body && ids.has(body.g)) {
-          // Пока шёл запрос, человек мог снять или поставить звезду.
-          var now = pinned('teachers').map(function (id) { return id === old ? body.g : id; });
-          store.set('pinnedTeachers', Array.from(new Set(now)));
-        }
-      }, function () { /* повтор при следующем обновлении списка */ });
-    });
-  }, Promise.resolve());
+  for (var old of pinned('teachers')) {
+    if (ids.has(old)) continue;
+    var body;
+    try { body = await api.teacherOne(old); }
+    catch (e) { continue; } // повтор при следующем обновлении списка
+    if (!body || !ids.has(body.g)) continue;
+    // Пока шёл запрос, человек мог снять или поставить звезду.
+    var now = pinned('teachers').map(function (id) { return id === old ? body.g : id; });
+    store.set('pinnedTeachers', Array.from(new Set(now)));
+  }
 }
 
 export function pinned(kind) {
-  return store.get(kind === 'teachers' ? 'pinnedTeachers' : 'pinnedGroups') || [];
+  var list = store.get(kind === 'teachers' ? 'pinnedTeachers' : 'pinnedGroups');
+  return Array.isArray(list) ? list : [];
 }
 
 export function togglePin(kind, id) {
   var key = kind === 'teachers' ? 'pinnedTeachers' : 'pinnedGroups';
-  var list = store.get(key) || [];
+  var list = pinned(kind);
   store.set(key, list.indexOf(id) >= 0 ? list.filter(function (x) { return x !== id; }) : list.concat([id]));
 }

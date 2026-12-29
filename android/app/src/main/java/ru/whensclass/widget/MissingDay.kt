@@ -17,7 +17,6 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.LocalTime
 import ru.whensclass.data.LessonDto
 import ru.whensclass.data.ScheduleDto
 
@@ -101,8 +100,7 @@ internal fun windowStart(
     if (day.isBefore(today)) return maxOf(0, lessons.size - fits)
     val time = now.toLocalTime()
     val index = lessons.indexOfFirst { lesson ->
-        val end = bells[lesson.number.toString()]?.getOrNull(1)
-            ?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
+        val end = parseTime(bells[lesson.number.toString()]?.getOrNull(1))
         end == null || !time.isAfter(end)
     }
     // Все пары кончились: остаёмся в конце дня, а не прыгаем на утренние.
@@ -131,12 +129,8 @@ internal fun windowRange(lessons: List<LessonDto>, start: Int, fits: Int): IntRa
  * номер (влезла одна пара из двух) считается: вторая пропала бы без слова.
  */
 internal fun hiddenNumbers(lessons: List<LessonDto>, window: IntRange): Pair<Int, Int> {
-    val shown = lessons.subList(window.first, window.last + 1)
-    val whole = shown.map { it.number }.filter { n ->
-        lessons.count { it.number == n } == shown.count { it.number == n }
-    }.toSet()
-    return numbers(lessons.subList(0, window.first).filter { it.number !in whole }) to
-        numbers(lessons.subList(window.last + 1, lessons.size).filter { it.number !in whole })
+    return numbers(lessons.subList(0, window.first)) to
+        numbers(lessons.subList(window.last + 1, lessons.size))
 }
 
 

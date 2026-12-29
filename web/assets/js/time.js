@@ -88,7 +88,9 @@ function utcOf(date) {
 }
 
 export function isDate(date) {
-  return !isNaN(utcOf(date));
+  // Date.UTC переносит 31 февраля в март, а в расписании нужна точная дата.
+  var ms = utcOf(date);
+  return !isNaN(ms) && dateOfUtc(ms) === date;
 }
 
 function dateOfUtc(ms) {
@@ -124,13 +126,13 @@ export function dayTitle(date, today) {
   var t = utcOf(date);
   if (isNaN(t)) return date;
   var d = new Date(t);
-  var text = d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()] + ', ' + WEEKDAYS[weekday(date)];
+  var text = d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()] + ', ' + WEEKDAYS[(d.getUTCDay() + 6) % 7];
+  if (!today) return text;
   // «Послезавтра» и так ясно по дате, а «вчера» помогает:
   // прошедшие дни остаются в списке.
-  var prefix = date === today ? 'сегодня'
-    : date === addDays(today, 1) ? 'завтра'
-    : date === addDays(today, -1) ? 'вчера' : null;
-  return capitalize(prefix ? prefix + ', ' + text : text);
+  var delta = (t - utcOf(today)) / 86400000;
+  var prefix = delta === 0 ? 'Сегодня' : delta === 1 ? 'Завтра' : delta === -1 ? 'Вчера' : null;
+  return prefix ? prefix + ', ' + text : text;
 }
 
 /** «16 октября, пятница»; диапазон — «12–23 октября», «28 октября – 3 ноября». */
@@ -138,9 +140,9 @@ export function dayRange(from, to) {
   var a = utcOf(from);
   var b = utcOf(to);
   if (isNaN(a) || isNaN(b)) return from + (to && to !== from ? '–' + to : '');
+  if (a === b) return dayTitle(from);
   var x = new Date(a);
   var y = new Date(b);
-  if (a === b) return x.getUTCDate() + ' ' + MONTHS[x.getUTCMonth()] + ', ' + WEEKDAYS[weekday(from)];
   if (x.getUTCMonth() === y.getUTCMonth()) return x.getUTCDate() + '–' + y.getUTCDate() + ' ' + MONTHS[y.getUTCMonth()];
   return x.getUTCDate() + ' ' + MONTHS[x.getUTCMonth()] + ' – ' + y.getUTCDate() + ' ' + MONTHS[y.getUTCMonth()];
 }
@@ -272,4 +274,38 @@ export function browserZone() {
   } catch (e) { /* старый браузер */ }
   var offset = -new Date().getTimezoneOffset();
   return 'UTC' + (offset >= 0 ? '+' : '−') + Math.abs(offset / 60);
+}
+
+export function assessmentTime(value) {
+  var time = (value || '').trim();
+  return /^\d{1,2}[:.]\d{2}$/.test(time) ? 'Начало в ' + time.replace('.', ':') : time;
+}
+
+// Название меняется на весь период сессии, в том числе в дни между экзаменами.
+export function assessment(exams, retakes, today) {
+  var firstExam = '', lastExam = '', firstRetake = '', lastRetake = '';
+  var unknown = false;
+  var examRows = (exams && exams.rows) || [];
+  var retakeRows = (retakes && retakes.rows) || [];
+  examRows.forEach(function (row) {
+    if (!firstExam || row.date < firstExam) firstExam = row.date;
+    if (row.date > lastExam) lastExam = row.date;
+  });
+  retakeRows.forEach(function (row) {
+    if (!row.slots || !row.slots.length) unknown = true;
+    (row.slots || []).forEach(function (s) {
+      if (!firstRetake || s.from < firstRetake) firstRetake = s.from;
+      if (s.to > lastRetake) lastRetake = s.to;
+    });
+  });
+  var exam = firstExam <= today && today <= lastExam;
+  var retake = firstRetake <= today && today <= lastRetake;
+  var retakesSooner = firstRetake > today && (lastExam < today || firstRetake < firstExam);
+  var onlyRetakes = !examRows.length && (retakeRows.length || (exams && exams.rows && !(retakes && retakes.rows)));
+  var preferRetakes = !exam && (retake || retakesSooner || onlyRetakes);
+  return {
+    title: exam === retake ? 'Аттестация' : exam ? 'Экзамены' : 'Пересдачи',
+    first: preferRetakes ? 'retakes' : 'exams',
+    live: lastExam >= today || lastRetake >= today || unknown,
+  };
 }

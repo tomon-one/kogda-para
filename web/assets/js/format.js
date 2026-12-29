@@ -10,6 +10,26 @@ export function isCancelled(lesson) {
   return !!lesson.x;
 }
 
+// Пометка зачёта в названии из таблицы: «Экономика отрасли ЗАЧЕТ» —
+// тот же предмет, что без неё, и своё имя в таблице сокращений у обоих вариантов одно.
+var CREDIT_MARK = /\s+(?:\(зач[её]ты?\)|зач[её]ты?)\s*$/i;
+
+export function withoutCredit(subject) {
+  return subject.replace(CREDIT_MARK, '').trim();
+}
+
+export function hasCredit(lesson) {
+  return CREDIT_MARK.test(lesson.s) || CREDIT_MARK.test(lesson.sn || '');
+}
+
+export function subjectBase(subject) {
+  return withoutCredit(subject).replace(/\s+экзамен\s*$/i, '').trim() || subject;
+}
+
+export function subjectKey(subject) {
+  return subjectBase(subject).toLowerCase();
+}
+
 var KINDS = {
   'лек': 'Лекция',
   'пр': 'Практика',
@@ -177,7 +197,7 @@ export function sheetLink(schedule, day, fallback) {
 /** Картинка дня для беседы: PNG 1080×1920, адрес от id группы и даты (docs/api.md). */
 export function dayImageLink(group, day) {
   if (!group || !day) return null;
-  return '/v1/day-image/' + encodeURIComponent(group) + '/' + encodeURIComponent(day) + '.png';
+  return '/v2/day-image/' + encodeURIComponent(group) + '/' + encodeURIComponent(day) + '.png';
 }
 
 /**

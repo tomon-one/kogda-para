@@ -28,8 +28,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -115,8 +113,7 @@ internal fun DigestTimeDialog(current: Int, onDismiss: () -> Unit, onPick: (Int)
                 )
                 // Узко или крупный шрифт — «Готово» уходит строкой ниже: колонки полей шире, и
                 // «Минуты» не переносится на вторую строку.
-                val tight = LocalConfiguration.current.screenWidthDp /
-                    LocalDensity.current.fontScale < 360f
+                val tight = compactView(null)
                 val gap = Arrangement.spacedBy(8.dp)
                 // Подпись в одну строку: перенос «Минут|ы» читается как поломка поля.
                 val hoursField: @Composable RowScope.() -> Unit = {

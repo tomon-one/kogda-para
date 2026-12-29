@@ -7,10 +7,12 @@ from conftest import parse_sheet
 from test_parser import _columnar_header
 
 from whensclass.domain.models import Lesson, a1_column
+from whensclass.parser import native
 from whensclass.parser.csv_schedule import FIXTURE
 from whensclass.parser.dates import _parse_date
 from whensclass.parser.export import collapse_export, read_csv
 from whensclass.parser.groups import group_id, split_group_names
+from whensclass.parser.teacher_sheet import TeacherPair
 
 
 def _week_from_another_template(fixture_csv, days: int):
@@ -108,18 +110,22 @@ def test_block_erased_under_a_shifted_header_is_unread_not_empty(fixture_csv):
     assert snap.unread == {"bp-926-1": days, group_id(whose[0]): days}
 
 
-def test_thin_history_above_the_header_is_helped_by_the_previous_snapshot(fixture_csv):
-    """Новый лист: над сдвинутым заголовком почти нет своих пар, судить по
-    ним не о чем. Предметы групп из прежнего снимка решают, а без него дни
-    остаются непрочитанными у всех."""
-
-    limits = replace(FIXTURE, settle_min_lessons=8)
+def _thin_history(fixture_csv):
     honest, rows, below = _week_from_another_template(fixture_csv, days=99)
     header = _columnar_header(rows)[0]
     for i in range(header):
         if _parse_date(rows[i][0]) is not None:
             for step in range(12):
                 rows[i + step][2:] = [""] * (len(rows[i + step]) - 2)
+    return honest, rows, below
+
+
+def test_thin_history_above_the_header_is_helped_by_the_previous_snapshot(fixture_csv):
+    """Новый лист: над сдвинутым заголовком почти нет своих пар, судить по
+    ним не о чем. Предметы групп из прежнего снимка решают, а без него дни
+    остаются непрочитанными у всех."""
+    limits = replace(FIXTURE, settle_min_lessons=8)
+    honest, rows, below = _thin_history(fixture_csv)
     blind = parse_sheet([list(r) for r in rows], "фикстура", limits)
     assert len(blind.unread) > 1
     snap = parse_sheet(rows, "фикстура", limits, previous=honest)
@@ -128,6 +134,33 @@ def test_thin_history_above_the_header_is_helped_by_the_previous_snapshot(fixtur
         if group.id != "bp-926-1":
             assert {d: snap.schedule[group.id].get(d) for d in below} == \
                 {d: honest.schedule[group.id].get(d) for d in below}, group.name
+
+
+def test_repeat_only_when_teachers_have_evidence(fixture_csv, monkeypatch):
+    limits = replace(FIXTURE, settle_min_lessons=8)
+    honest, rows, below = _thin_history(fixture_csv)
+    blind = parse_sheet(rows, "лист", limits)
+    run = native._run
+    calls = []
+
+    def counted(*args):
+        calls.append(True)
+        return run(*args)
+
+    def pairs(day):
+        return [
+            TeacherPair("", day, x.number, x.subject, "", g.name)
+            for g in honest.groups if g.id != "bp-926-1"
+            for x in honest.schedule[g.id].get(day, ())
+        ]
+
+    monkeypatch.setattr(native, "_run", counted)
+    empty = parse_sheet(rows, "лист", limits, teacher_pairs=lambda day: [])
+    assert len(calls) == 1 and empty == blind
+    calls.clear()
+    checked = parse_sheet(rows, "лист", limits, teacher_pairs=pairs)
+    assert len(calls) == 2
+    assert checked.unread == {"bp-926-1": dict.fromkeys(below, False)}
 
 
 def test_too_little_to_judge_leaves_the_days_unread(fixture_csv):

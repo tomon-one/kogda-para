@@ -17,6 +17,20 @@ class ScheduleComparisonTest {
     private val group = ExtraGroup("other", "Другая")
 
     @Test
+    fun `гимн возможен только на очной первой паре в главном корпусе в 08 20`() {
+        assertTrue(possibleAnthem(first, "08:20"))
+        assertTrue(possibleAnthem(first.copy(room = " 403А "), "08:20"))
+        assertFalse(possibleAnthem(first, "09:00"))
+        assertFalse(possibleAnthem(first, null))
+        assertFalse(possibleAnthem(first.copy(number = 2), "08:20"))
+        assertFalse(possibleAnthem(first.copy(online = 1), "08:20"))
+        assertFalse(possibleAnthem(first.copy(cancelled = 1), "08:20"))
+        for (room in listOf(null, "55", "55/1", "Восход 222")) {
+            assertFalse(possibleAnthem(first.copy(room = room), "08:20"))
+        }
+    }
+
+    @Test
     fun `зачёт из короткого имени принадлежит только своей колонке`() {
         val graded = first.copy(shortSubject = "Рис. (зачёт)")
         assertNull(comparisonRows(listOf(first), listOf(graded)).single().common)

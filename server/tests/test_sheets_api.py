@@ -16,6 +16,40 @@ from whensclass.storage.snapshot_store import SnapshotStore
 # --- Мёртвый ключ -----------------------------------------------------------
 
 
+@pytest.mark.parametrize("code", [400, 404])
+def test_watch_and_search_share_book_until_gid_dies(monkeypatch, tmp_path, sheet, code):
+    from whensclass.service.clock import _zone
+
+    calls = []
+    title = "Расписание групп"
+    monkeypatch.setattr(settings, "sheets_api_key", "ключ")
+    monkeypatch.setattr(sheet_index, "_last_list", [])
+    monkeypatch.setattr(sheet_index, "_last_list_at", None)
+
+    def book(key):
+        calls.append(str(len(calls) + 1))
+        return [gsheets.SheetInfo(title, calls[-1])]
+
+    def resolve(*args, **kwargs):
+        item, = sheet_index.list_sheets()
+        return [(item.title, item.gid)]
+
+    def csv(gid, title):
+        if gid == "1":
+            raise _google_says(code)
+        return sheet["text"]
+
+    monkeypatch.setattr(gsheets, "list_sheets_via_api", book)
+    monkeypatch.setattr(sheet_index, "resolve_window", resolve)
+    monkeypatch.setattr(gsheets, "fetch_sheet_csv", csv)
+    r = Refresher(SnapshotStore(tmp_path), tmp_path)
+    now = dt.datetime.combine(TODAY, dt.time(6), tzinfo=_zone())
+    r.poll(now)
+    assert calls == ["1", "2"] and r.status == "ok"
+    r.poll(now + dt.timedelta(minutes=30))
+    assert calls == ["1", "2", "3"]
+
+
 def test_dead_sheets_key_alerts_after_two_failures(monkeypatch, sent):
     monkeypatch.setattr(sheet_index.settings, "sheets_api_key", "ключ")
     monkeypatch.setattr(sheet_index, "_api_failures", 0)
@@ -144,7 +178,7 @@ def test_key_never_reaches_alert_or_log(monkeypatch, sent, caplog):
     assert SECRET not in sent[0]["message"] and SECRET not in caplog.text
 
 
-def test_google_busy_without_a_previous_list_does_not_carry_the_key(monkeypatch):
+def test_google_busy_without_a_previous_list_does_not_carry_the_key(monkeypatch, google):
     """429 на список листов без прежнего списка уходит наверх как есть — его
     печатают заход, слежка за книгой и канарейка. Ключ из адреса туда не
     попадает, а тип и код ответа остаются: по ним решают, сеть это или ключ."""
@@ -154,8 +188,7 @@ def test_google_busy_without_a_previous_list_does_not_carry_the_key(monkeypatch)
     monkeypatch.setattr(settings, "exit_ssh", None)
     monkeypatch.setattr(sheet_index.settings, "sheets_api_key", key)
     monkeypatch.setattr(sheet_index, "_last_list", [])
-    transport = httpx.MockTransport(lambda request: httpx.Response(429, request=request))
-    monkeypatch.setattr(gsheets, "_client", lambda: httpx.Client(transport=transport))
+    google.reply = httpx.Response(429)
     with pytest.raises(httpx.HTTPStatusError) as caught:
         sheet_index.list_sheets()
     assert caught.value.response.status_code == 429
@@ -226,7 +259,6 @@ def test_new_group_sheet_rejected_by_search_is_looked_at_again(tmp_path, monkeyp
     monkeypatch.setattr(settings, "sheets_api_key", "ключ")
     books = [[SheetInfo(title="расписание групп 21.-26.09", gid="1", hidden=False)]]
     monkeypatch.setattr(sheet_index, "list_sheets", lambda: books[-1])
-    monkeypatch.setattr(sheet_index, "candidates", lambda sheets, day: sheets)
     r = Refresher(SnapshotStore(tmp_path), tmp_path)
     calls = []
     monkeypatch.setattr(r, "refresh", lambda force=False: calls.append(force) or False)
@@ -252,7 +284,6 @@ def test_watch_baseline_survives_restart(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "sheets_api_key", "ключ")
     books = [[SheetInfo(title="расписание групп 21.-26.09", gid="1")]]
     monkeypatch.setattr(sheet_index, "list_sheets", lambda: books[-1])
-    monkeypatch.setattr(sheet_index, "candidates", lambda sheets, day: sheets)
     first = Refresher(SnapshotStore(tmp_path), tmp_path)
     first.look_for_new_sheet()
     books.append(books[-1] + [SheetInfo(title="расписание групп 28.09-03.10", gid="2")])
@@ -266,29 +297,30 @@ def test_watch_baseline_survives_restart(tmp_path, monkeypatch):
 def test_rejected_group_sheet_is_retried_after_six_hours_and_after_restart(tmp_path, monkeypatch):
     """Пустой лист «групп», заполненный позже шести часов, — не до ночи:
     дальше перепроверка реже, и перезапуск её не теряет."""
-    from whensclass.service import sheet_watch
     from whensclass.sources.gsheets import SheetInfo
 
     monkeypatch.setattr(settings, "sheets_api_key", "ключ")
     books = [[SheetInfo(title="расписание групп 21.-26.09", gid="1", hidden=False)]]
     monkeypatch.setattr(sheet_index, "list_sheets", lambda: books[-1])
-    monkeypatch.setattr(sheet_index, "candidates", lambda sheets, day: sheets)
     r = Refresher(SnapshotStore(tmp_path), tmp_path)
     calls = []
     monkeypatch.setattr(r, "refresh", lambda force=False: calls.append(force) or False)
     r.look_for_new_sheet()
     books.append(books[-1] + [SheetInfo(title="расписание групп 28.09-03.10", gid="2", hidden=False)])
-    looks = sheet_watch.RETRY_LOOKS + 4 * sheet_watch.RETRY_LATER
-    for _ in range(looks):
+    searches = []
+    for look in range(1, 29):
+        before = len(calls)
         r.look_for_new_sheet()
-    assert sheet_watch.RETRY_LOOKS < len(calls) < looks, "после шести часов — реже, но не никогда"
+        if len(calls) > before:
+            searches.append(look)
+    assert searches == [*range(1, 14), 17, 21, 25]
 
     again = Refresher(SnapshotStore(tmp_path), tmp_path)
     monkeypatch.setattr(again, "refresh", lambda force=False: calls.append(force) or False)
     before = len(calls)
-    for _ in range(sheet_watch.RETRY_LATER):
+    for _ in range(4):
         again.look_for_new_sheet()
-    assert len(calls) > before, "перезапуск не забыл непринятый лист"
+    assert len(calls) == before + 1, "перезапуск не забыл непринятый лист"
 
 
 def test_missing_key_is_told_to_the_owner(monkeypatch, sent):

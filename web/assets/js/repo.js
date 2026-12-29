@@ -1,11 +1,11 @@
 // Выбор и обновление расписания (как ScheduleRepository.kt, ScheduleStore.kt):
-// сначала /v1/meta, расписание — если сервер разобрал таблицу заново, началась
+// сначала /v2/meta, расписание — если сервер разобрал таблицу заново, началась
 // новая неделя или сегодняшнего дня в сохранённом нет.
 
 import * as api from './api.js';
 import * as store from './store.js';
 import { collegeNow, weekStart } from './time.js';
-import { STATUS_UNREACHABLE, expectGone as recordGoneHint, gone, health, isNotFound, noteExtraNotFound, noteNotFound, noteUnreachable, online, putServerState, serverState } from './server.js';
+import { expectGone as recordGoneHint, extraNotFound, goneSuspected, health, isNotFound, noteAnswer, noteNotFound, noteUnreachable } from './server.js';
 import { DAYS, MAX_GROUPS, bellsOn, cleanSchedule, combineGroups, coversDay, openingDay, ownOnly,
   rememberSubjectSources, subjectCatalogRows, subjectSourceId, windowMark } from './schedule.js';
 
@@ -13,9 +13,6 @@ import { DAYS, MAX_GROUPS, bellsOn, cleanSchedule, combineGroups, coversDay, ope
 // server.js; наружу всё отсюда.
 export { STATUS_EDITING, STATUS_UNREACHABLE, gone, goneSuspected, health, serverBroken, serverState } from './server.js';
 export { cachedGroups, cachedTeachers, freshGroups, freshTeachers, followRenamedPins, pinned, togglePin } from './catalog.js';
-
-/** Сколько сервер может молчать при живой сети, прежде чем это сбой. */
-var UNREACHABLE_BROKEN_AFTER_MS = 30 * 60 * 1000;
 
 // ——— выбор ———
 
@@ -50,15 +47,14 @@ function setExtras(list) {
   else store.remove('extras');
   // Снимки убранных — прочь: иначе при новом выборе той же группы её
   // прежние пары вернулись бы на экран.
-  var schedules = store.get('extraSchedules');
-  if (!schedules) return;
-  var left = {};
+  var schedules = extraSchedules();
+  var removed = Object.keys(schedules).filter(function (id) {
+    return !kept.some(function (group) { return group.id === id; });
+  });
+  if (!removed.length) return;
+  saveSubjectCatalog(removed.map(function (id) { return schedules[id]; }));
+  var left = Object.create(null);
   kept.forEach(function (g) { if (schedules[g.id]) left[g.id] = schedules[g.id]; });
-  var removed = Object.keys(schedules).filter(function (id) { return !Object.prototype.hasOwnProperty.call(left, id); });
-  if (removed.length) {
-    var previous = extraSchedules();
-    saveSubjectCatalog(removed.map(function (id) { return previous[id]; }));
-  }
   if (Object.keys(left).length) store.set('extraSchedules', left);
   else store.remove('extraSchedules');
 }
@@ -130,7 +126,7 @@ export function addExtras(groups) {
   (groups || []).forEach(function (g) {
     if (own && g.id === own.id) return;
     if (list.some(function (x) { return x.id === g.id; })) return;
-    list = list.concat([{ id: g.id, name: g.name }]);
+    list.push({ id: g.id, name: g.name });
   });
   setExtras(list);
 }
@@ -271,45 +267,45 @@ function shownOf(main) {
 
 // ——— обновление ———
 
-/**
- * Ответы остальных групп — запросы уже идут, рядом со своим. Не ответившая —
- * с прежним снимком: своё от неё не зависит.
- */
-function collectExtras(requests, serverOk) {
-  return Promise.all(requests.map(function (r) {
-    return r.request.then(function (schedule) {
-      return { group: r.group, schedule: schedule };
-    }, function (error) {
-      // 404 при здоровом сервере, повторённое через час, — группы нет в
-      // таблице. Выбор не стираем: вернётся она — вернутся и её пары. Первое
-      // 404, как и у своей группы, — только подозрение, а не «не обновилась».
-      var notFound = isNotFound(error) && serverOk;
-      var gone = notFound && noteExtraNotFound(r.group.id, Date.now());
-      var saved = store.get('extraSchedules') || {};
-      return { group: r.group, gone: gone, missed: !gone && !r.group.gone && !notFound, fresh: !saved[r.group.id] };
-    });
-  }));
+/** Ответы добавленных групп ждём параллельно со своим, без записи до сверки выбора. */
+function fetchExtra(group, from) {
+  return api.schedule(group.id, from, DAYS).then(cleanSchedule).then(function (schedule) {
+    return { id: group.id, schedule: schedule };
+  }, function (error) {
+    return { id: group.id, error: error };
+  });
 }
 
-/** Записать ответы остальных: переименования, пропажи, снимки. */
-function writeExtras(answers) {
-  var schedules = store.get('extraSchedules') || {};
+/** Убранные во время запроса группы пропускаем. У не ответивших остаются прежние пары. */
+function writeExtras(answers, serverOk) {
   var previous = extraSchedules();
-  saveSubjectCatalog(Object.keys(previous).map(function (id) { return previous[id]; })
-    .concat(answers.map(function (answer) { return answer.schedule; })));
+  var schedules = Object.assign(Object.create(null), previous);
+  var missed = [], fresh = [];
+  var changed = [];
   var list = extras().map(function (g) {
-    var answer = answers.find(function (a) { return a.group.id === g.id; });
+    var answer = answers.find(function (a) { return a.id === g.id; });
     if (!answer) return g;
-    if (answer.schedule) {
-      var id = answer.schedule.g || g.id;
+    var schedule = answer.schedule;
+    if (schedule) {
+      changed.push(previous[g.id], schedule);
+      var id = schedule.g || g.id;
       delete schedules[g.id];
-      schedules[id] = answer.schedule;
-      return { id: id, name: answer.schedule.gn || g.name };
+      schedules[id] = schedule;
+      return { id: id, name: schedule.gn || g.name };
     }
-    return answer.gone ? Object.assign({}, g, { gone: true }) : g;
+    if (serverOk && isNotFound(answer.error)) return extraNotFound(g, Date.now());
+    if (!g.gone) {
+      missed.push(g.name);
+      if (!previous[g.id]) fresh.push(g.name);
+    }
+    return g;
   });
-  store.set('extraSchedules', schedules);
-  setExtras(list);
+  if (changed.length) {
+    saveSubjectCatalog(changed);
+    store.set('extraSchedules', schedules);
+  }
+  if (list.length) store.set('extras', list);
+  return missed.length ? { kind: 'partial', missed: missed, fresh: fresh } : { kind: 'updated' };
 }
 
 /**
@@ -318,15 +314,16 @@ function writeExtras(answers) {
  * не пришедшая в заходе с новым gen, держала бы прежние пары до следующей
  * правки таблицы.
  */
-function extrasMissing(from) {
-  var schedules = store.get('extraSchedules') || {};
+function extrasMissing(others, from) {
+  if (!others.length) return false;
+  var schedules = extraSchedules();
   var gen = store.get('gen');
   // Gen тот же, а снимок — прошлой недели: в понедельник своё окно пришло, а
   // запрос другой группы сорвался — без этой сверки её неделя ждала бы правки.
-  return extras().some(function (g) {
+  return others.some(function (g) {
     var one = schedules[g.id];
     if (g.gone) return false;
-    if (!one || one.gen !== gen) return true;
+    if (g.goneSince != null || !one || one.gen !== gen) return true;
     var first = one.days && one.days[0];
     return !!(first && from && first.d < from);
   });
@@ -347,136 +344,85 @@ function migrateFormat() {
   store.set('format', FORMAT);
 }
 
-function refreshOnce(force, showOwn) {
+async function refreshOnce(force, showOwn) {
   migrateGroups();
   migrateFormat();
+  var own = chosen();
+  if (!own) return { kind: 'nogroup' };
   var asked = subject();
   var teacherMode = isTeacher();
-  var own = chosen();
-  var others = extras();
-  if (!own) return Promise.resolve({ kind: 'nogroup' });
+  // Запрос через полночь воскресенья не должен записать старое окно с меткой новой недели.
   var today = collegeNow().date;
-  // Неделя — одна на весь заход: запрос через полночь воскресенья не должен
-  // записать окно прошлой недели с меткой новой.
   var from = weekStart(today);
   var previous = saved();
-  var outdated = !coversDay(previous, today) ||
-    store.get('window') !== windowMark(from) ||
-    // Группу только что добавили или её снимок не дошёл: gen тот же.
-    extrasMissing(from);
   var meta = null;
+  var blocked = null;
+  var waitingForMeta = true;
+  var accepted = null;
 
-  var busy = null;
-  var silent = null;
-  var metaRequest = api.meta();
-  function fetchOwn() {
-    return (teacherMode ? api.teacher(own.id, from, DAYS) : api.schedule(own.id, from, DAYS))
-      .then(cleanSchedule);
+  // При холодном открытии показываем своё сразу, даже если meta ещё не пришёл.
+  async function fetchOwn() {
+    var body = await (teacherMode ? api.teacher : api.schedule)(own.id, from, DAYS);
+    var fresh = cleanSchedule(body);
+    if (subject() !== asked) return;
+    clearGone();
+    if (!meta) noteAnswer();
+    if (fresh.g !== own.id) {
+      store.set(teacherMode ? 'teacher' : 'group', { id: fresh.g, name: fresh.gn });
+    }
+    accepted = subject();
+    saveSubjectCatalog([previous, fresh]);
+    // Пока не пришли остальные группы, при следующем открытии нужно проверить их заново.
+    store.remove('window');
+    store.set('schedule', fresh);
+    store.set('gen', fresh.gen);
+    store.set('fetchedAt', Date.now());
+    if (showOwn && (waitingForMeta || extras().length)) showOwn();
   }
-  // При холодном открытии расписание понадобится при любом gen.
-  // Ручное обновление и тёплый старт сначала проверяют состояние сервера.
+
+  var checking = api.meta();
   var early = !force && !previous ? fetchOwn() : null;
-  if (early) early.catch(function () { /* ошибка будет обработана после meta */ });
-  return metaRequest.then(function (m) { meta = m; }, function (error) {
-    meta = null;
-    // 429 — сервер ответил, он занят (лимит nginx на адрес оператора): это не
-    // «не отвечает», и плашки сбоя из-за него не будет.
-    busy = error instanceof api.HttpError && error.status === 429 ? error : null;
-    // Принял соединение и молчит до тайм-аута: расписание упрётся в тот же
-    // тайм-аут — ещё полминуты крутилки ради той же неудачи. Обрыв без ожидания
-    // не повод: расписание после него приходит.
-    silent = error instanceof api.NetError && error.timeout ? error : null;
-  })
-    .then(function () {
-      var now = Date.now();
-      if (meta) {
-        store.remove('unreachable');
-        store.set('lastOk', now);
-        var state = health(meta);
-        putServerState(state, meta.src_url, state === 'ok' ? null : meta.since, meta.checked);
-      } else if (online() && !busy) {
-        // Мерило — последний ответ сервера, а не цепочка неудач: сайт
-        // открывают редко, и цепочки при редких заходах не видно. Молчит
-        // дольше получаса — не отвечает (ответа не было никогда — считать от
-        // начала цепочки). Но нужны две неудачи подряд (страница повторяет
-        // неудачное через минуту): одна бывает от своей сети человека, а
-        // Wi-Fi без интернета navigator.onLine не видит.
-        var lastOk = store.get('lastOk');
-        var chain = noteUnreachable(now);
-        var since = lastOk || chain.since;
-        if (chain.count >= 2 && now - since >= UNREACHABLE_BROKEN_AFTER_MS) {
-          putServerState(STATUS_UNREACHABLE, null, new Date(since).toISOString());
-        }
-      }
-      // При перегрузке или тайм-ауте больше запросов не запускаем.
-      if (busy || silent) return { kind: 'failed', error: busy || silent };
-      if (!force && !outdated && meta && meta.gen === store.get('gen') &&
-          (meta.calendar || null) === store.get('scheduleCalendar')) {
-        // Данные те же, но проверку показать надо: иначе кнопка выглядит нерабочей.
-        store.set('fetchedAt', now);
-        return { kind: 'fresh' };
-      }
-      // Своё и остальные — разом. На экран своё попадает вместе с ними: их
-      // молчание ограничено тайм-аутом запроса, 15 секунд (api.js).
-      var request = early || fetchOwn();
-      var extraRequests = others.map(function (g) {
-        var r = api.schedule(g.id, from, DAYS).then(cleanSchedule);
-        r.then(null, function () { /* разберёт collectExtras */ });
-        return { group: g, request: r };
-      });
-      return request.then(null, function (error) {
-        // Пока шёл запрос, выбрали другую: 404 прежней — не про новую.
-        if (subject() !== asked) return 'stale';
-        if (isNotFound(error) && meta && health(meta) === 'ok' && noteNotFound('gone', Date.now())) {
-          return 'gone';
-        }
-        throw error;
-      }).then(function (fresh) {
-        if (fresh === 'gone') return { kind: 'gone' };
-        if (fresh === 'stale') return { kind: 'fresh' };
-        if (subject() !== asked) return { kind: 'fresh' };
-        clearGone();
-        store.remove('unreachable');
-        store.set('lastOk', Date.now());
-        // Расписание пришло — сервер отвечает, даже если meta сорвался.
-        if (serverState().status === STATUS_UNREACHABLE) putServerState('ok', null, null);
-        // Ответ под другим id — группу или преподавателя переименовали.
-        if (fresh.g !== own.id) {
-          store.set(teacherMode ? 'teacher' : 'group', { id: fresh.g, name: fresh.gn });
-        }
-        var accepted = subject();
-        saveSubjectCatalog([saved(), fresh]);
-        store.set('schedule', fresh);
-        store.set('gen', fresh.gen);
-        store.set('fetchedAt', Date.now());
-        if (extraRequests.length) {
-          // Если уйдут сейчас, следующая загрузка всё ещё запросит остальные группы.
-          store.remove('window');
-          if (showOwn) showOwn();
-        }
-        return collectExtras(extraRequests, !!meta && health(meta) === 'ok').then(function (answers) {
-          // Пока шли ответы, человек мог сменить свой выбор.
-          if (subject() !== accepted) return { kind: 'fresh' };
-          if (answers.length) writeExtras(answers);
-          if (!answers.some(function (a) { return a.missed; })) {
-            store.set('scheduleCalendar', meta && meta.calendar);
-          }
-          store.set('window', windowMark(from));
-          // Своё пришло, другие — не все: без галочки и с их именами.
-          // Уже убранные пока шёл запрос — не в счёт.
-          var chosenIds = extras().map(function (g) { return g.id; });
-          var missedAnswers = answers.filter(function (a) {
-            return a.missed && chosenIds.indexOf(a.group.id) >= 0;
-          });
-          var missed = missedAnswers.map(function (a) { return a.group.name; });
-          var loadedNone = missedAnswers.filter(function (a) { return a.fresh; }).map(function (a) { return a.group.name; });
-          return missed.length ? { kind: 'partial', missed: missed, fresh: loadedNone } : { kind: 'updated' };
-        });
-      });
-    })
-    .then(null, function (error) {
-      return { kind: 'failed', error: error };
-    });
+  if (early) early.catch(function () { /* для разбора 404 нужно состояние сервера */ });
+  try {
+    meta = await checking;
+  } catch (error) {
+    // Не добавляем запросов при перегрузке или после 15 секунд молчания.
+    var busy = error instanceof api.HttpError && error.status === 429;
+    if (busy || (error instanceof api.NetError && error.timeout)) blocked = error;
+    if (!busy && !accepted) noteUnreachable();
+  }
+  waitingForMeta = false;
+  if (meta) noteAnswer(meta);
+  if (subject() !== (accepted || asked)) return { kind: 'fresh' };
+  if (blocked && !early) return { kind: 'failed', error: blocked };
+
+  var others = extras();
+  if (!force && previous && meta && meta.gen === store.get('gen') &&
+      (meta.calendar || null) === store.get('scheduleCalendar') &&
+      store.get('window') === windowMark(from) && coversDay(previous, today) &&
+      !goneSuspected() && !extrasMissing(others, from)) {
+    store.set('fetchedAt', Date.now());
+    return { kind: 'fresh' };
+  }
+
+  var request = early || fetchOwn();
+  var pending = blocked ? [] : others.map(function (group) { return fetchExtra(group, from); });
+  var serverOk = !!meta && health(meta) === 'ok';
+  try {
+    await request;
+  } catch (error) {
+    if (subject() !== asked) return { kind: 'fresh' };
+    if (serverOk && isNotFound(error) && noteNotFound(Date.now())) return { kind: 'gone' };
+    return { kind: 'failed', error: blocked || error };
+  }
+  if (!accepted) return { kind: 'fresh' };
+  if (blocked && others.length) return { kind: 'failed', error: blocked };
+  var answers = await Promise.all(pending);
+  if (subject() !== accepted) return { kind: 'fresh' };
+  var result = answers.length ? writeExtras(answers, serverOk) : { kind: 'updated' };
+  if (result.kind === 'updated') store.set('scheduleCalendar', meta && meta.calendar);
+  store.set('window', windowMark(from));
+  return result;
 }
 
 var running = null;
@@ -492,7 +438,9 @@ export function refresh(force, showOwn) {
   if (running && !force) return running;
   var start = function () {
     queued = null;
-    var p = refreshOnce(!!force, showOwn);
+    var p = refreshOnce(!!force, showOwn).catch(function (error) {
+      return { kind: 'failed', error: error };
+    });
     running = p;
     return p.then(function (result) {
       if (running === p) running = null;

@@ -1,5 +1,6 @@
 package ru.whensclass.notify
 
+import ru.whensclass.bestEffort
 import androidx.core.net.toUri
 import android.Manifest
 import android.app.Notification
@@ -13,8 +14,8 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import ru.whensclass.R
-import ru.whensclass.ui.MainActivity
+import ru.whensclass.ui.notificationIcon
+import ru.whensclass.ui.ScheduleActivity
 import ru.whensclass.widget.millisOf
 
 /**
@@ -26,6 +27,7 @@ object Notifications {
     const val CHANNEL_LESSON = "lesson_soon"
     const val CHANNEL_CHANGES = "schedule_changes"
     const val CHANNEL_UPDATE = "app_update"
+    const val CHANNEL_NOTICES = "announcements"
     // Id канала пропажи — от «соседней подгруппы» сборок до 0.1.4: новый id оставил бы у людей
     // прежний канал висеть в настройках.
     const val CHANNEL_SERVER = "server_down"
@@ -39,6 +41,7 @@ object Notifications {
         CHANNEL_SERVER to "Сбои сервера",
         CHANNEL_SUBGROUP to "Другие группы",
         CHANNEL_UPDATE to "Новые версии",
+        CHANNEL_NOTICES to "Объявления",
         CHANNEL_DIGEST to "Вечерняя сводка",
     )
 
@@ -52,50 +55,23 @@ object Notifications {
     private const val ID_SUBGROUP = 5
     private const val ID_DIGEST = 6
     private const val ID_EXAMS = 7
+    private const val ID_NOTICE = 8
 
     fun ensureChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_LESSON,
-                channelName(CHANNEL_LESSON),
-                NotificationManager.IMPORTANCE_HIGH,
-            ).apply { description = "Напоминание перед началом занятия" },
-        )
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_CHANGES,
-                channelName(CHANNEL_CHANGES),
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply { description = "Отмены и замены на сегодня и завтра" },
-        )
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_SERVER,
-                channelName(CHANNEL_SERVER),
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply { description = "Сервер не обновляет расписание дольше двух часов" },
-        )
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_SUBGROUP,
-                channelName(CHANNEL_SUBGROUP),
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply { description = "Одной из выбранных групп не стало в таблице" },
-        )
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_UPDATE,
-                channelName(CHANNEL_UPDATE),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply { description = "Вышла новая сборка приложения" },
-        )
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_DIGEST,
-                channelName(CHANNEL_DIGEST),
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ).apply { description = "Первая пара завтрашнего дня" },
+        fun channel(id: String, text: String, importance: Int = NotificationManager.IMPORTANCE_DEFAULT) =
+            NotificationChannel(id, channelName(id), importance).apply { description = text }
+
+        manager.createNotificationChannels(
+            listOf(
+                channel(CHANNEL_LESSON, "Напоминание перед началом занятия", NotificationManager.IMPORTANCE_HIGH),
+                channel(CHANNEL_CHANGES, "Отмены и замены на сегодня и завтра"),
+                channel(CHANNEL_SERVER, "Сервер не обновляет расписание дольше двух часов"),
+                channel(CHANNEL_SUBGROUP, "Одной из выбранных групп не стало в таблице"),
+                channel(CHANNEL_UPDATE, "Вышла новая сборка приложения", NotificationManager.IMPORTANCE_LOW),
+                channel(CHANNEL_NOTICES, "Новые объявления в приложении", NotificationManager.IMPORTANCE_LOW),
+                channel(CHANNEL_DIGEST, "Первая пара завтрашнего дня"),
+            ),
         )
     }
 
@@ -131,7 +107,7 @@ object Notifications {
     @android.annotation.SuppressLint("MissingPermission")
     fun updateLesson(context: Context, key: String, url: String?, text: String?) {
         if (!allowed(context)) return
-        runCatching {
+        bestEffort("Обновление напоминания") {
             val shown = activeLesson(context) ?: return
             val extras = shown.extras
             if (extras.getString(EXTRA_LESSON_KEY) != key) return
@@ -198,15 +174,24 @@ object Notifications {
             !channelOff(context, CHANNEL_DIGEST)
     }
 
+    private fun cancel(context: Context, id: Int) = bestEffort("Снятие уведомления") {
+        NotificationManagerCompat.from(context).cancel(id)
+    }
+
     /** Снять сводку: настройку выключили. */
-    fun digestGone(context: Context) {
-        runCatching { NotificationManagerCompat.from(context).cancel(ID_DIGEST) }
+    fun digestGone(context: Context) = cancel(context, ID_DIGEST)
+
+    fun noticeGone(context: Context) = cancel(context, ID_NOTICE)
+
+    fun notice(context: Context, text: String, until: Long, edited: Boolean): Boolean {
+        if (until <= System.currentTimeMillis() || channelOff(context, CHANNEL_NOTICES)) return false
+        // Изменение срока или текста не возвращает смахнутое объявление.
+        if (edited && !shown(context, ID_NOTICE)) return false
+        return show(context, CHANNEL_NOTICES, ID_NOTICE, "Объявление", text, day = null, until = until)
     }
 
     /** Сервер починился — снять «не обновляется» из шторки. */
-    fun serverBack(context: Context) {
-        runCatching { NotificationManagerCompat.from(context).cancel(ID_SERVER) }
-    }
+    fun serverBack(context: Context) = cancel(context, ID_SERVER)
 
     private const val EXTRA_LESSON_KEY = "ru.whensclass.lesson"
 
@@ -220,14 +205,14 @@ object Notifications {
     }.getOrNull()
 
     /** Снять напоминание о паре: её отменили или убрали. */
-    fun lessonGone(context: Context) {
-        runCatching { NotificationManagerCompat.from(context).cancel(ID_LESSON) }
-    }
+    fun lessonGone(context: Context) = cancel(context, ID_LESSON)
 
     /** Висит ли непрочитанное «Расписание изменилось». */
-    fun changesShown(context: Context): Boolean = runCatching {
+    fun changesShown(context: Context): Boolean = shown(context, ID_CHANGES)
+
+    private fun shown(context: Context, id: Int): Boolean = runCatching {
         context.getSystemService(NotificationManager::class.java)
-            ?.activeNotifications?.any { it.id == ID_CHANGES } == true
+            ?.activeNotifications?.any { it.id == id } == true
     }.getOrDefault(false)
 
     /** Канал выключен в настройках телефона: notify() туда система молча отбрасывает. */
@@ -261,17 +246,16 @@ object Notifications {
         join: String? = null,
     ): Boolean {
         if (!allowed(context)) return false
-        ensureChannels(context)
 
-        val intent = Intent(context, MainActivity::class.java)
+        val intent = Intent(context, ScheduleActivity::class.java)
             // SINGLE_TOP — живой экран получает onNewIntent, а не пересоздаётся.
             .addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP,
             )
-            .putExtra(MainActivity.EXTRA_DAY, day)
-            .putExtra(MainActivity.EXTRA_UPDATE, update)
-            .putExtra(MainActivity.EXTRA_EXAMS, id == ID_EXAMS)
+            .putExtra(ScheduleActivity.EXTRA_DAY, day)
+            .putExtra(ScheduleActivity.EXTRA_UPDATE, update)
+            .putExtra(ScheduleActivity.EXTRA_EXAMS, id == ID_EXAMS)
         val pending = PendingIntent.getActivity(
             context,
             id,
@@ -280,17 +264,21 @@ object Notifications {
         )
 
         val builder = NotificationCompat.Builder(context, channel)
-        until?.let { builder.setTimeoutAfter((it - System.currentTimeMillis()).coerceAtLeast(60_000L)) }
+        if (id == ID_NOTICE) builder.setOnlyAlertOnce(true)
+        until?.let {
+            val minimum = if (id == ID_NOTICE) 1L else 60_000L
+            builder.setTimeoutAfter((it - System.currentTimeMillis()).coerceAtLeast(minimum))
+        }
         extras?.let { builder.addExtras(it) }
         join?.let { builder.addAction(0, JOIN, joinIntent(context, it)) }
         val notification = builder
-            .setSmallIcon(R.drawable.ic_notification)
+            .setSmallIcon(notificationIcon(context))
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(pending)
             .setAutoCancel(true)
-            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setCategory(if (id == ID_NOTICE) NotificationCompat.CATEGORY_STATUS else NotificationCompat.CATEGORY_REMINDER)
             .build()
 
         return runCatching { NotificationManagerCompat.from(context).notify(id, notification) }.isSuccess

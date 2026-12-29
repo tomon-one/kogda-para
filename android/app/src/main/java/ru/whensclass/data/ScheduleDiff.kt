@@ -78,7 +78,7 @@ object ScheduleDiff {
         for (line in lines) {
             val found = longestFirst.firstOrNull { " ($it)" in line.text }
             if (found == null) {
-                merged.getOrPut(line.day to line.text) { mutableListOf() }
+                merged.putIfAbsent(line.day to line.text, mutableListOf())
                 continue
             }
             val key = line.text.replaceFirst(" ($found)", " ($SLOT)")

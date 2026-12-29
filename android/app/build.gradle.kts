@@ -11,6 +11,8 @@ base {
     archivesName = "kogda-para"
 }
 
+val apiOrigin = "https://api.kogda-para-nsk.ru"
+
 android {
     namespace = "ru.whensclass"
     compileSdk = 37
@@ -21,8 +23,9 @@ android {
         targetSdk = 37
         // Правила имени — в docs/versions.md. versionCode просто растёт: по нему приложение узнаёт
         // о новой сборке на сервере.
-        versionCode = 16
-        versionName = "r-Голец.1.3.1"
+        versionCode = 17
+        versionName = "r-Голец.1.3.2"
+        buildConfigField("String", "API_ORIGIN", "\"$apiOrigin\"")
     }
     // Tested-сборка (docs/versions.md, «Tested»): отдельное приложение рядом с основным, на нём
     // автор проверяет новое до выкладки. Номер — versionCode × 100 + TESTED_TRY, имя —
@@ -58,23 +61,18 @@ android {
             // WHENSCLASS_BASE_URL=http://localhost:8081 в local.properties и `adb reverse tcp:8081
             // tcp:8081` (http к localhost разрешает src/debug/res/xml/network_security_config.xml).
             val local = gradleLocalProperties(rootDir)
-            val url = local.getProperty("WHENSCLASS_BASE_URL")
-                ?: "https://kogda-para-nsk.ru"
+            val url = local.getProperty("WHENSCLASS_BASE_URL") ?: apiOrigin
             buildConfigField("String", "BASE_URL", "\"$url\"")
             buildConfigField("String", "CHANNEL", "\"main\"")
         }
         release {
+            buildConfigField("String", "BASE_URL", "\"$apiOrigin\"")
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
-            )
-            buildConfigField(
-                "String",
-                "BASE_URL",
-                "\"https://kogda-para-nsk.ru\"",
             )
             buildConfigField("String", "CHANNEL", "\"main\"")
         }
@@ -124,7 +122,7 @@ kotlin {
 }
 
 /** Попытка tested-сборки; см. комментарий у versionCode. */
-val TESTED_TRY = 18
+val TESTED_TRY = 5
 
 androidComponents {
     onVariants(selector().withBuildType("candidate")) { variant ->

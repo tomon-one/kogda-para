@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -53,14 +54,66 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.WhensClass">
 
+        <!-- WorkManager запускается при постановке фоновой задачи, вне потока экрана. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data android:name="androidx.work.WorkManagerInitializer" tools:node="remove" />
+        </provider>
+
         <activity
+            android:name=".ui.ScheduleActivity"
+            android:exported="false" />
+
+        <!-- Прежнее имя у основного ярлыка сохраняет его при обновлении. -->
+        <activity-alias
             android:name=".ui.MainActivity"
+            android:targetActivity=".ui.ScheduleActivity"
+            android:icon="@mipmap/ic_launcher"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".ui.Nostalgia"
+            android:targetActivity=".ui.ScheduleActivity"
+            android:enabled="false"
+            android:icon="@mipmap/ic_launcher_0900"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".ui.Dark"
+            android:targetActivity=".ui.ScheduleActivity"
+            android:enabled="false"
+            android:icon="@mipmap/ic_launcher_dark"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".ui.DarkNostalgia"
+            android:targetActivity=".ui.ScheduleActivity"
+            android:enabled="false"
+            android:icon="@mipmap/ic_launcher_dark_0900"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <!-- Отдаёт скачанный файл системному установщику: напрямую путь к
              файлу другому приложению передавать нельзя. -->

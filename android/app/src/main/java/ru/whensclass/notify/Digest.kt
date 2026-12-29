@@ -16,7 +16,6 @@ import ru.whensclass.AppContainer
 import ru.whensclass.data.LessonDto
 import ru.whensclass.data.ScheduleDto
 import ru.whensclass.data.SubjectNames
-import ru.whensclass.widget.ScheduleWidget
 import ru.whensclass.widget.collegeNow
 import ru.whensclass.widget.millisOf
 
@@ -45,7 +44,7 @@ object Digest {
         val store = AppContainer.store(app)
         val manager = app.getSystemService(AlarmManager::class.java) ?: return
         // Прежний будильник — прочь: время могли поменять, а вечер — пройти.
-        pending(app, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?.let { manager.cancel(it) }
+        pending(app, PendingIntent.FLAG_NO_CREATE)?.let { manager.cancel(it) }
         val minutes = store.digestMinutes()
         if (minutes <= 0) {
             // Выключили — висящая сводка тоже уходит из шторки, а не живёт до завтра.
@@ -58,14 +57,10 @@ object Digest {
         // День, о котором сводка, едет вместе с будильником: опоздавший (неточный будильник,
         // Doze, полночь) не станет считать «завтра» от своего часа срабатывания.
         val day = at.toLocalDate().plusDays(1).toString()
-        val fresh = pending(app, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE, day) ?: return
+        val fresh = pending(app, PendingIntent.FLAG_UPDATE_CURRENT, day) ?: return
         // Время колледжа, не телефона: millisOf закреплён тестом в чужом поясе.
         val millis = millisOf(at)
-        if (LessonAlarms.exactAllowed(app)) {
-            manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, fresh)
-        } else {
-            manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, fresh)
-        }
+        manager.scheduleWhileIdle(AlarmManager.RTC_WAKEUP, millis, fresh)
     }
 
     /**
@@ -96,8 +91,7 @@ object Digest {
         val day = schedule.days.firstOrNull { it.date == tomorrow.toString() } ?: return null
         if (day.unread != null) return null
         val bells = schedule.bellsOf(day)
-        val lessons = day.lessons.filterNot { it.isCancelled }
-        if (lessons.isEmpty()) return null
+        val lessons = day.lessons.filter(schedule::isMine)
 
         fun start(lesson: LessonDto): String? = bells[lesson.number.toString()]?.getOrNull(0)
 
@@ -148,7 +142,7 @@ class DigestReceiver : BroadcastReceiver() {
             try {
                 val store = AppContainer.store(app)
                 val state = store.widgetState()
-                val schedule = ScheduleWidget.parse(state.scheduleJson)
+                val schedule = state.schedule
                 val now = collegeNow()
                 // День едет с будильником: свои часы приёмника после полуночи врут (см. digestDay).
                 val tomorrow = Digest.digestDay(Digest.dayOf(intent), now)
@@ -160,8 +154,11 @@ class DigestReceiver : BroadcastReceiver() {
                 }
             } finally {
                 // Следующий вечер — сразу: даже если сегодня сказать было нечего.
-                Digest.rescheduleNow(app)
-                done.finish()
+                try {
+                    Digest.rescheduleNow(app)
+                } finally {
+                    done.finish()
+                }
             }
         }
     }

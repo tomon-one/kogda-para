@@ -157,7 +157,7 @@ self.addEventListener('fetch', function (event) {
   if (request.method !== 'GET') return;
   var url = new URL(request.url);
   var key = url.origin + url.pathname;
-  // Только свои файлы. /v1/, /download/ и сайт tested под основным воркером
+  // Только свои файлы. /v2/, /download/ и сайт tested под основным воркером
   // идут в сеть как есть.
   if (URLS.indexOf(key) < 0) return;
   // Переход (перезагрузка, ссылка) — новая страница, и она своей сборки:
@@ -185,27 +185,23 @@ self.addEventListener('fetch', function (event) {
 // если воркер не проснулся. Здесь оно разбирается так же, как в Chrome и
 // Firefox, где декларативного показа нет.
 
-var ZONE = 'Asia/Novosibirsk';
 // Больше строк шторка не покажет развёрнутой.
 var MAX_LINES = 8;
 
-function collegeToday() {
-  try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: ZONE }).format(new Date());
-  } catch (e) {
-    var d = new Date();
-    return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
-  }
+/** Новосибирск, UTC+7 без перевода часов. Формат даты не зависит от локали браузера. */
+function collegeDay(offset) {
+  return new Date(Date.now() + (7 + 24 * offset) * 3600000).toISOString().slice(0, 10);
 }
 
 var ICON = new URL('assets/icon-192.png', self.registration.scope).href;
 
-/** «Завтра» по часам колледжа — запасной путь, когда служба не прислала день. */
-function tomorrow() {
-  var today = collegeToday();
-  var d = new Date(today + 'T12:00:00Z');
-  d.setUTCDate(d.getUTCDate() + 1);
-  return d.toISOString().slice(0, 10);
+/** На айфоне одинаковый tag не заменяет прежнее уведомление. */
+function closeNotifications(tag, matches) {
+  return self.registration.getNotifications({ tag: tag }).then(function (open) {
+    open.forEach(function (n) {
+      if (!matches || matches(n.data || {})) n.close();
+    });
+  }, function () { /* нечего закрывать */ });
 }
 
 /** {t, title, body, …данные} из декларативного сообщения. */
@@ -242,14 +238,16 @@ function showChanges(data) {
       if (same) ((n.data && n.data.lines) || []).forEach(function (l) { older.push(l); });
       n.close();
     });
-    var today = collegeToday();
+    var today = collegeDay(0);
     function live(l) { return l && !(l[0] && l[0] < today); }
     // Повтор строки — на её последнем месте, а не на первом, иначе «вернули →
     // отменили → вернули» кончалось бы строкой «отменили».
-    var all = older.concat(fresh).filter(live);
-    var kept = all.filter(function (l, i) {
-      return !all.slice(i + 1).some(function (m) { return m[1] === l[1]; });
+    var byText = new Map();
+    older.concat(fresh).filter(live).forEach(function (l) {
+      byText.delete(l[1]);
+      byText.set(l[1], l);
     });
+    var kept = Array.from(byText.values());
     if (kept.length > MAX_LINES) {
       // Свежая правка важнее висящих строк, а в ней — сначала сегодня: строки
       // идут по дням.
@@ -281,15 +279,14 @@ function showChanges(data) {
 }
 
 function showLesson(data) {
-  // Что пара уже идёт — по часам в момент показа: доставку могли задержать
-  // (LessonAlarms.title в приложении).
-  var title = data.start && Date.now() > data.start ? 'Пара уже идёт — ' + data.subject : data.title;
-  // Прежние напоминания — прочь: на айфоне tag не заменяет, и они копились бы
-  // день за днём, а в Chrome второе с тем же tag приходит беззвучно, заменяя
-  // висящее. Напоминание одно.
-  return self.registration.getNotifications({ tag: 'lesson' }).then(function (open) {
-    open.forEach(function (n) { n.close(); });
-  }, function () { /* нечего закрывать */ }).then(function () {
+  // Доставка могла задержаться. Исправления и отмены приходят без start,
+  // их заголовок уже составлен службой.
+  var now = Date.now();
+  if (data.start && data.end && now > data.end) {
+    return show('Пара закончилась — ' + data.subject, 'Напоминание пришло с опозданием.', 'late-lesson');
+  }
+  var title = data.start && now > data.start ? 'Пара уже идёт — ' + data.subject : data.title;
+  return closeNotifications('lesson').then(function () {
     // «Войти» — ссылка на вебинар, если она есть у пары (служба кладёт только
     // известные площадки). Кнопки у уведомлений есть не везде (на айфоне,
     // похоже, нет) — тогда нажатие ведёт на сайт.
@@ -304,7 +301,7 @@ function showLesson(data) {
  * старую комнату (приложение так же снимает или переписывает своё).
  */
 function closeChangedReminders(lines) {
-  var today = collegeToday();
+  var today = collegeDay(0);
   var numbers = [];
   lines.forEach(function (l) {
     // Только то, что делает напоминание неверным. «Добавилась» группа к паре
@@ -317,11 +314,7 @@ function closeChangedReminders(lines) {
     if (m) numbers.push(Number(m[1]));
   });
   if (!numbers.length) return;
-  return self.registration.getNotifications({ tag: 'lesson' }).then(function (open) {
-    open.forEach(function (n) {
-      if (n.data && numbers.indexOf(n.data.n) >= 0) n.close();
-    });
-  }, function () { /* нечего закрывать */ });
+  return closeNotifications('lesson', function (data) { return numbers.indexOf(data.n) >= 0; });
 }
 
 /**
@@ -330,17 +323,13 @@ function closeChangedReminders(lines) {
  * в полночь его будит страница, site.js).
  */
 function closeEnded() {
-  var today = collegeToday();
+  var today = collegeDay(0);
   return Promise.all([
-    self.registration.getNotifications({ tag: 'lesson' }).then(function (open) {
-      open.forEach(function (n) { if (n.data && n.data.end && Date.now() > n.data.end) n.close(); });
-    }, function () { /* нечего закрывать */ }),
-    self.registration.getNotifications({ tag: 'changes' }).then(function (open) {
-      open.forEach(function (n) {
-        var lines = (n.data && n.data.lines) || [];
-        if (lines.length && lines.every(function (l) { return l[0] && l[0] < today; })) n.close();
-      });
-    }, function () { /* нечего закрывать */ }),
+    closeNotifications('lesson', function (data) { return data.end && Date.now() > data.end; }),
+    closeNotifications('changes', function (data) {
+      var lines = data.lines || [];
+      return lines.length && lines.every(function (l) { return l[0] && l[0] < today; });
+    }),
   ]);
 }
 
@@ -350,10 +339,8 @@ function closeEnded() {
  * сводка висела бы стопкой и читалась как завтрашняя.
  */
 function showDigest(data) {
-  var day = /^\d{4}-\d{2}-\d{2}$/.test(data.day || '') ? data.day : tomorrow();
-  return self.registration.getNotifications({ tag: 'digest' }).then(function (open) {
-    open.forEach(function (n) { n.close(); });
-  }, function () { /* нечего закрывать */ }).then(function () {
+  var day = /^\d{4}-\d{2}-\d{2}$/.test(data.day || '') ? data.day : collegeDay(1);
+  return closeNotifications('digest').then(function () {
     return show(data.title || 'Завтра', data.body, 'digest', { day: day });
   });
 }
@@ -422,9 +409,12 @@ self.addEventListener('pushsubscriptionchange', function (event) {
   // Не перенеслось (прежней записи уже нет — 404) — перешлёт страница.
   event.waitUntil(fresh.then(function (sub) {
     var json = sub.toJSON();
-    return fetch('/v1/push/move', {
+    var api = new URL(self.registration.scope).origin === 'https://kogda-para-nsk.ru'
+      ? 'https://api.kogda-para-nsk.ru' : '';
+    return fetch(api + '/v2/push/move', {
       method: 'POST',
       credentials: 'omit',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ old: old.endpoint, endpoint: json.endpoint, keys: json.keys }),
     });

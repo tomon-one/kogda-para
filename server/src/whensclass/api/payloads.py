@@ -14,8 +14,7 @@ from ..config import settings
 from ..domain.models import Lesson, SheetPlace, Snapshot, a1_column
 from ..domain.subjects import short_name
 from ..domain.teachers import TeacherIndex, same_person, spelling_twin
-from ..service.bells import own_bells
-from ..service.calendar import WINTER_BREAK_END, WINTER_SESSION_END
+from ..service.bells import WINTER_BREAK_END, WINTER_SESSION_END, own_bells
 from .published import Filling, group_published, published, teacher_published
 
 API_VERSION = 1

@@ -7,14 +7,16 @@ import { DIGEST_MAX, DIGEST_MIN, REMIND_CHOICES, lastDigest, lastRemind, revoked
 import { timeText } from '../time.js';
 import { CHANNEL } from '../store.js';
 
-function switchRow(label, on, onChange, key) {
-  var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'data-key': key });
+export function switchRow(label, on, onChange, key, hint) {
+  var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': label, 'data-key': key });
   input.checked = on;
   input.addEventListener('change', function () { onChange(input.checked); });
-  return h('label', { class: 'switch-row' }, h('span', null, label), input);
+  return h('label', { class: 'switch-row' },
+    h('span', null, label, hint ? h('span', { class: 'switch-hint' }, hint) : null), input);
 }
 
 function timing(id, enabled, button) {
+  button.disabled = !enabled;
   var previous = document.getElementById(id);
   var panel = h('div', { id: id, class: 'push-timing' + (enabled ? ' open' : ''), inert: !enabled },
     h('div', null, button));
@@ -38,8 +40,7 @@ function timing(id, enabled, button) {
 export function notifications(app, teacherMode) {
   var ios = isIos();
   // На айпаде — про айпад: формы «на …е», «…а», «…».
-  var pad = isIpad();
-  var device = pad ? ['айпаде', 'айпада', 'айпад'] : ['айфоне', 'айфона', 'айфон'];
+  var device = isIpad() ? ['айпаде', 'айпада'] : ['айфоне', 'айфона'];
   var title = 'Уведомления';
   var why = app.pushBlocker();
   if (why === 'home') {
@@ -74,7 +75,8 @@ export function notifications(app, teacherMode) {
   // Браузер сам снял разрешение: выключатели — как есть на деле, выключены.
   var lost = revoked();
   var now = lost ? { changes: false, remind: 0, digest: 0 } : app.pushIntended();
-  function change(next) {
+  function change(value) {
+    var next = Object.assign({}, lost ? now : app.pushIntended(), value);
     var hasConsent = now.changes || now.remind || now.digest || (!lost && app.pushEnabled());
     if (hasConsent || (!next.changes && !next.remind && !next.digest)) {
       app.setPush(next);
@@ -101,6 +103,8 @@ export function notifications(app, teacherMode) {
     ], [], { cls: 'push-consent' });
   }
 
+  var remind = now.remind || lastRemind();
+  var digest = now.digest || lastDigest();
   var body = [
     lost ? h('p', { class: 'warning small' }, 'Браузер отключил уведомления этого сайта — включите их снова.') : null,
     // Смена группы не дошла до службы — сказать, а не молчать.
@@ -108,36 +112,27 @@ export function notifications(app, teacherMode) {
       'Выбор групп или преподавателя ещё не обновился на сервере.') : null,
     h('div', { class: 'push-option' },
       switchRow('Напоминать о паре', now.remind > 0, function (on) {
-        var cur = lost ? now : app.pushIntended();
-        change({ changes: cur.changes, remind: on ? (cur.remind || lastRemind()) : 0, digest: cur.digest || 0 });
+        change({ remind: on ? remind : 0 });
       }, 'push-remind'),
       h('p', { class: 'muted small' }, 'Напоминание о первой паре дня или между парами.'),
       timing('push-remind-timing', now.remind > 0,
-        actionButton('За ' + durationShort(now.remind || lastRemind()), function () {
-          remindDialog(now.remind, function (m) {
-            var cur = app.pushIntended();
-            app.setPush({ changes: cur.changes, remind: m, digest: cur.digest || 0 });
-          });
-        }, 'natural-action', 'remind-minutes', 'Изменить напоминание за ' + durationShort(now.remind || lastRemind())))),
+        actionButton('За ' + durationShort(remind), function () {
+          timeDialog('remind', remind, function (minute) { change({ remind: minute }); });
+        }, 'natural-action', 'remind-minutes', 'Изменить напоминание за ' + durationShort(remind)))),
     h('div', { class: 'push-option' },
       switchRow('Сообщать об изменениях', now.changes, function (on) {
-        var cur = lost ? now : app.pushIntended();
-        change({ changes: on, remind: cur.remind || 0, digest: cur.digest || 0 });
+        change({ changes: on });
       }, 'push-changes'),
       h('p', { class: 'muted small' }, 'Отмены и замены на сегодня и завтра, новые ссылки на экзамены.')),
     h('div', { class: 'push-option' },
       switchRow('Вечерняя сводка', now.digest > 0, function (on) {
-        var cur = lost ? now : app.pushIntended();
-        change({ changes: cur.changes, remind: cur.remind || 0, digest: on ? (cur.digest || lastDigest()) : 0 });
+        change({ digest: on ? digest : 0 });
       }, 'push-digest'),
       h('p', { class: 'muted small' }, 'Первая пара завтрашнего дня.'),
       timing('push-digest-timing', now.digest > 0,
-        actionButton('В ' + timeText(now.digest || lastDigest()), function () {
-          digestDialog(now.digest, function (minute) {
-            var cur = app.pushIntended();
-            app.setPush({ changes: cur.changes, remind: cur.remind || 0, digest: minute });
-          });
-        }, 'natural-action', 'digest-time', 'Изменить время вечерней сводки в ' + timeText(now.digest || lastDigest())))),
+        actionButton('В ' + timeText(digest), function () {
+          timeDialog('digest', digest, function (minute) { change({ digest: minute }); });
+        }, 'natural-action', 'digest-time', 'Изменить время вечерней сводки в ' + timeText(digest)))),
   ];
   if (!teacherMode && app.extras().length) {
     body.push(h('p', { class: 'muted small push-note' }, 'Уведомления о занятиях приходят для ' + app.chosen().name + '.'));
@@ -152,136 +147,76 @@ export function notifications(app, teacherMode) {
 var REMIND_MIN = 10;
 var REMIND_MAX = 240;
 
-/** Окно времени сводки: быстрые вечера и своё «ЧЧ:ММ». */
-function digestDialog(current, onPick) {
-  var quick = [17 * 60, 18 * 60, 19 * 60, 20 * 60, 21 * 60, 22 * 60];
-  var hh = h('input', {
-    type: 'text', inputmode: 'numeric', maxlength: '2', class: 'own-input', 'aria-label': 'Часы',
-  });
-  var mm = h('input', {
-    type: 'text', inputmode: 'numeric', maxlength: '2', class: 'own-input', 'aria-label': 'Минуты',
-  });
-  if (quick.indexOf(current) < 0) {
-    hh.value = String(Math.floor(current / 60));
-    mm.value = ('0' + (current % 60)).slice(-2);
-  }
-  var done = actionButton('Готово', submit, 'fixed');
-  var hint = h('p', { class: 'muted small own-hint' },
-    'С ' + timeText(DIGEST_MIN) + ' до ' + timeText(DIGEST_MAX));
+/** Сводка ждёт местное время колледжа, напоминание — число минут до пары. */
+function timeDialog(kind, current, onPick) {
+  var digest = kind === 'digest';
+  var quick = digest ? [17 * 60, 18 * 60, 19 * 60, 20 * 60, 21 * 60, 22 * 60] : REMIND_CHOICES;
+  var custom = quick.indexOf(current) < 0;
+  var fields = [];
 
-  function value() {
-    if (!/^[0-9]{1,2}$/.test(hh.value) || !/^[0-9]{1,2}$/.test(mm.value)) return 0;
-    var h = Number(hh.value);
-    var m = Number(mm.value);
-    var all = h * 60 + m;
-    return m < 60 && all >= DIGEST_MIN && all <= DIGEST_MAX ? all : 0;
-  }
-  function update() {
-    var digitsH = hh.value.replace(/[^0-9]/g, '').slice(0, 2);
-    if (digitsH !== hh.value) hh.value = digitsH;
-    var digitsM = mm.value.replace(/[^0-9]/g, '').slice(0, 2);
-    if (digitsM !== mm.value) mm.value = digitsM;
-    var ok = !!value();
-    done.disabled = !ok;
-    hint.classList.toggle('error', (!!hh.value || !!mm.value) && !ok);
-  }
-  function submit() {
-    var minute = value();
-    if (!minute) return;
-    closeDialog();
-    onPick(minute);
-  }
-  hh.addEventListener('input', update);
-  mm.addEventListener('input', update);
-  [hh, mm].forEach(function (input) {
+  function field(label, unit, value) {
+    var input = h('input', {
+      type: 'text', inputmode: 'numeric', pattern: '[0-9]*', maxlength: digest ? '2' : '3', autocomplete: 'off',
+      class: 'own-input', placeholder: digest ? null : 'Например, 47', 'aria-label': label,
+      value: custom ? value : '',
+    });
+    fields.push(input);
+    input.addEventListener('input', function () {
+      var digits = input.value.replace(/[^0-9]/g, '').slice(0, input.maxLength);
+      if (digits !== input.value) input.value = digits;
+      update();
+    });
     input.addEventListener('keydown', function (e) {
       if (e.key !== 'Enter') return;
       e.preventDefault();
       submit();
     });
-  });
-  update();
+    return h('label', { class: 'own-field' }, input, h('span', { class: 'own-unit', 'aria-hidden': 'true' }, unit));
+  }
 
-  dialog('Вечерняя сводка', [
-    h('div', { class: 'dialog-caption' }, 'Быстрый выбор'),
-    h('div', { class: 'tiles', role: 'radiogroup', 'aria-label': 'Быстрый выбор' }, quick.map(function (minute) {
-      var on = minute === current;
-      return h('button', {
-        type: 'button', role: 'radio', 'aria-checked': on ? 'true' : 'false', 'aria-label': timeText(minute),
-        class: 'tile' + (on ? ' on' : ''),
-        onclick: function () {
-          closeDialog();
-          onPick(minute);
-        },
-      }, h('span', { class: 'tile-number' }, timeText(minute)));
-    })),
-    h('div', { class: 'dialog-caption' }, 'Своё время'),
-    h('div', { class: 'own-row' },
-      h('label', { class: 'own-field' }, hh, h('span', { class: 'own-unit', 'aria-hidden': 'true' }, 'ч')),
-      h('label', { class: 'own-field' }, mm, h('span', { class: 'own-unit', 'aria-hidden': 'true' }, 'мин')),
-      done),
-    hint,
-  ], [], { close: true, cls: 'remind-dialog' });
-}
-
-/**
- * Окно выбора минут (ReminderDialog.kt): сверху крестик, быстрый выбор
- * плитками — нажатие сразу сохраняет, — внизу своё время.
- */
-function remindDialog(current, onPick) {
-  var quick = REMIND_CHOICES.indexOf(current) >= 0;
-  var input = h('input', {
-    type: 'text', inputmode: 'numeric', pattern: '[0-9]*', maxlength: '3', autocomplete: 'off',
-    class: 'own-input', placeholder: 'Например, 47', 'aria-label': 'Своё время, минут',
-  });
-  if (!quick) input.value = String(current);
-  var field = h('label', { class: 'own-field' }, input, h('span', { class: 'own-unit', 'aria-hidden': 'true' }, 'мин'));
-  var done = actionButton('Готово', submit, 'fixed');
-  var hint = h('p', { class: 'muted small own-hint' }, 'От ' + REMIND_MIN + ' до ' + REMIND_MAX + ' минут (' + (REMIND_MAX / 60) + ' часа)');
+  var hours = digest ? field('Часы', 'ч', Math.floor(current / 60)) : null;
+  var minutes = digest ? field('Минуты', 'мин', ('0' + (current % 60)).slice(-2))
+    : field('Своё время, минут', 'мин', current);
+  var done = actionButton('Готово', submit);
+  var hint = h('p', { class: 'muted small own-hint' }, digest
+    ? 'С ' + timeText(DIGEST_MIN) + ' до ' + timeText(DIGEST_MAX)
+    : 'От ' + REMIND_MIN + ' до ' + REMIND_MAX + ' минут (' + (REMIND_MAX / 60) + ' часа)');
 
   function value() {
-    var n = parseInt(input.value, 10);
-    return /^[0-9]{1,3}$/.test(input.value) && n >= REMIND_MIN && n <= REMIND_MAX ? n : 0;
+    if (fields.some(function (input) { return !input.value; })) return 0;
+    var n = Number(fields[0].value);
+    if (!digest) return n >= REMIND_MIN && n <= REMIND_MAX ? n : 0;
+    var m = Number(fields[1].value);
+    var all = n * 60 + m;
+    return m < 60 && all >= DIGEST_MIN && all <= DIGEST_MAX ? all : 0;
   }
+
   function update() {
-    var digits = input.value.replace(/[^0-9]/g, '').slice(0, 3);
-    if (digits !== input.value) input.value = digits;
-    var ok = !!value();
-    done.disabled = !ok;
-    hint.classList.toggle('error', !!input.value && !ok);
-    field.classList.toggle('chosen', !quick && input.value === String(current));
+    var minute = value();
+    done.disabled = !minute;
+    hint.classList.toggle('error', !minute && fields.some(function (input) { return !!input.value; }));
+    if (!digest) minutes.classList.toggle('chosen', custom && minute === current);
   }
-  function submit() {
-    var m = value();
-    if (!m) return;
+  function choose(minute) {
+    if (!minute) return;
     closeDialog();
-    onPick(m);
+    onPick(minute);
   }
-  input.addEventListener('input', update);
-  input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      submit();
-    }
-  });
+  function submit() { choose(value()); }
   update();
 
-  dialog('За сколько предупредить', [
+  dialog(digest ? 'Вечерняя сводка' : 'За сколько предупредить', [
     h('div', { class: 'dialog-caption' }, 'Быстрый выбор'),
-    h('div', { class: 'tiles', role: 'radiogroup', 'aria-label': 'Быстрый выбор' }, REMIND_CHOICES.map(function (m) {
-      var label = tileLabel(m);
-      var on = m === current;
+    h('div', { class: 'tiles', role: 'radiogroup', 'aria-label': 'Быстрый выбор' }, quick.map(function (minute) {
+      var label = digest ? [timeText(minute)] : tileLabel(minute);
+      var on = minute === current;
       return h('button', {
-        type: 'button', role: 'radio', 'aria-checked': on ? 'true' : 'false', 'aria-label': durationShort(m),
-        class: 'tile' + (on ? ' on' : ''),
-        onclick: function () {
-          closeDialog();
-          onPick(m);
-        },
-      }, h('span', { class: 'tile-number' }, label[0]), h('span', { class: 'tile-unit' }, label[1]));
+        type: 'button', role: 'radio', 'aria-checked': String(on), 'aria-label': digest ? label[0] : durationShort(minute),
+        class: 'tile' + (on ? ' on' : ''), onclick: function () { choose(minute); },
+      }, h('span', { class: 'tile-number' }, label[0]), label[1] ? h('span', { class: 'tile-unit' }, label[1]) : null);
     })),
     h('div', { class: 'dialog-caption' }, 'Своё время'),
-    h('div', { class: 'own-row' }, field, done),
+    h('div', { class: 'own-row' }, hours, minutes, done),
     hint,
-  ], [], { close: true, cls: 'remind-dialog' });
+  ], [], { close: true, cls: digest ? 'remind-dialog digest-dialog' : 'remind-dialog' });
 }

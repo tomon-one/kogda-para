@@ -1,4 +1,4 @@
-import { isCancelled, isOnline } from './format.js';
+import { hasCredit, isCancelled, isOnline } from './format.js';
 
 /**
  * Пара из соседней подгруппы — в снимке до веб-0.2.0, где склейка хранилась
@@ -42,7 +42,8 @@ export function same(a, b) {
     trimmed(a.r) === trimmed(b.r) &&
     (a.u || null) === (b.u || null) &&
     isOnline(a) === isOnline(b) &&
-    isCancelled(a) === isCancelled(b);
+    isCancelled(a) === isCancelled(b) &&
+    hasCredit(a) === hasCredit(b);
 }
 
 /** Сколько групп можно выбрать вместе со своей: любая группа колледжа целиком, больше всего подгрупп — шесть. */
@@ -107,4 +108,44 @@ export function combineGroups(main, extras) {
       return others.length ? copy(day, { l: sorted, unOthers: others }) : copy(day, { l: sorted });
     }),
   });
+}
+
+var SUBGROUP = /^(.+)\/(\d+)$/;
+
+/**
+ * Подписи групп для значков (shortLabels в GroupMarks.kt): подгруппы той же
+ * группы, что своя, — коротко, «/1», «/2»; остальные — полным названием.
+ */
+export function shortLabels(names) {
+  var m = SUBGROUP.exec(String(names[0] || '').trim());
+  return names.map(function (name) {
+    var n = SUBGROUP.exec(String(name).trim());
+    return m && n && n[1] === m[1] ? '/' + n[2] : name;
+  });
+}
+
+/**
+ * Подпись пары, которой нет у своей группы: «Только у /4», «Только у /2, БД-1125».
+ * Длинный список в узкой строке не читается — тогда «Только у других групп»:
+ * кто именно, видно по значкам под временем.
+ */
+export function onlyAt(slots, names) {
+  var labels = shortLabels(names);
+  var whose = (slots || []).slice().sort(function (a, b) { return a - b; }).map(function (i) { return labels[i]; })
+    .filter(Boolean).join(', ');
+  return !whose || whose.length > ONLY_AT_MAX ? 'Только у других групп' : 'Только у ' + whose;
+}
+
+var ONLY_AT_MAX = 20;
+
+/** Остальные подгруппы своей группы по номеру: для «ИСП-924/1» — «ИСП-924/2», … */
+export function subgroupsOf(name, groups) {
+  var m = SUBGROUP.exec(String(name || '').trim());
+  if (!m) return [];
+  return (groups || []).map(function (g) {
+    var n = SUBGROUP.exec(String(g.name || '').trim());
+    return n && n[1] === m[1] && g.name.trim() !== name.trim() ? { n: Number(n[2]), g: g } : null;
+  }).filter(Boolean)
+    .sort(function (a, b) { return a.n - b.n; })
+    .map(function (x) { return x.g; });
 }

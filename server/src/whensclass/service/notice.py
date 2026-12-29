@@ -18,6 +18,11 @@ def read_notice(directory: Path, now: dt.datetime) -> dict[str, str] | None:
             return None
         if until.tzinfo is None or until <= now:
             return None
-        return {"text": text, "until": until.astimezone(dt.UTC).isoformat()}
+        result = {"text": text, "until": until.astimezone(dt.UTC).isoformat()}
+        for field, limit in (("id", 64), ("md", 480)):
+            value = notice.get(field)
+            if isinstance(value, str) and 1 <= len(value.strip()) <= limit:
+                result[field] = value.strip()
+        return result
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return None

@@ -1,5 +1,5 @@
 // Вкладка «Аудитории»: какие кабинеты свободны по расписанию на паре дня,
-// какие заняты и где накладки (docs/api.md, /v1/rooms). «По расписанию» —
+// какие заняты и где накладки (docs/api.md, /v2/rooms). «По расписанию» —
 // всерьёз: ключей, переносов и мероприятий таблица колледжа не знает.
 
 import { h, spinner, loadFailed, shiftBack, failureText, registerSectionView } from './dom.js';
@@ -27,22 +27,7 @@ function chip(label, on, onclick, key) {
 function dayLabel(date, today) {
   if (date === today) return 'Сегодня';
   if (date === addDays(today, 1)) return 'Завтра';
-  return dayTitle(date, today).split(',').slice(0, 1)[0];
-}
-
-/**
- * Кабинет в списках — с корпусом, если он не главный: «Вход 2, 55», «Восход,
- * 221», как он стоит в карточках свободных (RoomsScreen.kt, place).
- */
-function place(body, room) {
-  var buildings = (body.buildings || []).filter(function (b) { return b.name !== 'Главный корпус'; });
-  for (var i = 0; i < buildings.length; i++) {
-    var b = buildings[i];
-    for (var j = 0; j < b.rooms.length; j++) {
-      if (b.rooms[j].room === room) return b.name + ', ' + (room.indexOf(b.name + ' ') === 0 ? room.slice(b.name.length + 1) : room);
-    }
-  }
-  return room;
+  return dayTitle(date, today).split(',')[0];
 }
 
 /** Кабинет и кто в нём: каждая пара — своей строкой (группа, предмет, преподаватель). */
@@ -103,30 +88,25 @@ export function roomsView(app) {
     })));
   }
 
-  if (body === undefined || body === null || body === 'failed' || body === 'missing') {
-    var other = Object.keys(app.state.rooms).map(function (d) { return app.state.rooms[d]; })
-      .find(function (b) { return b && typeof b === 'object' && b.days && b.days.length; });
-    if (st.date && other) wrap.appendChild(dayChips(other.days.slice(0, DAYS_SHOWN), date));
+  // Уже показанное — перезапросить, когда полежало (data.js, ROOMS_FRESH_MS).
+  app.loadRooms(date, false);
+  if (body === 'missing' && st.date) {
+    st.date = null;
+    st.pair = null;
+    return roomsView(app);
   }
-  if (body === undefined || body === null) {
-    app.loadRooms(date, false);
-    wrap.appendChild(spinner());
-    return wrap;
-  }
-  if (body === 'failed' || body === 'missing') {
-    app.loadRooms(date, false);
-    if (body === 'missing' && st.date) {
-      st.date = null;
-      return roomsView(app);
+  if (!body || body === 'failed' || body === 'missing') {
+    if (st.date) {
+      var other = Object.values(app.state.rooms).find(function (b) {
+        return b && b.days && b.days.indexOf(date) >= 0 && b.days[0] >= now.date;
+      });
+      if (other) wrap.appendChild(dayChips(other.days.slice(0, DAYS_SHOWN), date));
     }
-    wrap.appendChild(loadFailed(
+    wrap.appendChild(!body ? spinner() : loadFailed(
       body === 'missing' ? 'Сегодняшнего дня в таблице колледжа нет.' : 'Аудитории не загрузились. ' + failureText(app.state.failedBy['rooms:' + date]),
       body === 'failed' ? function () { app.loadRooms(date, true); } : null));
     return wrap;
   }
-
-  // Уже показанное — перезапросить, когда полежало (data.js, ROOMS_FRESH_MS).
-  app.loadRooms(date, false);
 
   var numbers = Object.keys(body.bells || {}).map(Number).sort(function (a, b) { return a - b; });
   var days = (body.days && body.days.length ? body.days : [body.date]).slice(0, DAYS_SHOWN);
@@ -134,13 +114,10 @@ export function roomsView(app) {
   // Завтрашнего дня уже нет в таблице (колледж его убрал) — остаться на
   // сегодня: иначе «дня нет» вернуло бы сюда, а отсюда снова туда, без конца.
   if (!st.date && body.date === now.date && days.length > 1 && numbers.length &&
-      app.state.rooms[days[1]] !== 'missing') {
-    if (openingDay(body.bells, now) !== now.date) {
-      st.date = days[1];
-      // Как при нажатии «Завтра»: на другом дне — с первой пары.
-      st.pair = null;
-      return roomsView(app);
-    }
+      app.state.rooms[days[1]] !== 'missing' && openingDay(body.bells, now) !== now.date) {
+    st.date = days[1];
+    st.pair = null;
+    return roomsView(app);
   }
 
   wrap.appendChild(dayChips(days, body.date));
@@ -165,23 +142,31 @@ export function roomsView(app) {
   var busy = (body.busy || {})[pair] || {};
   var clashes = (body.clashes || []).filter(function (c) { return c.n === pair; });
   var picked = h('div', { class: 'rooms-picked' });
+  var places = Object.create(null);
 
   (body.buildings || []).forEach(function (b) {
-    var free = b.rooms.filter(function (r) { return !busy[r.room]; });
-    var floors = {};
-    free.forEach(function (r) { (floors[r.floor] = floors[r.floor] || []).push(r.room); });
+    var free = 0;
+    var floors = Object.create(null);
+    b.rooms.forEach(function (r) {
+      // В списке занятых нужен корпус. В карточке свободных он уже в заголовке.
+      var number = r.room.indexOf(b.name + ' ') === 0 ? r.room.slice(b.name.length + 1) : r.room;
+      if (b.name !== 'Главный корпус') places[r.room] = b.name + ', ' + number;
+      if (busy[r.room]) return;
+      free++;
+      (floors[r.floor] = floors[r.floor] || []).push(number);
+    });
     // Этажа не знает ни один кабинет корпуса (Вход 2) — без пустой колонки подписей.
     var labelled = Object.keys(floors).some(function (f) { return !!f; });
     picked.appendChild(h('div', { class: 'list-card room-card' },
       h('div', { class: 'room-building' }, b.name),
       // Из тех, где по таблице бывают пары: других кабинетов колледжа в ней нет (пояснение внизу).
-      h('div', { class: 'room-count muted' }, 'свободно ' + free.length + ' из ' + plural(b.rooms.length, 'кабинета', 'кабинетов', 'кабинетов')),
-      free.length ? Object.keys(floors).sort().map(function (f) {
+      h('div', { class: 'room-count muted' }, 'свободно ' + free + ' из ' + plural(b.rooms.length, 'кабинета', 'кабинетов', 'кабинетов')),
+      free ? Object.keys(floors).sort().map(function (f) {
         return h('div', { class: 'room-floor' },
           // Без этажа («55/1») — пустая подпись: кабинеты в одну колонку с остальными.
           labelled ? h('span', { class: 'room-floor-label muted' }, f ? f + ' этаж' : '') : null,
           h('div', { class: 'room-free' }, floors[f].map(function (room) {
-            return h('span', { class: 'room-chip' }, room.replace(/^Восход /, ''));
+            return h('span', { class: 'room-chip' }, room);
           })));
       }) : h('p', { class: 'nothing' }, 'Свободных по расписанию нет.')));
   });
@@ -191,20 +176,24 @@ export function roomsView(app) {
     // или перенос: кто-то из них будет в другом месте.
     picked.appendChild(h('h3', { class: 'section-title' }, 'Две пары в одном кабинете'));
     picked.appendChild(h('p', { class: 'room-note top' }, 'По таблице здесь в одно время разные пары — уточните, где ваша.'));
-    picked.appendChild(h('div', { class: 'list-card' }, clashes.map(function (c) { return busyLine(place(body, c.room), c.lessons); })));
+    picked.appendChild(h('div', { class: 'list-card' }, clashes.map(function (c) { return busyLine(places[c.room] || c.room, c.lessons); })));
   }
 
-  var taken = Object.keys(busy).sort();
+  var taken = Object.keys(busy);
   if (taken.length) {
-    var list = h('div', { class: 'list-card' }, taken.map(function (room) { return busyLine(place(body, room), busy[room]); }));
-    picked.appendChild(h('details', {
-      class: 'room-taken',
-      // Раскрытый список не сворачивается, когда экран перестраивается (обновление, звонок).
-      open: !!st.takenOpen,
-      ontoggle: function (e) { st.takenOpen = e.target.open; },
-    },
-      h('summary', { class: 'section-title' }, 'Кто где занят — ' + plural(taken.length, 'кабинет', 'кабинета', 'кабинетов')),
-      list));
+    var details = h('details', { class: 'room-taken', open: !!st.takenOpen },
+      h('summary', { class: 'section-title' }, 'Кто где занят — ' + plural(taken.length, 'кабинет', 'кабинета', 'кабинетов')));
+    // Пока список свёрнут, смена пары не строит строки каждого занятого кабинета.
+    function showTaken() {
+      st.takenOpen = details.open;
+      if (!details.open || details.childElementCount > 1) return;
+      details.appendChild(h('div', { class: 'list-card' }, taken.sort().map(function (room) {
+        return busyLine(places[room] || room, busy[room]);
+      })));
+    }
+    details.addEventListener('toggle', showTaken);
+    if (st.takenOpen) showTaken();
+    picked.appendChild(details);
   }
   wrap.appendChild(entering(picked, st));
 

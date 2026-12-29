@@ -2,7 +2,7 @@
 
 Лист разобрался без ошибок формата, но похож на поломку, если сравнить его с
 прежним: группы пропали толпой, выложенный день опустел, над колонкой с парами
-пропало имя, сегодняшний день исчез. Такой лист не принимается; после
+пропало имя. Такой лист не принимается; после
 каникул пропажа групп — только подозрение для тревоги.
 """
 
@@ -15,7 +15,6 @@ from collections.abc import Callable, Mapping
 from ..domain.models import ChangedAgainstPrevious, a1_column
 from ..parser.calendar import HOLIDAYS as CALENDAR_HOLIDAYS
 from ..parser.calendar import PRACTICE, SESSION
-from ..sources import sheet_index
 
 # Набор групп упал больше чем на 30 % между двумя снимками одного и того же
 # листа — это не «колледж убрал группы», а сломанный заголовок: 105 из 187
@@ -242,20 +241,6 @@ def _had_read(previous, gid: str, day: dt.date) -> bool:
     который прежний снимок не прочитал, держался на парах ещё более раннего: это
     не то, что стояло в листе, и сверять с ним нечего."""
     return bool(previous.schedule.get(gid, {}).get(day)) and day not in previous.unread.get(gid, {})
-
-
-def _check_today_kept(previous, current, today: dt.date) -> None:
-    """Прежний снимок знал сегодняшний день, новый — нет: это не обновление.
-
-    Так выглядит подмена рабочего листа соседним: gid умер (или Google
-    ответил 400), поиск не нашёл лист на сегодня и взял «ближайший» — и
-    телефоны увидели бы «пар нет» при ok там, где минуту назад были пары.
-    """
-    if previous is None or today not in previous.dates or today in current.dates:
-        return
-    raise sheet_index.SheetNotFound(
-        f"новый набор листов ({current.sheet_title!r}) не покрывает {today}, прежний покрывал"
-    )
 
 
 def _hold_unread(snapshot, before) -> None:

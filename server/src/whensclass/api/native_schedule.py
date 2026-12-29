@@ -11,8 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ..domain.subjects import short_name
-from ..service.bells import BELLS
-from ..service.calendar import WINTER_BREAK_END, WINTER_SESSION_END
+from ..service.bells import WINTER_BREAK_END, WINTER_SESSION_END, snapshot_bells
 from ..storage.snapshot_store import _to_dict
 from .payloads import _iso, schedule_payload, sheet_url
 
@@ -42,7 +41,7 @@ class NativeSchedule:
             "snapshot": _to_dict(snapshot),
             "generated": _iso(generated),
             "source_url": sheet_url(),
-            "bells": BELLS,
+            "bells": snapshot_bells(snapshot),
             "short_names": {s: name for s in subjects if (name := short_name(s))},
             "calendar_window": [WINTER_SESSION_END.isoformat(), WINTER_BREAK_END.isoformat()],
             "unread_since": _iso(snapshot.unread_since) if snapshot.unread_since else None,
@@ -135,7 +134,7 @@ class NativeSchedule:
             return response
         return schedule_payload(
             snapshot, group, start, days, generated,
-            bells=BELLS, today=today, marks=marks, calendar=calendar,
+            bells=snapshot_bells(snapshot), today=today, marks=marks, calendar=calendar,
         )
 
     def home(self, snapshot, group, start, days, generated, today, calendar, options):
@@ -200,5 +199,5 @@ def group_schedule(request, snapshot, group, start, days, generated, today, mark
         return backend.answer(snapshot, group, start, days, generated, today, marks, calendar, raw=raw)
     return schedule_payload(
         snapshot, group, start, days, generated,
-        bells=BELLS, today=today, marks=marks, calendar=calendar,
+        bells=snapshot_bells(snapshot), today=today, marks=marks, calendar=calendar,
     )

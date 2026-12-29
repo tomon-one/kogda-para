@@ -1,5 +1,5 @@
 # Подключается в HTTPS server перед общим location для v1 и v2.
-location ~ ^/(v1/schedule/|v2/home/) {
+location ~ ^/(v[12]/schedule/|v2/home/) {
     limit_req zone=whensclass_api burst=60 nodelay;
     limit_except GET HEAD { deny all; }
 

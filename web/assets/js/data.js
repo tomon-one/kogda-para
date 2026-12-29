@@ -6,8 +6,9 @@ import * as store from './store.js';
 import { snackbar } from './ui/dom.js';
 import * as api from './api.js';
 import { refreshLabel } from './ui/today.js';
-import { state, app } from './state.js';
-import { render, redrawRefresh } from './render.js';
+import { assessment, isDate } from './time.js';
+import { state, app, routeNeedsLists } from './state.js';
+import { renderSoon, redrawChecked, redrawRefresh } from './render.js';
 
 /**
  * Свежие списки — не при каждом заходе: группа, открывшая ссылку разом с
@@ -16,14 +17,14 @@ import { render, redrawRefresh } from './render.js';
 var LISTS_FRESH_MS = 12 * 3600 * 1000;
 var listsLoading = false;
 
-export function emptyList(list) {
+function emptyList(list) {
   return !list || !list.length;
 }
 
 /**
  * Списки групп и преподавателей: сохранённые — сразу; за свежими — если
- * сохранённых нет, им больше полусуток или просят явно (`force`: «Повторить»,
- * ⟳). null — крутилка, [] — не загрузился.
+ * сохранённых нет, им больше полусуток или просят явно. null — крутилка,
+ * [] — не загрузился.
  */
 export function loadLists(force) {
   var cachedGroups = repo.cachedGroups();
@@ -36,7 +37,7 @@ export function loadLists(force) {
   if (!cachedGroups.length || !cachedTeachers.length) {
     if (!cachedGroups.length) state.groups = null;
     if (!cachedTeachers.length) state.teachers = null;
-    render();
+    renderSoon();
   }
   Promise.all([repo.freshGroups(), repo.freshTeachers()]).then(function (fresh) {
     listsLoading = false;
@@ -47,7 +48,7 @@ export function loadLists(force) {
       store.set('listsAt', Date.now());
       repo.followRenamedPins(fresh[1].list);
     }
-    render();
+    if (routeNeedsLists(app.route)) renderSoon();
   });
 }
 
@@ -62,67 +63,91 @@ var RETRY_MS = 2 * 60 * 1000;
 var RETRY_SHOWN_MS = 600;
 
 /** Почему раздел не загрузился — для текста: сервер ответил ошибкой — дело не в интернете. */
-function failedBy(error) { return error instanceof api.HttpError ? 'server' : 'net'; }
+function failedBy(error) { return error instanceof api.NetError ? 'net' : 'server'; }
 
 var sections = {};
 
-/**
- * Раздел с сервера под ключом [key] (он же — ключ причины сбоя): при первом
- * открытии и когда полежал [freshMs]. [slot] читает и пишет его в state.
- * [on404] — чем считать 404 (кабинеты: дня в таблице нет), иначе это сбой.
- */
-function loadSection(key, freshMs, slot, fetch, force, on404) {
+/** Оба графика нужны даже на главной для названия вкладки. */
+function validSection(body, name, date) {
+  if (!body) return false;
+  if (date) return body.date === date && Array.isArray(body.buildings);
+  return Array.isArray(body.rows) && body.rows.every(function (row) {
+    if (!row) return false;
+    if (name === 'retakes') return typeof row.teacher === 'string' && (!row.slots ||
+      (Array.isArray(row.slots) && row.slots.every(function (s) { return s && isDate(s.from) && isDate(s.to); })));
+    return isDate(row.date) && typeof row.group === 'string' && Array.isArray(row.events) &&
+      row.events.every(function (e) { return e && typeof e.title === 'string' && Array.isArray(e.details); });
+  });
+}
+
+/** У каждого графика и дня аудиторий свой срок свежести и причина сбоя. */
+function loadSection(name, force, date) {
+  var key = date ? 'rooms:' + date : name;
+  var target = date ? state.rooms : state;
+  var field = date || name;
   var mark = sections[key] || (sections[key] = { loading: false, at: 0 });
   if (mark.loading) return;
-  var have = slot.get();
-  var age = Date.now() - mark.at;
-  if (!force && have && have !== 'failed' && age < freshMs) return;
-  if (!force && have === 'failed' && age < RETRY_MS) return;
-  mark.loading = true;
+  var have = target[field];
+  var lifetime = state.failedBy[key] ? RETRY_MS : date ? ROOMS_FRESH_MS : RETAKES_FRESH_MS;
   var started = Date.now();
+  if (!force && have && started - mark.at < lifetime) return;
+  mark.loading = true;
   if (force && have === 'failed') {
-    slot.set(null);
-    render();
+    target[field] = null;
+    renderSoon();
   }
-  fetch().then(function (body) {
+  function finish(value) {
     mark.loading = false;
     mark.at = Date.now();
-    slot.set(body);
-    render();
-  }, function (error) {
+    target[field] = value;
+    if (app.route.screen !== 'main') return;
+    if (date) {
+      if (app.route.kind === 'rooms') renderSoon();
+      return;
+    }
+    // Вне аттестации графики меняют только вкладку.
+    var session = assessment(state.exams, state.retakes, app.now().date);
+    var shown = state.assessment;
+    if (app.route.kind === 'exams' || app.route.kind === 'retakes' || !shown ||
+        session.title !== shown.title || session.first !== shown.first || session.live !== shown.live) renderSoon();
+  }
+  api[name](date).then(function (body) {
+    if (!validSection(body, name, date)) throw new Error('Ответ не соответствует разделу');
+    delete state.failedBy[key];
+    finish(body);
+  }).catch(function (error) {
     setTimeout(function () {
-      mark.loading = false;
-      mark.at = Date.now();
-      var missing = on404 && error instanceof api.HttpError && error.status === 404;
-      // Уже показанный список не прячем из-за одного неудачного запроса.
-      var shown = slot.get();
-      if (missing || !shown || shown === 'failed') slot.set(missing ? on404 : 'failed');
-      state.failedBy[key] = failedBy(error);
-      render();
+      // При временном сбое оставляем уже показанный график.
+      var missing = date && error instanceof api.HttpError && error.status === 404;
+      if (missing) delete state.failedBy[key];
+      else state.failedBy[key] = failedBy(error);
+      if (force && !missing && have && have !== 'failed' && app.route.kind === name) {
+        snackbar('Не удалось обновить раздел. На экране прежние данные');
+      }
+      finish(missing ? 'missing' : have || 'failed');
     }, force ? Math.max(0, RETRY_SHOWN_MS - (Date.now() - started)) : 0);
   });
 }
 
-/** Лист пересдач: при первом открытии вкладки и когда полежал полчаса. */
-export function loadRetakes(force) {
-  loadSection('retakes', RETAKES_FRESH_MS, {
-    get: function () { return state.retakes; },
-    set: function (value) { state.retakes = value; },
-  }, api.retakes, force);
+export function loadRetakes(force) { loadSection('retakes', force); }
+export function loadExams(force) { loadSection('exams', force); }
+export function loadRooms(date, force) { loadSection('rooms', force, date); }
+
+function roomDay() {
+  return (state.roomsUi && state.roomsUi.date) || app.now().date;
 }
 
-export function loadExams(force) {
-  loadSection('exams', RETAKES_FRESH_MS, {
-    get: function () { return state.exams; },
-    set: function (value) { state.exams = value; },
-  }, api.exams, force);
-}
-
-export function loadRooms(date, force) {
-  loadSection('rooms:' + date, ROOMS_FRESH_MS, {
-    get: function () { return state.rooms[date]; },
-    set: function (value) { state.rooms[date] = value; },
-  }, function () { return api.rooms(date); }, force, 'missing');
+/** После восстановления связи не выдерживаем паузу в открытом разделе. */
+export function refreshOpenSection(force) {
+  var route = app.route;
+  if (route.id && state.other && (force || state.other.failed)) loadOther(route.kind, route.id, true);
+  if (route.kind === 'rooms') {
+    var date = roomDay();
+    if (force || state.failedBy['rooms:' + date]) loadRooms(date, true);
+  }
+  if (route.kind === 'exams' && (force || state.failedBy.exams)) loadExams(true);
+  if (route.kind === 'retakes' && (force || state.failedBy.retakes)) loadRetakes(true);
+  if (routeNeedsLists(route) && (emptyList(state.groups) || emptyList(state.teachers))) loadLists(true);
 }
 
 var otherTicket = 0;
@@ -130,11 +155,11 @@ var otherTicket = 0;
 /** Чужое расписание открыто снова — не старше этого, иначе перезапросить. */
 var OTHER_FRESH_MS = 5 * 60 * 1000;
 
-export function loadOther(kind, id) {
+export function loadOther(kind, id, force) {
   var other = state.other;
   // Тот же и свежий или уже грузится — не качать.
   if (other && other.kind === kind && other.id === id &&
-    (other.pending || (!other.failed && Date.now() - (other.at || 0) < OTHER_FRESH_MS))) return;
+    (other.pending || (!force && !other.failed && Date.now() - (other.at || 0) < OTHER_FRESH_MS))) return;
   // Перезапрос того же — прежнее остаётся на экране, пока не придёт новое, и
   // остаётся, если не пришло: без связи оно лучше пустоты.
   var prev = other && other.kind === kind && other.id === id && other.schedule ? other : null;
@@ -151,7 +176,7 @@ export function loadOther(kind, id) {
     } else {
       state.other = { kind: kind, id: id, loading: false, schedule: prev.schedule, at: prev.at, failed: true, ticket: ticket };
     }
-    render();
+    if (app.route.kind === kind && app.route.id === id) renderSoon();
   });
 }
 
@@ -230,8 +255,7 @@ var SPIN_MS = 450;
 /**
  * Обновить своё расписание. `manual` — нажали ⟳: тогда неудача — плашкой, и
  * заодно перечитывается открытое чужое расписание. ⟳ крутится и даёт галочку
- * только от нажатия и выбора группы (`spin`): заходы при открытии, возврате
- * и раз в час идут молча.
+ * только от нажатия и выбора группы (`spin`). Автоматические проверки идут молча.
  */
 export function refresh(force, manual, spin) {
   if (!repo.chosen()) return;
@@ -242,17 +266,13 @@ export function refresh(force, manual, spin) {
   }
   state.refreshing = true;
   state.lastRefresh = Date.now();
-  if (manual && app.route.id && state.other) {
-    state.other.failed = true;
-    loadOther(app.route.kind, app.route.id);
-  }
-  // Списки не загрузились — ⟳ пробует и их: так и обещает текст под ними.
-  if (manual && (emptyList(state.groups) || emptyList(state.teachers))) loadLists(true);
-  render();
-  var extrasBefore = store.raw('extras');
-  repo.refresh(force, function () { render(); }).then(function (result) {
-    // У переименованной группы меняется id, по которому следит подписка.
-    if (extrasBefore !== store.raw('extras') && app.pushBehind()) app.syncPush(true);
+  if (manual) refreshOpenSection(true);
+  if (manual || spin) redrawRefresh();
+  if (!repo.saved() && !app.route.kind) renderSoon();
+  var wasBroken = repo.serverBroken();
+  repo.refresh(force, renderSoon).then(function (result) {
+    // Сервер мог вернуть новый id преподавателя или добавленной группы.
+    if (app.pushBehind()) app.syncPush(true);
     // Крестик — у любой неудачи и снимается любой удачей: иначе автообновление
     // без сети зажгло бы галочку.
     if (result.kind === 'failed') {
@@ -264,19 +284,25 @@ export function refresh(force, manual, spin) {
     // Другие группы не все: крестик с их именами и повтор через минуту.
     state.partial = result.kind === 'partial' ? result.missed : null;
     if (state.partial) retrySoon();
+    else if (result.kind === 'updated' || result.kind === 'fresh') {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
     if (manual && (result.kind === 'failed' || result.kind === 'gone' || result.kind === 'partial')) {
       snackbar(failText(result));
     }
     state.refreshing = repo.isRefreshing();
     // Видимый оборот кончается с последним заходом, чьим бы он ни был.
-    if (state.refreshing || !state.spinning) {
-      render();
-      return;
-    }
+    if (result.kind === 'fresh' && !wasBroken && !repo.serverBroken() && !state.flash && app.route.screen === 'main') {
+      redrawChecked();
+      loadExams(false);
+      loadRetakes(false);
+      if (app.route.kind === 'rooms') loadRooms(roomDay(), false);
+    } else renderSoon();
+    if (state.refreshing || !state.spinning) return;
     state.spinning = false;
     // Хотя бы один целый оборот: замерший на полповороте выглядит зависшим.
     state.spinningDown = true;
-    render();
     var turns = Math.max(1, Math.ceil((Date.now() - state.spinStart) / SPIN_MS));
     setTimeout(function () {
       state.spinningDown = false;

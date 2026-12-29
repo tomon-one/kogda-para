@@ -1,14 +1,13 @@
 package ru.whensclass.widget
 
+import ru.whensclass.bestEffort
 import android.content.Context
-import androidx.compose.runtime.Composable
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.glance.GlanceId
-import androidx.glance.GlanceModifier
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.provideContent
@@ -17,7 +16,6 @@ import androidx.glance.currentState
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import java.time.LocalDate
 import java.time.LocalDateTime
-import kotlinx.serialization.json.Json
 import ru.whensclass.AppContainer
 import ru.whensclass.data.ScheduleDto
 
@@ -42,21 +40,19 @@ class ScheduleWidget : GlanceAppWidget() {
             // зовётся ([ScheduleStore.widgetStates]). Первое значение — прочитанное: иначе первый
             // кадр моргнул бы «ещё не загружено».
             val state by store.widgetStates.collectAsState(initial = first)
-            val schedule = parse(state?.scheduleJson)
+            val schedule = state?.schedule
             // Палитра своя (WidgetColors): оболочки слишком по-разному понимают динамические цвета.
             val colors = WidgetColors.resolve(context, ThemeChoice.from(state?.theme))
             // Часы — только здесь и дальше параметром: корень перекомпонуется на каждую
             // перерисовку, а Content с теми же входами Compose пропускает, и «сегодня» внутри
             // замирало бы.
             val now = moment(currentState(KEY_TICK))
-            Content(
-                schedule,
-                state?.groupName,
-                state?.fetchedAt ?: 0L,
-                colors,
-                now = now,
-                offset = dayOffset(currentState(KEY_DAY_BASE)?.let { LocalDate.ofEpochDay(it) }, currentOffset(), now),
-                base = currentState(KEY_DAY_BASE)?.let { LocalDate.ofEpochDay(it) },
+            val base = currentState(KEY_DAY_BASE)?.let { LocalDate.ofEpochDay(it) }
+            val offset = dayOffset(base, currentState(KEY_DAY_OFFSET) ?: 0, now)
+            ScheduleWidgetContent(
+                schedule, state?.groupName, state?.fetchedAt ?: 0L, colors, now,
+                day = dayBase(base, schedule, now).plusDays(offset.toLong()),
+                offset = offset,
                 busy = refreshing(),
                 done = currentState(KEY_DONE) == true,
                 failed = currentState(KEY_FAILED) == true,
@@ -70,51 +66,6 @@ class ScheduleWidget : GlanceAppWidget() {
         }
     }
 
-    @Composable
-    private fun currentOffset(): Int = currentState(KEY_DAY_OFFSET) ?: 0
-
-    @Composable
-    private fun Content(
-        schedule: ScheduleDto?,
-        groupName: String?,
-        fetchedAt: Long,
-        colors: Palette,
-        now: LocalDateTime,
-        offset: Int,
-        base: LocalDate?,
-        busy: Boolean,
-        done: Boolean,
-        failed: Boolean,
-        serverBroken: Boolean,
-        editing: Boolean,
-        gone: Boolean,
-        unsupported: Boolean,
-        sourceUrl: String?,
-        subjects: ru.whensclass.data.SubjectNames,
-    ) {
-        ScheduleWidgetContent(
-            schedule = schedule,
-            subjects = subjects,
-            groupName = groupName,
-            fetchedAt = fetchedAt,
-            busy = busy,
-            done = done,
-            failed = failed,
-            serverBroken = serverBroken,
-            editing = editing,
-            gone = gone,
-            unsupported = unsupported,
-            sourceUrl = sourceUrl,
-            colors = colors,
-            now = now,
-            // После последнего звонка — с завтрашнего дня, как список в приложении.
-            // Листнули — от дня, с которого листали ([KEY_DAY_BASE]), а не от нового дня открытия.
-            day = dayBase(base, schedule, now).plusDays(offset.toLong()),
-            offset = offset,
-            modifier = GlanceModifier,
-        )
-    }
-
     /**
      * Сменились ли сутки с прошлой проверки — чтобы утром виджет показывал сегодня, а не вчерашнее
      * «завтра». По дате в хранилище, а не по часу будильника: он неточный и не переживает
@@ -125,7 +76,7 @@ class ScheduleWidget : GlanceAppWidget() {
         val today = collegeToday().toString()
         if (store.lastWidgetDay() == today) return false
         // Не записалось (память забита) — сутки всё равно сменились.
-        runCatching { store.setLastWidgetDay(today) }
+        bestEffort("Запись даты виджета") { store.setLastWidgetDay(today) }
         return true
     }
 
@@ -157,23 +108,6 @@ class ScheduleWidget : GlanceAppWidget() {
 
         /** Виджет листает неделю в обе стороны; дальше — в приложении, там две недели. */
         const val MAX_OFFSET = 6
-
-        private val json = Json { ignoreUnknownKeys = true }
-
-        // Разбор — самая дорогая часть перерисовки: пока текст не менялся, отдаём разобранное.
-        private var cachedJson: String? = null
-        private var cachedSchedule: ScheduleDto? = null
-
-        /** Разбор ответа, общий для всех виджетов. */
-        @Synchronized
-        fun parse(body: String?): ScheduleDto? {
-            if (body == null) return null
-            if (body == cachedJson) return cachedSchedule
-            val parsed = runCatching { json.decodeFromString<ScheduleDto>(body) }.getOrNull()
-            cachedJson = body
-            cachedSchedule = parsed
-            return parsed
-        }
     }
 }
 

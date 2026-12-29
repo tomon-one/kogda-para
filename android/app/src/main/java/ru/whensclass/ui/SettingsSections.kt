@@ -196,6 +196,8 @@ internal fun NotificationsSection(
     onNotifyGroupsGone: (Boolean) -> Unit,
     notifyUpdates: Boolean,
     onNotifyUpdates: (Boolean) -> Unit,
+    notifyNotices: Boolean,
+    onNotifyNotices: (Boolean) -> Unit,
     /** Вечерняя сводка: минута дня, 0 — выключена. */
     digestMinutes: Int = 0,
     onDigest: (Boolean) -> Unit = {},
@@ -243,6 +245,13 @@ internal fun NotificationsSection(
             "Приложение проверяет наличие обновлений раз в час.", separated = true) {
             if (notifyUpdates && notifications && phone.updateChannelOff) {
                 ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_UPDATE)
+            }
+        }
+
+        NotificationOption("Объявления", notifyNotices, onNotifyNotices,
+            "Сообщать о новых объявлениях над расписанием.", separated = true) {
+            if (notifyNotices && notifications && phone.noticeChannelOff) {
+                ChannelOff(ru.whensclass.notify.Notifications.CHANNEL_NOTICES)
             }
         }
 

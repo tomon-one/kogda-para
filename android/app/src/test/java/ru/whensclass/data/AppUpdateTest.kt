@@ -4,6 +4,12 @@ import com.sun.net.httpserver.HttpServer
 import java.io.File
 import java.net.InetSocketAddress
 import java.nio.file.Files
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import ru.whensclass.BuildConfig
+import ru.whensclass.data.AppUpdate.Check
 import org.junit.Assert.assertThrows
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -36,8 +42,13 @@ class AppUpdateTest {
             // Тело без длины и без конца: только предел остановит загрузку.
             exchange.sendResponseHeaders(200, 0)
             val chunk = ByteArray(64 * 1024)
-            runCatching { exchange.responseBody.use { out -> repeat(10_000) { out.write(chunk) } } }
-            exchange.close()
+            try {
+                exchange.responseBody.use { out -> repeat(10_000) { out.write(chunk) } }
+            } catch (_: java.io.IOException) {
+                // Клиент разрывает соединение при достижении лимита.
+            } finally {
+                exchange.close()
+            }
         }
         server.createContext("/repos/tomon-one/kogda-para/releases") { exchange ->
             val body = """[
@@ -92,6 +103,46 @@ class AppUpdateTest {
     }
 
     @Test
+    fun apiAndDownloadOriginsAreSeparate() {
+        val origin = "https://api.kogda-para-nsk.ru"
+        val site = "https://kogda-para-nsk.ru"
+        assertEquals(origin, BuildConfig.API_ORIGIN)
+        if (!BuildConfig.DEBUG) assertEquals(origin, BuildConfig.BASE_URL)
+        val production = ScheduleApi(dir, baseUrl = origin)
+        for (apk in listOf("kogda-para-17.apk", "kogda-para-tested-1705.apk")) {
+            assertTrue(production.isOurs("$site/download/$apk"))
+            assertFalse(production.isOurs("$origin/download/$apk"))
+            assertFalse(production.isOurs("$site:444/download/$apk"))
+        }
+        assertTrue(AttestationSession.accepts("$origin/v2/home/demo".toHttpUrl()))
+        for (url in listOf("$site/v2/meta", "$origin:444/v2/meta", "$origin/v1/meta",
+            "$origin/v2/attestation/challenge", "$origin.example/v2/meta", "http://api.kogda-para-nsk.ru/v2/meta")) {
+            assertFalse(url, AttestationSession.accepts(url.toHttpUrl()))
+        }
+    }
+
+    @Test
+    fun allApiRequestsStayOnV2() {
+        val paths = java.util.concurrent.LinkedBlockingQueue<String>()
+        server.createContext("/") { exchange ->
+            paths.add(exchange.requestURI.path)
+            exchange.sendResponseHeaders(404, -1)
+            exchange.close()
+        }
+        val day = java.time.LocalDate.parse("2027-01-11")
+        val tested = ScheduleApi(dir, base, channel = "tested")
+        val requests = listOf<() -> Any?>(
+            api::meta, api::release, tested::release, api::groups, api::teachers,
+            api::retakes, api::exams, { api.rooms(null) }, { api.dayImage("a", day.toString()) },
+            { api.schedule("a") }, { api.teacher("b") }, { api.home("a", false, day, 7) },
+            { api.home("b", true, day, 7) },
+        )
+        for (call in requests) try { assertNull(call()) } catch (failure: HttpFailure) { assertEquals(404, failure.code) }
+        assertEquals(listOf("meta", "app", "app", "groups", "teachers", "retakes", "exams", "rooms",
+            "day-image/a/$day.png", "schedule/a", "teacher/b", "home/a", "home/b").map { "/v2/$it" }, paths.toList())
+    }
+
+    @Test
     fun `качаем только со своего сервера`() {
         assertTrue(api.isOurs("$base/download/kogda-para-2.apk"))
         assertFalse(api.isOurs("https://evil.example/download/kogda-para-2.apk"))
@@ -101,7 +152,7 @@ class AppUpdateTest {
         assertFalse(api.isOurs("https://github.com/someone/else/releases/download/t/kogda-para-2.apk"))
         assertFalse(api.isOurs("http://github.com/tomon-one/kogda-para/releases/download/t/kogda-para-2.apk"))
         // Только файл сборки: не любой путь на своём сервере и в выпусках.
-        assertFalse(api.isOurs("$base/v1/schedule/kogda-para-2.apk"))
+        assertFalse(api.isOurs("$base/v2/schedule/kogda-para-2.apk"))
         assertFalse(api.isOurs("$base/download/other.apk"))
         assertTrue(api.isOurs("$base/download/kogda-para-tested-501.apk"))
         assertFalse(api.isOurs("$base/download/kogda-para-tested.apk"))
@@ -126,11 +177,11 @@ class AppUpdateTest {
 
     @Test
     fun `при сбое основного адреса читается расписание с резервного`() {
-        server.createContext("/v1/schedule/demo") { exchange ->
+        server.createContext("/v2/schedule/demo") { exchange ->
             exchange.sendResponseHeaders(503, -1)
             exchange.close()
         }
-        server.createContext("/reserve/v1/schedule/demo") { exchange ->
+        server.createContext("/reserve/v2/schedule/demo") { exchange ->
             val body = """{"g":"demo","gn":"Демо","gen":"2026-11-28T00:00:00Z"}""".toByteArray()
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
@@ -138,7 +189,7 @@ class AppUpdateTest {
         val backedUp = ScheduleApi(dir, base, fallbackBaseUrl = "$base/reserve")
         assertEquals("Демо", backedUp.schedule("demo").groupName)
 
-        val wrong = server.createContext("/wrong/v1/schedule/demo") { exchange ->
+        val wrong = server.createContext("/wrong/v2/schedule/demo") { exchange ->
             val body = "<html>Страница</html>".toByteArray()
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
@@ -152,6 +203,46 @@ class AppUpdateTest {
     }
 
     @Test
+    fun `экран и фон делят одну проверку и оба получают найденную сборку`() = runBlocking {
+        val cache = AppUpdate.CheckCache()
+        val available = Check.Available(ReleaseDto(42, "test", ""))
+        var calls = 0
+        val answers = listOf(false, true).map { background ->
+            async {
+                cache.get(background = background) {
+                    calls++
+                    yield()
+                    available
+                }
+            }
+        }
+        for (answer in answers) assertEquals(available, answer.await())
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun `фон берёт успешный ответ на пять минут а ручная проверка идёт сразу`() = runBlocking {
+        var now = 0L
+        val cache = AppUpdate.CheckCache { now }
+        cache.get { Check.UpToDate }
+        now = 299_999L
+        assertEquals(Check.UpToDate, cache.get(background = true) { error("Рано") })
+        now++
+        assertEquals(Check.Failed, cache.get(background = true) { Check.Failed })
+        assertEquals(Check.Failed, cache.get { error("Экран помнит ошибку") })
+        assertEquals(Check.UpToDate, cache.get(background = true) { Check.UpToDate })
+        assertEquals(Check.Failed, cache.get(force = true) { Check.Failed })
+        now += 600_000L
+        assertEquals(Check.UpToDate, cache.get { Check.UpToDate })
+        now += 1_799_999L
+        assertEquals(Check.UpToDate, cache.get { error("Рано") })
+        now++
+        assertEquals(Check.Failed, cache.get { Check.Failed })
+        now--
+        assertEquals(Check.UpToDate, cache.get { Check.UpToDate })
+    }
+
+    @Test
     fun `резерв не подменяет ответ о пропавшей группе и канал обновления`() {
         val attempts = java.util.concurrent.atomic.AtomicInteger()
         server.createContext("/reserve/") { exchange ->
@@ -159,7 +250,7 @@ class AppUpdateTest {
             exchange.sendResponseHeaders(500, -1)
             exchange.close()
         }
-        server.createContext("/v1/app") { exchange ->
+        server.createContext("/v2/app") { exchange ->
             exchange.sendResponseHeaders(503, -1)
             exchange.close()
         }

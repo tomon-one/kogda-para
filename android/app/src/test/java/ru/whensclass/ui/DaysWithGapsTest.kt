@@ -13,6 +13,8 @@ import ru.whensclass.data.combineGroups
  * не бывает вовсе, и так же молча пропал бы любой другой день без строки.
  */
 class DaysWithGapsTest {
+    private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
 
     private fun schedule(cov: List<String>, vararg dates: String) = ScheduleDto(
         groupId = "isp-924-1",
@@ -102,8 +104,7 @@ class DaysWithGapsTest {
             {"d":"2026-09-08","l":[{"n":1,"s":"Физика"}],"un":"kept"},
             {"d":"2026-09-09","l":[],"un":"missing"},
             {"d":"2026-09-10","l":[],"un":"вздор"}]}"""
-        val days = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-            .decodeFromString<ScheduleDto>(body).days
+        val days = json.decodeFromString<ScheduleDto>(body).days
         assertEquals(listOf(null, UnreadDay.KEPT, UnreadDay.MISSING, null), days.map { it.unread })
         assertEquals(listOf("Сервер не смог прочитать этот день в таблице: пары — какими были до этого."),
             unreadNotes(days[1]))

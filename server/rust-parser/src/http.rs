@@ -1,28 +1,92 @@
-use crate::api_home::{etag, matches};
+use crate::api_home::{Encoding, etag, matches};
+use crate::http_schedule::{Target, encoding};
 use axum::{
     Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::Response,
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use serde_json::{Value, json};
-use std::{collections::HashMap, io::Write, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::Write,
+    os::unix::fs::MetadataExt,
+    path::{Path as Directory, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+};
 
-pub(crate) struct Config {
-    schedule: crate::http_schedule::Schedule,
-    pub(crate) default_days: u8,
-    groups: crate::http_groups::Groups,
-    subscriptions: crate::push_store::Store,
-    pub(crate) directory: PathBuf,
-    public_key: Option<String>,
-    pub(crate) min_build: i64,
+type FileVersion = (u64, u64, i64, i64);
+pub(crate) struct FileCache<T>(Mutex<Option<(FileVersion, Arc<T>)>>);
+
+impl<T> Default for FileCache<T> {
+    fn default() -> Self {
+        Self(Mutex::new(None))
+    }
 }
 
-fn json_body(status: StatusCode, bytes: Vec<u8>) -> Response {
+impl<T> FileCache<T> {
+    pub(crate) fn last(&self) -> Option<Arc<T>> {
+        self.0.lock().ok()?.as_ref().map(|(_, view)| view.clone())
+    }
+
+    pub(crate) fn snapshot(
+        &self,
+        dir: &Directory,
+        parse: impl Fn(File) -> Option<T>,
+    ) -> Option<Arc<T>> {
+        self.load(dir, &["snapshot.json", "snapshot.prev.json"], parse)
+            .or_else(|| self.last())
+    }
+
+    pub(crate) fn load(
+        &self,
+        dir: &Directory,
+        files: &[&str],
+        parse: impl Fn(File) -> Option<T>,
+    ) -> Option<Arc<T>> {
+        let mut cached = self.0.lock().ok()?;
+        for name in files {
+            // Служба заменяет файл целиком. Версия и содержимое — из одного дескриптора.
+            let Ok(file) = File::open(dir.join(name)) else {
+                continue;
+            };
+            let Ok(info) = file.metadata() else { continue };
+            let key = (info.dev(), info.ino(), info.ctime(), info.ctime_nsec());
+            if let Some((old, view)) = cached.as_ref()
+                && *old == key
+            {
+                return Some(view.clone());
+            }
+            if let Some(value) = parse(file) {
+                let view = Arc::new(value);
+                *cached = Some((key, view.clone()));
+                return Some(view);
+            }
+        }
+        None
+    }
+}
+
+pub(crate) struct Config {
+    pub(crate) schedule: crate::http_schedule::Schedule,
+    pub(crate) default_days: u8,
+    catalogs: crate::http_catalogs::Catalogs,
+    images: Arc<tokio::sync::Mutex<crate::day_image::Cache>>,
+    pub(crate) verifier: Option<crate::attestation::Verifier>,
+    pub(crate) subscriptions: crate::push_store::Store,
+    pub(crate) directory: PathBuf,
+    pub(crate) public_key: Option<String>,
+    pub(crate) sender: Option<crate::push::Sender>,
+    pub(crate) min_build: i64,
+    pub(crate) quiet_groups: crate::Set<String>,
+}
+
+pub(crate) fn json_body(status: StatusCode, bytes: Vec<u8>) -> Response {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
@@ -34,44 +98,67 @@ pub(crate) fn error(status: StatusCode, text: &str) -> Response {
     json_body(status, serde_json::to_vec(&json!({"error":text})).unwrap())
 }
 
-fn answer(headers: &HeaderMap, body: &Value, cache: bool) -> Response {
-    let raw = serde_json::to_vec(&body).unwrap();
-    let tag = etag(&raw);
-    if matches(
-        headers
-            .get(header::IF_NONE_MATCH)
-            .and_then(|h| h.to_str().ok()),
-        &tag,
-    ) {
-        return Response::builder()
-            .status(304)
-            .header(header::ETAG, tag)
-            .body(Body::empty())
-            .unwrap();
-    }
-    let mut builder = Response::builder()
-        .header(header::ETAG, tag)
-        .header(header::CONTENT_TYPE, "application/json; charset=utf-8");
-    if cache {
-        builder = builder.header(header::CACHE_CONTROL, "public, no-cache");
-    }
-    if raw.len() >= 500 {
-        builder = builder.header(header::VARY, "Accept-Encoding");
-        if headers
-            .get(header::ACCEPT_ENCODING)
-            .and_then(|h| h.to_str().ok())
-            .is_some_and(|s| s.contains("gzip"))
-        {
-            let mut codec =
-                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-            codec.write_all(&raw).unwrap();
-            return builder
-                .header(header::CONTENT_ENCODING, "gzip")
-                .body(Body::from(codec.finish().unwrap()))
-                .unwrap();
+pub(crate) struct PreparedJson {
+    raw: Bytes,
+    tag: String,
+    gzip: OnceLock<Bytes>,
+}
+
+impl PreparedJson {
+    pub(crate) fn new(body: &Value) -> Self {
+        let raw = serde_json::to_vec(body).unwrap();
+        Self {
+            tag: etag(&raw),
+            raw: raw.into(),
+            gzip: OnceLock::new(),
         }
     }
-    builder.body(Body::from(raw)).unwrap()
+
+    pub(crate) fn response(&self, headers: &HeaderMap, cache: bool) -> Response {
+        let tag = self.tag.as_str();
+        if matches(
+            headers
+                .get(header::IF_NONE_MATCH)
+                .and_then(|h| h.to_str().ok()),
+            tag,
+        ) {
+            return Response::builder()
+                .status(304)
+                .header(header::ETAG, tag)
+                .body(Body::empty())
+                .unwrap();
+        }
+        let mut builder = Response::builder()
+            .header(header::ETAG, tag)
+            .header(header::CONTENT_TYPE, "application/json; charset=utf-8");
+        if cache {
+            builder = builder.header(header::CACHE_CONTROL, "public, no-cache");
+        }
+        if self.raw.len() >= 500 {
+            builder = builder.header(header::VARY, "Accept-Encoding");
+            if headers
+                .get(header::ACCEPT_ENCODING)
+                .and_then(|h| h.to_str().ok())
+                .is_some_and(|s| matches!(encoding(s), Some(Encoding::Gzip)))
+            {
+                let gzip = self.gzip.get_or_init(|| {
+                    let mut codec =
+                        flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                    codec.write_all(&self.raw).unwrap();
+                    codec.finish().unwrap().into()
+                });
+                return builder
+                    .header(header::CONTENT_ENCODING, "gzip")
+                    .body(Body::from(gzip.clone()))
+                    .unwrap();
+            }
+        }
+        builder.body(Body::from(self.raw.clone())).unwrap()
+    }
+}
+
+pub(crate) fn answer(headers: &HeaderMap, body: &Value, cache: bool) -> Response {
+    PreparedJson::new(body).response(headers, cache)
 }
 
 async fn read(config: &Config, path: &str) -> Option<Value> {
@@ -91,17 +178,77 @@ fn build_refusal(config: &Config, headers: &HeaderMap) -> Option<Response> {
     None
 }
 
-async fn groups(State(config): State<Arc<Config>>, headers: HeaderMap) -> Response {
+async fn catalog(State(config): State<Arc<Config>>, uri: Uri, headers: HeaderMap) -> Response {
     if let Some(response) = build_refusal(&config, &headers) {
         return response;
     }
-    match tokio::task::spawn_blocking(move || config.groups.load(&config.directory)).await {
-        Ok(Ok(body)) => answer(&headers, &body, true),
+    match tokio::task::spawn_blocking(move || {
+        config
+            .catalogs
+            .load(&config.directory, uri.path())
+            .map(|doc| doc.response(&headers, true))
+    })
+    .await
+    {
+        Ok(Some(response)) => response,
         _ => error(
             StatusCode::SERVICE_UNAVAILABLE,
             "расписание ещё не загружено",
         ),
     }
+}
+
+async fn report(
+    State(config): State<Arc<Config>>,
+    uri: Uri,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if uri.path() != "/healthz"
+        && let Some(response) = build_refusal(&config, &headers)
+    {
+        return response;
+    }
+    tokio::task::spawn_blocking(move || {
+        config.schedule.report(
+            &config,
+            uri.path(),
+            query.get("date").map(String::as_str),
+            &headers,
+        )
+    })
+    .await
+    .unwrap_or_else(|_| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "не удалось собрать ответ",
+        )
+    })
+}
+
+async fn day_image(
+    State(config): State<Arc<Config>>,
+    Path((group, file)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    // Одна растеризация за раз, чтобы параллельные запросы укладывались в память службы.
+    let mut images = config.images.clone().lock_owned().await;
+    tokio::task::spawn_blocking(move || {
+        config
+            .schedule
+            .image(&config.directory, group, &file, &headers, &mut images)
+    })
+    .await
+    .unwrap_or_else(|_| error(StatusCode::SERVICE_UNAVAILABLE, "картинка дня недоступна"))
+}
+
+async fn teacher(
+    State(config): State<Arc<Config>>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    schedule_response(config, id, query, headers, Target::Teacher).await
 }
 
 async fn schedule(
@@ -110,7 +257,7 @@ async fn schedule(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    schedule_response(config, group, query, headers, false).await
+    schedule_response(config, group, query, headers, Target::Group).await
 }
 
 async fn home(
@@ -119,7 +266,7 @@ async fn home(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    schedule_response(config, group, query, headers, true).await
+    schedule_response(config, group, query, headers, Target::Home).await
 }
 
 async fn schedule_response(
@@ -127,7 +274,7 @@ async fn schedule_response(
     group: String,
     query: HashMap<String, String>,
     headers: HeaderMap,
-    home: bool,
+    target: Target,
 ) -> Response {
     if let Some(response) = build_refusal(&config, &headers) {
         return response;
@@ -135,7 +282,7 @@ async fn schedule_response(
     tokio::task::spawn_blocking(move || {
         config
             .schedule
-            .response(&config, group, query, headers, home)
+            .response(&config, group, query, headers, target)
     })
     .await
     .unwrap_or_else(|_| {
@@ -144,19 +291,6 @@ async fn schedule_response(
             "не удалось собрать расписание",
         )
     })
-}
-
-async fn retakes(State(config): State<Arc<Config>>, headers: HeaderMap) -> Response {
-    if let Some(response) = build_refusal(&config, &headers) {
-        return response;
-    }
-    match read(&config, "retakes.json").await {
-        Some(body) if body.is_object() => answer(&headers, &body, true),
-        _ => error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "расписание ещё не загружено",
-        ),
-    }
 }
 
 async fn release(
@@ -255,10 +389,21 @@ async fn move_sub(State(config): State<Arc<Config>>, body: axum::body::Bytes) ->
 
 #[tokio::main]
 pub async fn serve(socket: PathBuf, directory: PathBuf) -> std::io::Result<()> {
-    let public_key = std::env::var("WHENSCLASS_VAPID_KEY")
+    let (listener, _path) = crate::service::listener(socket)?;
+    listen(listener, directory, false).await
+}
+
+pub(crate) async fn listen(
+    listener: tokio::net::UnixListener,
+    directory: PathBuf,
+    deliver: bool,
+) -> std::io::Result<()> {
+    let secret = std::env::var("WHENSCLASS_VAPID_KEY")
         .ok()
         .and_then(|s| URL_SAFE_NO_PAD.decode(s.trim().trim_end_matches('=')).ok())
-        .and_then(|b| p256::SecretKey::from_slice(&b).ok())
+        .and_then(|b| p256::SecretKey::from_slice(&b).ok());
+    let public_key = secret
+        .as_ref()
         .map(|k| URL_SAFE_NO_PAD.encode(k.public_key().to_encoded_point(false).as_bytes()));
     let min_build = std::env::var("WHENSCLASS_MIN_BUILD")
         .unwrap_or_else(|_| "0".into())
@@ -270,25 +415,78 @@ pub async fn serve(socket: PathBuf, directory: PathBuf) -> std::io::Result<()> {
         .ok()
         .filter(|n| (1..=14).contains(n))
         .ok_or_else(|| std::io::Error::other("неверный WHENSCLASS_DEFAULT_DAYS"))?;
+    let quiet_groups = serde_json::from_str(
+        &std::env::var("WHENSCLASS_QUIET_GROUPS")
+            .unwrap_or_else(|_| r#"["ld-1126","ld-926-1","pk-926","s-926"]"#.into()),
+    )
+    .map_err(|_| std::io::Error::other("неверный WHENSCLASS_QUIET_GROUPS"))?;
+    let api = Router::new()
+        .route("/schedule/{group}", get(schedule))
+        .route("/day-image/{group}/{file}", get(day_image))
+        .route("/teacher/{id}", get(teacher))
+        .route("/teachers", get(report))
+        .route("/rooms", get(report))
+        .route("/meta", get(report))
+        .route("/app", get(release))
+        .route("/groups", get(catalog))
+        .route("/retakes", get(catalog))
+        .route("/exams", get(catalog))
+        .route("/push/subscribe", post(crate::push::subscribe))
+        .route("/push/key", get(push_key))
+        .route("/push/move", post(move_sub))
+        .route("/push/remove", post(remove));
+    let config = Arc::new(Config {
+        sender: secret
+            .filter(|_| deliver)
+            .map(crate::push::Sender::new)
+            .transpose()?,
+        subscriptions: crate::push_store::Store::default(),
+        catalogs: Default::default(),
+        images: Default::default(),
+        verifier: crate::attestation::Verifier::from_env(),
+        schedule: Default::default(),
+        default_days,
+        directory,
+        public_key,
+        min_build,
+        quiet_groups,
+    });
     let app = Router::new()
-        .route("/v1/schedule/{group}", get(schedule))
-        .route("/v2/home/{group}", get(home))
-        .route("/v1/app", get(release))
-        .route("/v1/groups", get(groups))
-        .route("/v1/retakes", get(retakes))
-        .route("/v1/push/key", get(push_key))
-        .route("/v1/push/move", post(move_sub))
-        .route("/v1/push/remove", post(remove))
+        .route("/healthz", get(report))
+        .route(
+            "/v2/attestation/challenge",
+            post(crate::attestation::challenge),
+        )
+        .route(
+            "/v2/attestation/complete",
+            post(crate::attestation::complete),
+        )
+        .nest("/v1", api.clone())
+        .nest("/v2", api.route("/home/{group}", get(home)))
         .layer(axum::extract::DefaultBodyLimit::max(4096))
-        .with_state(Arc::new(Config {
-            subscriptions: crate::push_store::Store::new(),
-            groups: Default::default(),
+        .with_state(config.clone());
+    let sending = config.sender.is_some();
+    tokio::select! {
+        result=axum::serve(listener,app)=>result,
+        _=crate::push::run(config),if sending=>Err(std::io::Error::other("остановилась служба Web Push"))
+    }
+}
+
+#[cfg(test)]
+impl Config {
+    pub(crate) fn for_push_test(directory: PathBuf) -> Self {
+        Self {
+            sender: None,
+            subscriptions: Default::default(),
+            catalogs: Default::default(),
+            images: Default::default(),
+            verifier: None,
             schedule: Default::default(),
-            default_days,
+            default_days: 3,
             directory,
-            public_key,
-            min_build,
-        }));
-    let listener = tokio::net::UnixListener::bind(socket)?;
-    axum::serve(listener, app).await
+            public_key: Some("test".into()),
+            min_build: 0,
+            quiet_groups: Default::default(),
+        }
+    }
 }

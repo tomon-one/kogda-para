@@ -3,9 +3,32 @@ import { addDays, dayTitle, isDate, weekday, weekStart } from '../time.js';
 import { DAYS, currentLessonNumber, daysWithGaps, freeDay, hasCredit, isNeighbours, startsFreePair, stateDayText } from '../schedule.js';
 import { dayCaption, isCancelled, isOnline, onlineLabel, roomLabel } from '../format.js';
 import { same } from '../group-merge.js';
+import { extraSchedule } from '../repo.js';
+import * as store from '../store.js';
 
-export function groupPicker(own, groups, selected, pick) {
-  var current = groups.find(function (group) { return group.id === selected; });
+/** Пустой id — общий список, без выбора показываем первую доступную группу. */
+export function comparisonView(app, today) {
+  var main = app.saved();
+  if (!main) return null;
+  var groups = app.extras().filter(function (g) { return g.id !== main.g; });
+  if (!groups.length) return null;
+  var pref = store.get('comparison');
+  var selected = pref && pref.right;
+  var group = groups.find(function (g) { return g.id === selected; });
+  if (selected !== '' && !group) group = groups.find(function (g) { return !g.gone; }) || groups[0];
+  var other = group && !group.gone ? extraSchedule(group.id) : null;
+  return {
+    comparison: group ? { main: main, group: group, other: other, days: comparisonDays(main, other, today) } : null,
+    picker: groupPicker(main.gn, groups, group, function (id) {
+      store.set('comparison', { right: id });
+      app.state.comparisonAt = Date.now();
+      app.render();
+    }),
+  };
+}
+
+function groupPicker(own, groups, current, pick) {
+  var selected = current ? current.id : '';
   var label = current ? current.name : 'Общий список';
   var button = h('button', {
     type: 'button', class: 'compare-select', 'aria-haspopup': 'dialog',
@@ -60,7 +83,7 @@ export function comparisonRows(left, right) {
       var first = here[0], second = there[0];
       var shared = here.length === 1 && there.length === 1 && same(first, second) &&
         JSON.stringify(first.t || []) === JSON.stringify(second.t || []) &&
-        first.k === second.k && first.c === second.c && hasCredit(first) === hasCredit(second);
+        first.k === second.k && first.c === second.c;
       return { number: number, left: here, right: there, common: shared ? first : null };
     });
 }
@@ -85,7 +108,7 @@ function status(date, day, entries, schedule, now) {
   return '';
 }
 
-export function comparisonCard(day, now, sources, subject, share, link) {
+export function comparisonCard(day, now, sources, subject, share, link, anthem) {
   var left = lessons(sources.main, day.left);
   var right = lessons(sources.other, day.right);
   var leftStatus = status(day.d, day.left, left, sources.main, now);
@@ -116,6 +139,7 @@ export function comparisonCard(day, now, sources, subject, share, link) {
       return h('div', { class: 'compare-lesson' },
         h('div', { class: isCancelled(entry) ? 'cancelled' : null }, subject(entry)),
         meta ? h('div', { class: 'compare-meta' }, meta) : null,
+        anthem ? anthem(entry, cls === 'compare-right' ? rightBells : leftBells) : null,
         entry.c ? h('div', { class: 'compare-meta' }, entry.c) : null,
         entry.u ? link(entry.u, 'compare:' + day.d + ':' + number + ':' + cls + ':' + i) : null);
     }) : h('span', { class: 'compare-meta' }, empty));
@@ -218,8 +242,8 @@ export function comparisonImage(title, names, table) {
         for (var c = from; c < col; c++) occupied[c] = index + cell.rowSpan;
         var width = positions[col] - positions[from];
         var copy = cell.cloneNode(true);
-        Array.prototype.forEach.call(copy.querySelectorAll('.online-link'), function (link) {
-          link.parentNode.removeChild(link);
+        Array.prototype.forEach.call(copy.querySelectorAll('.online-link, .anthem-mark'), function (node) {
+          node.parentNode.removeChild(node);
         });
         var nodes = copy.querySelectorAll('strong, .compare-lesson > div, .compare-meta');
         var lines = nodes.length ? [] : linesFor(copy.textContent, width, cell.classList.contains('compare-meta'), false, false);

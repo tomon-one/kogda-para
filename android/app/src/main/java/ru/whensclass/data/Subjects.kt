@@ -8,10 +8,10 @@ data class SubjectNames(
     val short: Boolean = false,
     val custom: Map<String, String> = emptyMap(),
 ) {
-    private val bySubject = custom.entries.associate { subjectKey(it.key) to it.value }
+    private val bySubject = custom.takeIf { it.isNotEmpty() }?.entries?.associate { subjectKey(it.key) to it.value }
 
     fun text(lesson: LessonDto): String =
-        (custom[lesson.subject] ?: bySubject[subjectKey(lesson.subject)])?.let(::withoutCredit)
+        (custom[lesson.subject] ?: bySubject?.get(subjectKey(lesson.subject)))?.let(::withoutCredit)
             ?: if (short) lesson.shortSubject?.let(::withCapital) ?: lesson.subject else lesson.subject
 }
 

@@ -8,7 +8,7 @@ from hashlib import blake2b
 from fastapi import Request, Response
 
 from ..config import settings
-from ..service.bells import BELLS
+from ..service.bells import snapshot_bells
 from ..service.notice import read_notice
 from ..service.refresher import state_dir
 from .etag import etag_for, matches
@@ -132,7 +132,7 @@ def home_page(request: Request, subject_id: str, today: dt.date, max_from_days: 
         return _json_response_error(503, "расписание ещё не загружено")
     calendar_at = calendar_stamp(request)
     version = (generated.astimezone(dt.UTC).isoformat(timespec="microseconds"), today.isoformat(),
-               calendar_at, kind, subject_id, BELLS)
+               calendar_at, kind, subject_id, snapshot_bells(snapshot))
     encoded = json.dumps(version, ensure_ascii=False, separators=(",", ":")).encode()
     revision = blake2b(encoded, digest_size=12).hexdigest()
     if "rev" in query and query["rev"] != revision:
@@ -143,7 +143,7 @@ def home_page(request: Request, subject_id: str, today: dt.date, max_from_days: 
             return _json_response_error(503, "расписание ещё не загружено")
         schedule = teacher_answer(
             snapshot, teachers, store.known_teacher, subject_id, start, days,
-            generated, bells=BELLS, today=today, marks=True,
+            generated, bells=snapshot_bells(snapshot), today=today, marks=True,
         )
         if schedule is None:
             return _json_response_error(404, "расписание не найдено")

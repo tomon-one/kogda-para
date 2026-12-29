@@ -1,8 +1,7 @@
 """Разбор ячейки: каждый случай взят из живой таблицы, не выдуман."""
 
 import pytest
-
-from whensclass.parser.cells import parse_lesson
+from conftest import parse_lesson, split_teachers
 
 CASES = [
     # (предмет, аудитория, преподаватель) -> ожидаемые поля
@@ -522,24 +521,11 @@ def test_text_next_to_a_link_is_not_a_room(room, note):
 def test_role_before_a_name_is_dropped_not_the_name():
     """«Куратор Фальконер Квеллкрист Харлановна» — человек, а «Куратор» целиком —
     заглушка."""
-    from whensclass.parser.cells import split_teachers
-
     assert split_teachers("Куратор") == ()
     assert split_teachers("Вакансия (ждём)") == ()
     assert split_teachers("Куратор Фальконер Квеллкрист Харлановна") == ("Фальконер Квеллкрист Харлановна",)
     assert split_teachers("куратор: Фальконер К. Х.") == ("Фальконер К. Х.",)
     assert split_teachers("Кураторова Анна Петровна") == ("Кураторова Анна Петровна",)
-
-
-
-def test_formula_range_pasted_into_cell_is_dropped():
-    from whensclass.parser.cells import normalize
-
-    assert normalize("Ло+K156:N227гистика закупок") == "Логистика закупок"
-    assert normalize("ЛоK156:N227гистика") == "Логистика"
-    # В ссылке и отдельным словом диапазон без плюса не трогаем.
-    assert normalize("https://example.org/j/AB12:CD34x") == "https://example.org/j/AB12:CD34x"
-    assert normalize("Каб. A1:B2") == "Каб. A1:B2"
 
 
 def test_long_run_of_dots_after_cancellation_is_read_quickly():

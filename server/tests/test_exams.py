@@ -44,6 +44,9 @@ def test_exams_endpoint(monkeypatch):
     response = client.get("/v1/exams")
     assert response.json() == source.payload
     assert client.get("/v1/exams", headers={"If-None-Match": response.headers["etag"]}).status_code == 304
+    fresh = client.get("/v2/exams")
+    assert fresh.json() == source.payload
+    assert client.head("/v2/exams", headers={"If-None-Match": response.headers["etag"]}).status_code == 304
 
 
 def test_exam_link_refresh_and_opt_in(tmp_path, monkeypatch):

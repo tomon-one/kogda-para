@@ -8,12 +8,17 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import re
 from datetime import date
 
 from ..domain.models import ChangedAgainstPrevious, Lesson, Snapshot, SourceFormatChanged
-from .cells import FIO_RE
 
 log = logging.getLogger(__name__)
+
+_NAME = r"[А-ЯЁ][а-яё]+"
+FIO_RE = re.compile(
+    rf"{_NAME}(?:-{_NAME})?\s+(?:{_NAME}\s+{_NAME}|[А-ЯЁ]\.\s*[А-ЯЁ]\.?)"
+)
 
 # Сдвиг блока строк, под которым нет повторного заголовка, не видит ни одна
 # сверка колонок: каждая группа молча получает пары соседа. Видно его по

@@ -43,22 +43,23 @@ function mapChars(text, map) {
   return out;
 }
 
-/** Неверная раскладка («bcg» — «исп») и латиница («alag» — «Алагян»); как в ListParts.kt. */
-export function matchesQuery(name, query) {
+/** Раскладку («bcg» — «исп») и латиницу («alag» — «Алагян») разбираем один раз на весь список. */
+export function queryMatcher(query) {
   var wanted = searchKey(query);
-  if (!wanted) return true;
-  var key = searchKey(name);
-  if (key.indexOf(wanted) >= 0) return true;
+  if (!wanted) return function () { return true; };
   // До searchKey: «;», «,» и «[» в раскладке — буквы.
   var swapped = searchKey(mapChars(query.toLowerCase(), function (ch) {
     var i = LAYOUT_FROM.indexOf(ch);
     return i >= 0 ? LAYOUT_TO.charAt(i) : ch;
   }));
-  if (swapped && key.indexOf(swapped) >= 0) return true;
-  var latin = looseLatin(wanted);
-  if (!/[a-z]/.test(latin)) return false;
-  var spelled = mapChars(key, function (ch) { return TRANSLIT.hasOwnProperty(ch) ? TRANSLIT[ch] : ch; });
-  return looseLatin(spelled).indexOf(latin) >= 0;
+  var latin = /[a-z]/.test(wanted) ? looseLatin(wanted) : '';
+  return function (name) {
+    var key = searchKey(name);
+    if (key.indexOf(wanted) >= 0 || (swapped !== wanted && key.indexOf(swapped) >= 0)) return true;
+    if (!latin) return false;
+    var spelled = mapChars(key, function (ch) { return TRANSLIT.hasOwnProperty(ch) ? TRANSLIT[ch] : ch; });
+    return looseLatin(spelled).indexOf(latin) >= 0;
+  };
 }
 
 /** Раздел по первой букве: «Б»; имена с цифры — «0–9»; прочее — «#». */

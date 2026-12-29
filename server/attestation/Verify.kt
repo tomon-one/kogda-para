@@ -3,6 +3,7 @@ package whensclass.attestation
 import com.android.keyattestation.verifier.*
 import com.android.keyattestation.verifier.challengecheckers.ChallengeMatcher
 import com.google.protobuf.ByteString
+import java.security.GeneralSecurityException
 import java.security.PublicKey
 import java.security.Signature
 import java.security.cert.CertificateFactory
@@ -30,27 +31,50 @@ internal fun checkPossession(publicKey: PublicKey, proof: ByteArray, signature: 
         verify(signature)
     }
 
-fun main(args: Array<String>) {
-    require(args.size == 2 && args[1].matches(Regex("[0-9a-f]{64}")))
-    val minimumBuild = when (args[0]) {
+private fun verify(fields: List<String>, signer: ByteString): String {
+    require(fields.size in 6..20)
+    val minimumBuild = when (fields[0]) {
         "ru.whensclass" -> 16
         "ru.whensclass.tested" -> 1613
         else -> error("Неизвестный пакет")
     }
     val expected = AttestationApplicationId(
-        setOf(AttestationPackageInfo(args[0], minimumBuild.toBigInteger())),
-        setOf(ByteString.copyFrom(java.util.HexFormat.of().parseHex(args[1]))))
-    val reader = System.`in`.bufferedReader()
-    fun readBytes() = Base64.getDecoder().decode(requireNotNull(reader.readLine()))
-    val challenge = readBytes()
-    val proof = readBytes()
+        setOf(AttestationPackageInfo(fields[0], minimumBuild.toBigInteger())), setOf(signer))
+    val decoder = Base64.getDecoder()
+    val challenge = decoder.decode(fields[1])
+    val proof = decoder.decode(fields[2])
     require(challenge.size == 32 && proof.size == 32 && !proof.contentEquals(challenge))
-    val signature = readBytes()
+    val signature = decoder.decode(fields[3])
     val factory = CertificateFactory.getInstance("X.509")
-    val chain = reader.lineSequence().take(17).map {
-        factory.generateCertificate(Base64.getDecoder().decode(it).inputStream()) as X509Certificate
-    }.toList()
-    require(chain.size in 2..16)
+    val chain = fields.drop(4).map {
+        factory.generateCertificate(decoder.decode(it).inputStream()) as X509Certificate
+    }
     val key = verifyInstallation(chain, challenge, expected, ::getGoogleRevocationStatusFromWeb) { Instant.now() }
     check(checkPossession(key, proof, signature)) { "Подпись одноразового запроса не совпала" }
+    // Возвращаем именно ключ, подтверждённый верификатором.
+    return Base64.getEncoder().encodeToString(key.encoded)
+}
+
+fun main(args: Array<String>) {
+    require(args.size == 2 && args[1].matches(Regex("[0-9a-f]{64}")))
+    val signer = ByteString.copyFrom(java.util.HexFormat.of().parseHex(args[1]))
+    val reader = System.`in`.bufferedReader()
+    if (args[0] != "--worker") {
+        println(verify(listOf(args[0]) + reader.lineSequence().take(20).toList(), signer))
+        return
+    }
+    for (line in reader.lineSequence()) {
+        val fields = line.split(' ')
+        val result = try {
+            verify(fields, signer)
+        } catch (_: GeneralSecurityException) {
+            "deny"
+        } catch (_: IllegalArgumentException) {
+            "deny"
+        } catch (_: IllegalStateException) {
+            "deny"
+        }
+        println("${fields[1]} $result")
+        System.out.flush()
+    }
 }

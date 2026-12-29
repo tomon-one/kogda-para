@@ -52,33 +52,39 @@ class ScheduleApi(
     private val githubApi: String = GITHUB_API,
     /** «main» — основное приложение, «tested» — сборка для проверки нового (build.gradle.kts). */
     private val channel: String = BuildConfig.CHANNEL,
-    private val fallbackBaseUrl: String? = FALLBACK_API.takeIf { baseUrl.trimEnd('/') == PRIMARY_API },
+    private val fallbackBaseUrl: String? = null,
     context: android.content.Context? = null,
 ) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val attestation = context?.takeIf { !BuildConfig.DEBUG && baseUrl.trimEnd('/') == PRIMARY_API }
-        ?.let { AttestationSession(it, PRIMARY_API) }
+    private val attestation = lazy {
+        context?.takeIf { !BuildConfig.DEBUG && baseUrl.trimEnd('/') == BuildConfig.API_ORIGIN }
+            ?.let { AttestationSession(it) }
+    }
 
-    private val client = OkHttpClient.Builder()
-        .addNetworkInterceptor { chain ->
-            val request = chain.request()
-            val url = request.url
-            val token = if (url.isHttps && url.host == "kogda-para-nsk.ru" && url.port == 443 &&
-                (url.encodedPath.startsWith("/v1/") || url.encodedPath.startsWith("/v2/home/"))
-            ) attestation?.token() else null
-            chain.proceed(if (token == null) request else
-                request.newBuilder().header(AttestationSession.HEADER, token).build())
-        }
-        .cache(Cache(cacheDir.resolve("http"), CACHE_BYTES))
-        // Без явных сроков запрос в плохой сети висит минутами.
-        .connectTimeout(java.time.Duration.ofSeconds(10))
-        .readTimeout(java.time.Duration.ofSeconds(20))
-        .callTimeout(java.time.Duration.ofSeconds(30))
-        .build()
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .followRedirects(false)
+            .addNetworkInterceptor { chain ->
+                val request = chain.request()
+                val signed = if (request.method == "GET" && AttestationSession.accepts(request.url))
+                    attestation.value?.signed(request) else null
+                chain.proceed(signed ?: request)
+            }
+            .cache(Cache(cacheDir.resolve("http"), CACHE_BYTES))
+            // Без явных сроков запрос в плохой сети висит минутами.
+            .connectTimeout(java.time.Duration.ofSeconds(10))
+            .readTimeout(java.time.Duration.ofSeconds(20))
+            .callTimeout(java.time.Duration.ofSeconds(30))
+            .build()
+    }
 
-    fun meta(): MetaDto = get("/v1/meta")
+    internal fun retryAttestationIfDue() {
+        if (attestation.isInitialized()) attestation.value?.renewWhenNeeded(client, retryOnly = true)
+    }
+
+    fun meta(): MetaDto = get("/v2/meta")
 
     internal fun home(id: String, teacher: Boolean, from: java.time.LocalDate, days: Int): HomeAnswer? {
         val kind = if (teacher) "teacher" else "group"
@@ -116,7 +122,7 @@ class ScheduleApi(
     }
 
     fun release(): ReleaseDto =
-        get(if (channel == MAIN) "/v1/app" else "/v1/app?channel=$channel", useFallback = false)
+        get(if (channel == MAIN) "/v2/app" else "/v2/app?channel=$channel", useFallback = false)
 
     /**
      * Самая новая сборка среди выпусков на GitHub; null — ни в одном нет файла. У tested выпусков
@@ -134,25 +140,25 @@ class ScheduleApi(
         }
     }
 
-    fun groups(): GroupsDto = get("/v1/groups")
+    fun groups(): GroupsDto = get("/v2/groups")
 
     // marks=1 — приложение знает пометку непрочитанного дня (docs/api.md).
     fun schedule(groupId: String, from: java.time.LocalDate? = null, days: Int = 7):
         ScheduleDto = get(
-        "/v1/schedule/$groupId?days=$days&marks=1" + (from?.let { "&from=$it" } ?: ""),
+        "/v2/schedule/$groupId?days=$days&marks=1" + (from?.let { "&from=$it" } ?: ""),
     )
 
-    fun teachers(): TeachersDto = get("/v1/teachers")
+    fun teachers(): TeachersDto = get("/v2/teachers")
 
-    fun exams(): ExamsDto = get("/v1/exams")
+    fun exams(): ExamsDto = get("/v2/exams")
 
-    fun retakes(): RetakesDto = get("/v1/retakes")
+    fun retakes(): RetakesDto = get("/v2/retakes")
 
     /**
      * Картинка дня — PNG для отправки в чат (docs/api.md, «Картинка дня»).
      */
     fun dayImage(groupId: String, date: String): ByteArray {
-        val path = "/v1/day-image/$groupId/$date.png"
+        val path = "/v2/day-image/$groupId/$date.png"
         val request = Request.Builder().url(baseUrl.trimEnd('/') + path).build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw HttpFailure(response.code, path)
@@ -161,11 +167,11 @@ class ScheduleApi(
     }
 
     fun rooms(date: String?): RoomsDto =
-        get("/v1/rooms" + (date?.let { "?date=$it" } ?: ""))
+        get("/v2/rooms" + (date?.let { "?date=$it" } ?: ""))
 
     fun teacher(teacherId: String, from: java.time.LocalDate? = null, days: Int = 7):
         ScheduleDto = get(
-        "/v1/teacher/$teacherId?days=$days&marks=1" + (from?.let { "&from=$it" } ?: ""),
+        "/v2/teacher/$teacherId?days=$days&marks=1" + (from?.let { "&from=$it" } ?: ""),
     )
 
     /**
@@ -179,6 +185,8 @@ class ScheduleApi(
         // Свой клиент без кэша и с долгими сроками: сборка на слабой связи идёт дольше, чем позволено обычному запросу.
         val downloader = client.newBuilder()
             .cache(null)
+            .followRedirects(true)
+            .followSslRedirects(false)
             .callTimeout(java.time.Duration.ofMinutes(10))
             .readTimeout(java.time.Duration.ofMinutes(2))
             .build()
@@ -204,15 +212,13 @@ class ScheduleApi(
     }
 
     /**
-     * Свой ли адрес: тот же протокол, хост и порт, что у сервера расписания, или выпуски этого
-     * репозитория на GitHub. Файл обновления качаем только оттуда, не с любого хоста из ответа
-     * /v1/app.
+     * API возвращает ссылку на файл основного сайта или выпуска проекта на GitHub.
      */
     fun isOurs(url: String): Boolean {
         val target = url.toHttpUrlOrNull() ?: return false
-        val base = baseUrl.toHttpUrlOrNull()
+        val base = (if (baseUrl.trimEnd('/') == BuildConfig.API_ORIGIN) DOWNLOAD_SITE else baseUrl).toHttpUrlOrNull()
         // Только файл сборки, а не любой путь: иначе захваченная служба отдала бы APK по адресу
-        // вроде /v1/что-угодно, а /download/ раздаёт nginx из каталога root.
+        // вроде /v2/что-угодно, а /download/ раздаёт nginx из каталога root.
         if (base != null && target.scheme == base.scheme && target.host == base.host && target.port == base.port) {
             return OUR_APK.matches(target.encodedPath)
         }
@@ -221,7 +227,7 @@ class ScheduleApi(
     }
 
     private inline fun <reified T> get(path: String, useFallback: Boolean = true): T {
-        if (useFallback) attestation?.renewWhenNeeded(client)
+        if (useFallback) attestation.value?.renewWhenNeeded(client)
         val failure = try {
             return json.decodeFromString<T>(fetch(baseUrl, path))
         } catch (error: IOException) {
@@ -257,8 +263,7 @@ class ScheduleApi(
 
     private companion object {
         const val CACHE_BYTES = 2L * 1024 * 1024
-        const val PRIMARY_API = "https://kogda-para-nsk.ru"
-        const val FALLBACK_API = "https://tomoncloud.ru"
+        const val DOWNLOAD_SITE = "https://kogda-para-nsk.ru"
         const val GITHUB_API = "https://api.github.com"
         const val REPO = "tomon-one/kogda-para"
         const val MAIN = "main"

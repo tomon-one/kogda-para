@@ -95,7 +95,8 @@ def test_зимние_даты_из_объявления_за_краем_сни�
     assert december["2026-12-28"]["st"] == "session"
     assert december["2026-12-29"]["st"] == "holidays"
     january = days_from(dt.date(2027, 1, 1))
-    assert january["2027-01-11"]["st"] == "holidays"
+    assert january["2027-01-10"]["st"] == "holidays"
+    assert "2027-01-11" not in january
     assert "2027-01-12" not in january
 
 

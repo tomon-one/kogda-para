@@ -4,9 +4,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+private fun matchesQuery(name: String, query: String) = searchQuery(query)(name)
+
 /** Поиск по группам и преподавателям. */
 class SearchTest {
-
     @Test
     fun `дефис и пробел не мешают найти группу`() {
         assertTrue(matchesQuery("ИСП-924/1", "исп 924"))

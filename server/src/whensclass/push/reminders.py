@@ -9,7 +9,8 @@ import logging
 import zoneinfo
 
 from ..config import settings
-from . import changes
+from ..storage.atomic import write_json
+from . import changes, digest
 from .delivery import Job
 from .labels import _cancelled
 from .messages import MAX_LINE, MAX_PAYLOAD, message
@@ -163,6 +164,83 @@ class Reminders:
         if jobs:
             log.info("напоминания переписаны: %d", len(jobs))
             self._dispatch(jobs)
+
+    def _load_reminded(self) -> None:
+        try:
+            data = json.loads(self._reminded_path.read_text("utf-8"))
+            self._reminded_day = str(data["day"])
+            self._reminded = {(str(h), int(n)) for h, n in data["marks"]}
+        except (OSError, ValueError, KeyError, TypeError):
+            self._reminded, self._reminded_day = set(), None
+
+    def _save_reminded(self) -> None:
+        try:
+            write_json(self._reminded_path,
+                       {"day": self._reminded_day, "marks": sorted(self._reminded)})
+        except OSError as exc:
+            log.warning("отметки напоминаний не записались: %s", exc)
+
+    def _load_digest(self) -> None:
+        try:
+            data = json.loads(self._digest_path.read_text("utf-8"))
+            marks = data.get("marks", []) if isinstance(data, dict) else []
+            self._digest_sent = {str(mark) for mark in marks}
+        except (OSError, ValueError, TypeError):
+            self._digest_sent = set()
+
+    def _save_digest(self) -> None:
+        try:
+            write_json(self._digest_path, {"marks": sorted(self._digest_sent)})
+        except OSError as exc:
+            log.warning("отметки вечерней сводки не записались: %s", exc)
+
+    def _digest(self, payload_for, subs, now: dt.datetime, since: dt.datetime,
+                today: dt.date) -> None:
+        """Вечерняя сводка: у кого её минута пришлась на время с прошлого
+        запуска (после перезапуска — тоже) и у кого ещё нет отметки за
+        завтрашний день. Готовое — только когда день прочитан и пары есть."""
+        wanted = [s for s in subs if s.get("digest") and not s.get("gone")]
+        if not wanted:
+            return
+        one_day = dt.timedelta(days=1)
+        payloads: dict[tuple[str, str], dict | None] = {}
+        jobs = []
+        for sub in wanted:
+            minutes = sub["digest"]
+            moment = dt.datetime.combine(today, dt.time(minutes // 60, minutes % 60))
+            if moment > now:
+                moment -= one_day
+            if not since < moment <= now or not digest.evening(moment.date()):
+                continue
+            day = moment.date() + one_day
+            mark = day.isoformat() + "|" + _mark(sub["endpoint"])
+            if mark in self._digest_sent:
+                continue
+            key = (sub["kind"], sub["id"])
+            if key not in payloads:
+                try:
+                    payloads[key] = payload_for(key)
+                except Exception:
+                    log.exception("вечерняя сводка для %s не посчиталась", key[0])
+                    payloads[key] = None
+            pair = digest.text(payloads[key], day, is_today=day == today)
+            if pair is None:
+                continue
+            title, body = pair
+            jobs.append((mark, Job(sub, message(sub, "digest", title, body,
+                                               {"day": day.isoformat()}), 12 * 3600)))
+        if jobs:
+            log.info("вечерняя сводка: %d", len(jobs))
+            sent = set()
+            try:
+                for mark, job in jobs:
+                    self._dispatch([job])
+                    sent.add(mark)
+            finally:
+                if sent:
+                    keep = today.isoformat() + "|"
+                    self._digest_sent = {m for m in self._digest_sent if m >= keep} | sent
+                    self._save_digest()
 
 
 def _reminder(sub: dict, alarm: dict, start: int, end: int) -> dict:

@@ -42,12 +42,11 @@
 <link rel="stylesheet" href="assets/glass.css">
 <link rel="stylesheet" href="assets/vice.css">
 <link rel="stylesheet" href="assets/motion.css">
-<script src="assets/boot.js"></script>
-<script type="module" src="assets/js/main.js"></script>
-<!-- Все модули — сразу, а не по мере импортов: без этого до первого экрана
-     четыре круга по сети. Браузер без modulepreload строки пропустит. -->
+<!-- Зависимости первого экрана можно запросить до запуска boot.js. -->
+<link rel="modulepreload" href="assets/js/main.js">
 <link rel="modulepreload" href="assets/js/time.js">
 <link rel="modulepreload" href="assets/js/format.js">
+<link rel="modulepreload" href="assets/js/group-merge.js">
 <link rel="modulepreload" href="assets/js/schedule.js">
 <link rel="modulepreload" href="assets/js/search.js">
 <link rel="modulepreload" href="assets/js/store.js">
@@ -55,6 +54,7 @@
 <link rel="modulepreload" href="assets/js/catalog.js">
 <link rel="modulepreload" href="assets/js/server.js">
 <link rel="modulepreload" href="assets/js/repo.js">
+<link rel="modulepreload" href="assets/js/push.js">
 <link rel="modulepreload" href="assets/js/version.js">
 <link rel="modulepreload" href="assets/js/state.js">
 <link rel="modulepreload" href="assets/js/render.js">
@@ -62,12 +62,16 @@
 <link rel="modulepreload" href="assets/js/route.js">
 <link rel="modulepreload" href="assets/js/site.js">
 <link rel="modulepreload" href="assets/js/ui/dom.js">
+<link rel="modulepreload" href="assets/js/ui/compare.js">
+<link rel="modulepreload" href="assets/js/ui/week.js">
 <link rel="modulepreload" href="assets/js/ui/days.js">
 <link rel="modulepreload" href="assets/js/ui/lists.js">
 <link rel="modulepreload" href="assets/js/ui/today.js">
 <link rel="modulepreload" href="assets/js/ui/notifications.js">
 <link rel="modulepreload" href="assets/js/ui/settings.js">
 <link rel="modulepreload" href="assets/js/ui/welcome.js">
+<script src="assets/boot.js"></script>
+<script type="module" src="assets/js/main.js"></script>
 </head>
 <body>
 <div id="app"><p class="boot">Загрузка…</p></div>

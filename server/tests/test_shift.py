@@ -15,11 +15,16 @@ import io
 import pytest
 from conftest import FIXTURES, parse_sheet
 from test_invariants import synthetic_sheet
+from test_refresh_failures import TODAY
 
 from whensclass.domain.models import Lesson, SourceFormatChanged
 from whensclass.parser.csv_schedule import FIXTURE
 from whensclass.parser.export import collapse_export, parse_export, read_csv
 from whensclass.parser.shift import check_shift, shift_seed
+from whensclass.parser.teacher_sheet import TeacherPair
+from whensclass.service import refresher as refresher_mod
+from whensclass.service.refresher import Refresher
+from whensclass.storage.snapshot_store import SnapshotStore
 
 # Строки листа с неделей 21–26.09 в версии 18.09 21:20 (как в Sheets).
 NEW_WEEK = (214, 285)
@@ -214,6 +219,105 @@ def _text(rows) -> str:
     buf = io.StringIO()
     csv.writer(buf, lineterminator="\n").writerows(rows)
     return buf.getvalue()
+
+
+def _move_blocks(text, start, width, left=False):
+    rows = read_csv(text)
+    first = next(i for i, row in enumerate(rows) if row and row[0].startswith(TODAY.strftime("%d.%m.%Y")))
+    end = start + 4 * width
+    for row in rows[first:first + 12]:
+        row[start:end] = row[start + 4:end] + [""] * 4 if left else [""] * 4 + row[start:end - 4]
+    return _text(rows)
+
+
+@pytest.mark.parametrize("left", [False, True])
+@pytest.mark.parametrize("start, width, vacant", [
+    (2, 2, False), (14, 2, False), (2, 3, False), (6, 3, False), (10, 3, False), (2, 2, True),
+])
+def test_short_shift_does_not_publish_another_groups_lessons(
+    tmp_path, sheet, sent, fixture_csv, monkeypatch, start, width, vacant, left,
+):
+    store = SnapshotStore(tmp_path)
+    r = Refresher(store, tmp_path)
+    monkeypatch.setattr(refresher_mod, "teacher_evidence", lambda _: lambda day: [])
+    if vacant:
+        sheet["text"] = _move_blocks(fixture_csv, start if left else start + 4, 1)
+    assert r.refresh(today=TODAY)
+    before = store.snapshot
+    end = start + 4 * width
+    sheet["text"] = _move_blocks(fixture_csv, start, width, left)
+    changed = r.refresh(today=TODAY)
+    if width == 3:
+        assert not changed and r.status == "stale" and store.snapshot is before
+        assert "сдвиг колонок" in r.last_error
+    else:
+        assert changed
+        assert store.snapshot.schedule == before.schedule
+        for g in before.groups:
+            assert (TODAY in store.snapshot.unread.get(g.id, {})) == (start <= g.column < end)
+        assert r.refresh(today=TODAY, force=True)
+        assert store.snapshot.schedule == before.schedule
+    sheet["text"] = fixture_csv
+    r.refresh(today=TODAY)
+    assert r.status == "ok" and not store.snapshot.unread
+
+
+@pytest.mark.parametrize("verdict", ["source", "target", "both", "duplicate"])
+def test_short_shift_rechecked_when_only_teacher_sheet_changes(
+    tmp_path, sheet, sent, fixture_csv, monkeypatch, verdict,
+):
+    store = SnapshotStore(tmp_path)
+    r = Refresher(store, tmp_path)
+    records = []
+    monkeypatch.setattr(refresher_mod, "teacher_evidence", lambda _: lambda day: records)
+    monkeypatch.setattr(r, "_look", lambda: None)
+    assert r.refresh(today=TODAY)
+    before = store.snapshot
+    source, target = before.groups[:2]
+    moved = before.schedule[source.id][TODAY]
+    sheet["text"] = _move_blocks(fixture_csv, 2, 2)
+    assert r.refresh(today=TODAY)
+    pending = store.snapshot
+    assert pending.unread
+    for group in ([source, target] if verdict == "both" else [source if verdict == "source" else target]):
+        for lesson in (moved[:1] * 2 if verdict == "duplicate" else moved):
+            records.append(TeacherPair("", TODAY, lesson.number, lesson.subject, "", group.name))
+    r.poll(dt.datetime.combine(TODAY, dt.time(12, 30)))
+    if verdict == "source":
+        assert r.status == "stale" and store.snapshot is pending and "сдвиг колонок" in r.last_error
+        assert not r.refresh(today=TODAY)
+        assert r.status == "stale" and store.snapshot is pending
+    elif verdict == "target":
+        assert r.status == "ok" and not store.snapshot.unread
+        assert store.snapshot.schedule[target.id][TODAY] == moved
+        assert not store.snapshot.schedule[source.id].get(TODAY)
+        assert not r.refresh(today=TODAY)
+    else:
+        assert r.status == "ok" and store.snapshot.unread == pending.unread
+        assert store.snapshot.schedule == before.schedule
+
+
+@pytest.mark.parametrize("start, width", [(2, 2), (14, 2), (2, 3), (6, 3), (10, 3)])
+def test_short_shift_on_first_read_only_isolates_strangers(
+    tmp_path, sheet, sent, fixture_csv, monkeypatch, start, width,
+):
+    store = SnapshotStore(tmp_path)
+    r = Refresher(store, tmp_path)
+    monkeypatch.setattr(refresher_mod, "teacher_evidence", lambda _: lambda day: [])
+    sheet["text"] = _move_blocks(fixture_csv, start, width)
+    assert r.refresh(today=TODAY)
+    first = store.snapshot
+    affected = {g.id for g in first.groups if start <= g.column < start + 4 * width}
+    assert first.unread == {gid: {TODAY: False} for gid in affected}
+    assert all(not first.schedule[gid].get(TODAY) for gid in affected)
+    assert r.refresh(today=TODAY, force=True)
+    assert store.snapshot.unread == first.unread
+    sheet["text"] = fixture_csv
+    assert r.refresh(today=TODAY)
+    assert not store.snapshot.unread
+    for group in first.groups:
+        if group.id not in affected:
+            assert first.schedule[group.id] == store.snapshot.schedule[group.id]
 
 
 def _insert(text: str, first: int, last: int, column: int, width: int) -> str:

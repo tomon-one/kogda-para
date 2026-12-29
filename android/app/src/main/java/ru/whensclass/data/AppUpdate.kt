@@ -1,5 +1,6 @@
 package ru.whensclass.data
 
+import ru.whensclass.bestEffort
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -46,6 +47,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         const val CHECK_EVERY_MILLIS = 30L * 60 * 1000
         /** Не дозвонился — экран спросит снова не раньше чем через столько. */
         const val FAILED_EVERY_MILLIS = 10L * 60 * 1000
+        const val BACKGROUND_EVERY_MILLIS = 5L * 60 * 1000
         /** Фон спрашивает GitHub не чаще раза в шесть часов ([announceIfNew]). */
         const val GITHUB_EVERY_MILLIS = 6L * 60 * 60 * 1000
     }
@@ -60,30 +62,45 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         data object Failed : Check
     }
 
-    /** Последняя проверка — экрана, кнопки или фона: когда и что ответили. */
-    @Volatile private var lastCheck: Pair<Long, Check>? = null
+    // При возврате в приложение экран и фоновое обновление могут стартовать вместе.
+    internal class CheckCache(private val now: () -> Long = System::currentTimeMillis) {
+        private val mutex = Mutex()
+        private var last: Pair<Long, Check>? = null
+
+        suspend fun get(force: Boolean = false, background: Boolean = false, load: suspend () -> Check): Check =
+            mutex.withLock {
+                val cached = last
+                if (!force && cached != null) {
+                    val fresh = when {
+                        background && cached.second == Check.Failed -> 0L
+                        background -> BACKGROUND_EVERY_MILLIS
+                        cached.second == Check.Failed -> FAILED_EVERY_MILLIS
+                        else -> CHECK_EVERY_MILLIS
+                    }
+                    if (now() - cached.first in 0 until fresh) return cached.second
+                }
+                load().also { last = now() to it }
+            }
+    }
+
+    private val checks = CheckCache()
 
     /** Когда экран сам спрашивал GitHub — не чаще раза в полчаса. */
-    @Volatile private var screenGithubAt = 0L
+    private var screenGithubAt = 0L
 
     /**
      * Проверка для экрана: при открытии и возвращении — не чаще [CHECK_EVERY_MILLIS], по
      * уведомлению о версии — всегда. Не пора — прежний ответ.
      */
-    suspend fun checkForScreen(force: Boolean): Check {
+    suspend fun checkForScreen(force: Boolean): Check = checks.get(force = force) {
         val now = System.currentTimeMillis()
-        val cached = lastCheck
-        // Ответ помнится и от кнопки, и от фона: иначе возврат затёр бы найденную ими сборку.
-        // Неудача — десять минут: у GitHub 60 запросов в час на адрес оператора.
-        if (!force && cached != null) {
-            val fresh = if (cached.second == Check.Failed) FAILED_EVERY_MILLIS else CHECK_EVERY_MILLIS
-            if (now - cached.first in 0 until fresh) return cached.second
-        }
         val github = force || now - screenGithubAt !in 0 until CHECK_EVERY_MILLIS
-        return check(github) { screenGithubAt = now }
+        fetch(github) { screenGithubAt = now }
     }
 
-    suspend fun check(github: Boolean = true, askedGithub: () -> Unit = {}): Check = withContext(Dispatchers.IO) {
+    suspend fun check(github: Boolean = true): Check = checks.get(force = true) { fetch(github) {} }
+
+    private suspend fun fetch(github: Boolean, askedGithub: () -> Unit): Check = withContext(Dispatchers.IO) {
         // Сервер не ответил — спросить выпуски на GitHub: починка или новый адрес сервера должны
         // дойти и когда он лежит.
         val release = runCatching { api.release() }.getOrNull()
@@ -92,19 +109,21 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
             release == null -> Check.Failed
             release.versionCode > BuildConfig.VERSION_CODE -> Check.Available(release)
             else -> Check.UpToDate
-        }.also { lastCheck = System.currentTimeMillis() to it }
+        }
     }
 
     /** Сказать о новой сборке, если она вышла (про одну — раз). Зовётся из фонового обновления. */
     suspend fun announceIfNew(store: ScheduleStore) {
         if (!store.notifyUpdatesEnabled()) return
-        // С GitHub из фона — не чаще раза в шесть часов (лимит 60 запросов в час); экран и кнопка — по своим правилам.
-        val now = System.currentTimeMillis()
-        val github = now - store.githubCheckedAt() !in 0 until GITHUB_EVERY_MILLIS
-        var asked = false
-        val release = (check(github) { asked = true } as? Check.Available)?.release
-        if (asked) runCatching { store.setGithubCheckedAt(now) }
-        if (release == null) return
+        val result = checks.get(background = true) {
+            val now = System.currentTimeMillis()
+            val github = now - store.githubCheckedAt() !in 0 until GITHUB_EVERY_MILLIS
+            var asked = false
+            val answer = fetch(github) { asked = true }
+            if (asked) bestEffort("Дата проверки GitHub") { store.setGithubCheckedAt(now) }
+            answer
+        }
+        val release = (result as? Check.Available)?.release ?: return
         if (!shouldAnnounce(release.versionCode, BuildConfig.VERSION_CODE, store.announcedVersion())) return
 
         val shown = Notifications.newVersion(
@@ -241,11 +260,11 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                 val result = Intent(context, InstallResultReceiver::class.java)
                     .putExtra(EXTRA_VERSION, ready.versionCode)
-                runCatching { AppContainer.get(context).store.setInstalling(ready.versionCode) }
+                bestEffort("Номер устанавливаемой сборки") { AppContainer.store(context).setInstalling(ready.versionCode) }
                 session.commit(PendingIntent.getBroadcast(context, id, result, flags).intentSender)
             }
         } catch (error: Exception) {
-            runCatching { installer.abandonSession(id) }
+            bestEffort("Отмена установки") { installer.abandonSession(id) }
             throw error
         }
     }
@@ -399,7 +418,7 @@ class InstallResultReceiver : BroadcastReceiver() {
         val finish = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                runCatching { AppContainer.get(context).store.setLastInstall("сборка $code: $why") }
+                bestEffort("Итог установки") { AppContainer.store(context).setLastInstall("сборка $code: $why") }
             } finally {
                 finish.finish()
             }

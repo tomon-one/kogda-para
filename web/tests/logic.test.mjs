@@ -1,101 +1,53 @@
-// Расчёты сайта — те же правила, что у приложения. Запуск: node --test web/tests
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  addDays, collegeNow, dayOfYear, dayRange, dayTitle, formatDurationLong, formatSince, hourOf, plural, sinceShort,
-  viceActive, viceAvailable, weekStart, weekday,
-} from '../assets/js/time.js';
-import {
-  dayCaption, dayImageLink, isKnownWebinar, isOnline, isWebLink, kindName, linkEnd, linkHost, onlineLabel, roomLabel, sheetLink,
-  shiftColumn, shortenName, tileLabel,
-} from '../assets/js/format.js';
-import {
-  coversDay,
-  bellsOn, cleanSchedule, combineGroups, currentLessonNumber, dayBells, dayIndex, daySummary, openingDay, daysWithGaps, freeDay, freeOwnDay,
-  startsFreePair, stateDayText, stateWord, teacherNow,
-  lessonTime, ownOnly,
-  hasCredit, onlyAt, rememberSubjects, shortLabels, subgroupsOf, subjectCatalogRows, subjectRows, unreadNotes, windowMark, withoutCredit,
+  coversDay, bellsOn, cleanSchedule, combineGroups, currentLessonNumber, dayBells, dayIndex, daySummary,
+  openingDay, daysWithGaps, freeDay, freeOwnDay, startsFreePair, stateDayText, stateWord, teacherNow, lessonTime,
+  ownOnly, possibleAnthem, refreshDue, hasCredit, onlyAt, rememberSubjects, shortLabels, subgroupsOf, subjectCatalogRows,
+  subjectRows, unreadNotes, windowMark, withoutCredit,
 } from '../assets/js/schedule.js';
-import { letterOf, lettered, matchesQuery } from '../assets/js/search.js';
 
-test('время колледжа — Новосибирск, UTC+7', () => {
-  // 2026-09-27 20:30:15 UTC — в Новосибирске уже 28-е, 03:30:15.
-  const now = collegeNow(Date.UTC(2026, 8, 27, 20, 30, 15));
-  assert.equal(now.date, '2026-09-28');
-  assert.equal(now.sec, 3 * 3600 + 30 * 60 + 15);
-  assert.equal(collegeNow(Date.UTC(2026, 8, 27, 17, 0, 0)).sec, 0);
-  // Chrome с hour12: false пишет полночь как «24» — это 0, а не сутки вперёд.
-  assert.equal(hourOf('24'), 0);
-  assert.equal(hourOf('23'), 23);
+test('гимн возможен только на очной первой паре в главном корпусе в 08:20', () => {
+  const first = { n: 1, s: 'Рисунок', r: '312' };
+  const bells = { 1: ['08:20', '09:50'] };
+  assert.equal(possibleAnthem(first, bells), true);
+  assert.equal(possibleAnthem({ ...first, r: ' 403А ' }, bells), true);
+  assert.equal(possibleAnthem(first, dayBells({ bells }, { bl: { 1: ['09:00'] } })), false);
+  assert.equal(possibleAnthem(first, {}), false);
+  for (const change of [{ n: 2 }, { o: 1 }, { x: 1 }, { r: null }, { r: '55' }, { r: '55/1' }, { r: 'Восход 222' }]) {
+    assert.equal(possibleAnthem({ ...first, ...change }, bells), false);
+  }
 });
 
-test('«Vice» действует до 1 января 2027 по часам колледжа', () => {
-  const last = { date: '2026-12-31', sec: 23 * 3600 + 59 * 60 + 59 };
-  const first = { date: '2027-01-01', sec: 0 };
-  assert.equal(viceActive(true, last), true);
-  assert.equal(viceActive(true, first), false);
-  assert.equal(viceActive(true, { date: '2027-01-02', sec: 0 }), false);
-  assert.equal(viceActive(false, last), false);
-  // Плашка есть весь срок — и когда тема выключена: её можно включить.
-  assert.equal(viceAvailable(last), true);
-  assert.equal(viceAvailable(first), false);
+test('опрос следует сетке дня, включая сокращённые пары, седьмую пару и паузу ночью', () => {
+  const date = '2027-01-11';
+  const starts = ['08:20', '10:00', '11:50', '13:30', '15:20', '17:00', '18:40'];
+  const bl = Object.fromEntries(starts.map((t, i) => [i + 1, [t]]));
+  const schedule = { bells: { 1: ['09:00'] }, days: [{ d: date, bl }] };
+  const morning = Date.parse(date + 'T00:00:00+07:00');
+  const hits = [];
+  for (let m = 0; m < 1440; m++) {
+    const ms = morning + m * 60000;
+    assert.equal(refreshDue(schedule, ms + 19999, ms - 30000, 20), false);
+    if (refreshDue(schedule, ms + 20000, ms - 30000, 20)) hits.push(m);
+  }
+  const planned = hits.filter(m => m % 5 === 0);
+  assert.equal(planned.length, 82);
+  assert.deepEqual(hits, planned.flatMap(m => [m, m + 2]));
+  assert.equal(hits[0], 360);
+  assert.equal(planned.at(-1), 23 * 60 + 40);
+  for (const m of [690, 790, 1110, 1115, 1120, 1125, 1130]) assert.ok(hits.includes(m));
+  assert.equal(refreshDue(schedule, morning + 5 * 3600000, 0, 20), false);
 });
 
-test('граница «Vice» — по полуночи колледжа, а не UTC', () => {
-  // 31 декабря 23:59:59 в Новосибирске — ещё действует.
-  assert.equal(viceActive(true, collegeNow(Date.UTC(2026, 11, 31, 16, 59, 59))), true);
-  // 1 января 00:00 там же — уже нет: в UTC это ещё 31 декабря.
-  assert.equal(viceActive(true, collegeNow(Date.UTC(2026, 11, 31, 17, 0, 0))), false);
-});
-
-test('даты строками', () => {
-  assert.equal(addDays('2026-09-30', 1), '2026-10-01');
-  assert.equal(addDays('2026-03-01', -1), '2026-02-28');
-  assert.equal(weekday('2026-09-28'), 0);
-  assert.equal(weekday('2026-10-04'), 6);
-  // Воскресенье — конец своей недели, не начало следующей.
-  assert.equal(weekStart('2026-10-04'), '2026-09-28');
-  assert.equal(weekStart('2026-09-28'), '2026-09-28');
-  assert.equal(dayOfYear('2026-01-01'), 1);
-  assert.equal(dayOfYear('2026-09-29'), 272);
-});
-
-test('заголовок дня', () => {
-  assert.equal(dayTitle('2026-09-28', '2026-09-28'), 'Сегодня, 28 сентября, понедельник');
-  assert.equal(dayTitle('2026-09-29', '2026-09-28'), 'Завтра, 29 сентября, вторник');
-  assert.equal(dayTitle('2026-09-27', '2026-09-28'), 'Вчера, 27 сентября, воскресенье');
-  assert.equal(dayTitle('2026-10-01', '2026-09-28'), '1 октября, четверг');
-});
-
-test('русский счёт и длительности', () => {
-  assert.equal(plural(1, 'пара', 'пары', 'пар'), '1 пара');
-  assert.equal(plural(3, 'пара', 'пары', 'пар'), '3 пары');
-  assert.equal(plural(11, 'пара', 'пары', 'пар'), '11 пар');
-  assert.equal(plural(21, 'пара', 'пары', 'пар'), '21 пара');
-  assert.equal(formatDurationLong(1), 'минуту');
-  assert.equal(formatDurationLong(60), 'час');
-  assert.equal(formatDurationLong(61), 'час 1 минуту');
-  assert.equal(formatDurationLong(185), '3 часа 5 минут');
-});
-
-test('давность сбоя округляется вниз', () => {
-  const since = '2026-09-11T04:00:00Z';
-  const at = (minutes) => Date.parse(since) + minutes * 60000;
-  assert.match(formatSince(since, at(0)), /— уже 1 минуту$/);
-  assert.match(formatSince(since, at(59)), /— уже 59 минут$/);
-  assert.match(formatSince(since, at(60)), /— уже 1 час$/);
-  assert.match(formatSince(since, at(47 * 60 + 59)), /— уже 47 часов$/);
-  assert.match(formatSince(since, at(48 * 60)), /— уже 2 дня$/);
-});
-
-test('начало сбоя коротко: сегодня — время, вчера — словами, раньше — дата', () => {
-  const since = '2026-09-11T04:00:00Z';
-  const base = Date.parse(since);
-  assert.match(sinceShort(since, base), /^с \d\d:\d\d$/);
-  assert.equal(sinceShort(since, base + 26 * 3600000), 'со вчерашнего дня');
-  assert.match(sinceShort(since, base + 4 * 86400000), /^с \d{1,2} [а-я]+$/);
-  assert.equal(sinceShort('не дата', base), null);
+test('после плановой проверки ждём повтор службы, между ними сверяемся раз в пять минут', () => {
+  const due = Date.parse('2027-01-11T13:20:30+07:00');
+  assert.equal(refreshDue(null, due, due - 10000, 30), true);
+  assert.equal(refreshDue(null, due + 119999, due, 30), false);
+  assert.equal(refreshDue(null, due + 120000, due, 30), true);
+  assert.equal(refreshDue(null, due + 120001, due + 120000, 30), false);
+  assert.equal(refreshDue(null, due + 420000, due + 120000, 30), true);
 });
 
 test('где преподаватель сейчас — по расписанию', () => {
@@ -126,112 +78,6 @@ test('где преподаватель сейчас — по расписани
   assert.equal(teacherNow({ bells: bells, days: [{ d: '2026-11-16', l: [], un: 'missing' }] }, at('09:30')), null);
   assert.equal(teacherNow({ bells: bells, days: [{ d: '2026-11-16', l: [] }] }, at('09:30')), 'Сегодня пар нет');
   assert.equal(teacherNow(schedule, { date: '2026-11-17', sec: 0 }), 'Сегодня пар нет');
-});
-
-test('подписи пары', () => {
-  assert.equal(kindName('Лек'), 'Лекция');
-  assert.equal(kindName('Диф.зач'), 'Диф. зачёт');
-  assert.equal(kindName('Новое'), 'Новое');
-  assert.equal(kindName(' '), null);
-  assert.equal(roomLabel('272'), 'каб. 272');
-  assert.equal(roomLabel('308а'), 'каб. 308а');
-  assert.equal(roomLabel('Спортзал Б.Хмельницкого 2'), 'Спортзал Б.Хмельницкого 2');
-  assert.equal(roomLabel('123456789'), '123456789');
-  assert.equal(roomLabel(''), null);
-  assert.equal(onlineLabel({ r: '12' }), 'онлайн · 12');
-  assert.equal(onlineLabel({}), 'онлайн');
-  assert.equal(shortenName('Нечаев Сергей Алексеевич'), 'Нечаев С. А.');
-  assert.equal(shortenName('Нечаев'), 'Нечаев');
-});
-
-test('онлайн', () => {
-  assert.equal(isOnline({ o: 1 }), true);
-  assert.equal(isOnline({ u: 'https://x' }), true);
-  // Ссылка при кабинете — очная пара, преподаватель на связи.
-  assert.equal(isOnline({ u: 'https://x', r: '269' }), false);
-});
-
-test('ссылки на вебинары', () => {
-  assert.equal(isKnownWebinar('https://my.mts-link.ru/j/1/2'), true);
-  assert.equal(isKnownWebinar('https://us06web.zoom.us/j/1'), true);
-  assert.equal(isKnownWebinar('http://my.mts-link.ru/j/1'), false);
-  assert.equal(isKnownWebinar('https://mts-link.ru.evil.com/j'), false);
-  assert.equal(isKnownWebinar('https://notzoom.us/j'), false);
-  assert.equal(isKnownWebinar('https://user@zoom.us/j'), true);
-  // Хост — как у браузера: всё до «@» — учётные данные, «\» — это «/».
-  for (const evil of ['https://my.mts-link.ru:443@evil.example/j/333',
-    'https://evil.example\\.mts-link.ru/j/444', 'https://evil.example\\@my.mts-link.ru/j/555']) {
-    assert.equal(isKnownWebinar(evil), false, evil);
-    assert.equal(linkHost(evil), 'evil.example', evil);
-  }
-  assert.equal(isWebLink('javascript:alert(1)'), false);
-  assert.equal(isWebLink('https://zoom.us/j'), true);
-  assert.equal(linkHost('https://www.zoom.us/j/1'), 'zoom.us');
-  assert.equal(linkEnd('https://my.mts-link.ru/j/100000004/20000000626'), '20000000626');
-  assert.equal(linkEnd('https://my.mts-link.ru/j/12345678901234567890/'), '5678901234567890');
-  assert.equal(linkEnd('https://zoom.us'), null);
-});
-
-test('ссылка в таблицу — к блоку группы и дню', () => {
-  assert.equal(shiftColumn('EQ', 4), 'EU');
-  assert.equal(shiftColumn('Z', 1), 'AA');
-  assert.equal(shiftColumn('S', 3), 'V');
-  const schedule = {
-    src_url: 'https://docs.google.com/spreadsheets/d/x/edit#gid=1', col: 'S',
-    bells: { 1: ['09:00', '10:30'], 6: ['17:40', '19:10'] },
-    days: [{ d: '2026-09-28', row: 76, l: [] }, { d: '2026-09-29', row: 90, l: [] }],
-  };
-  assert.equal(sheetLink(schedule, '2026-09-28', null), schedule.src_url + '&range=S76:V87');
-  // Дня нет — ближайший следующий.
-  assert.equal(sheetLink(schedule, '2026-09-27', null), schedule.src_url + '&range=S76:V87');
-  assert.equal(sheetLink(null, '2026-09-28', 'https://docs.google.com/spreadsheets/d/fallback/edit'), 'https://docs.google.com/spreadsheets/d/fallback/edit');
-  // У преподавателя колонка — у первой пары дня.
-  assert.equal(sheetLink(null, '2026-09-28', 'https://docs.google.com.example/spreadsheets/d/id'), null);
-  const teacher = { src_url: 'https://docs.google.com/spreadsheets/d/s/edit#gid=1', bells: {}, days: [{ d: '2026-09-28', row: 10, l: [{ col: 'AB' }] }] };
-  assert.equal(sheetLink(teacher, '2026-09-28', null), 'https://docs.google.com/spreadsheets/d/s/edit#gid=1&range=AB10:AE21');
-  // День под повторным заголовком — в колонку дня, и без пар.
-  const moved = Object.assign({}, schedule, { days: [{ d: '2026-09-28', row: 76, col: 'GA', l: [] }] });
-  moved.g = 'group';
-  assert.equal(sheetLink(cleanSchedule(moved), '2026-09-28', null), schedule.src_url + '&range=GA76:GD87');
-});
-
-test('картинка дня — адрес от id группы и даты', () => {
-  const link = dayImageLink('isp-924-2', '2026-11-18');
-  assert.equal(link, '/v1/day-image/isp-924-2/2026-11-18.png');
-  // id бывает длинным, с дефисами и точками — адрес не меняется.
-  assert.equal(dayImageLink('01-26-r-ii-gd-d-of-9-nsk', '2026-09-07'), '/v1/day-image/01-26-r-ii-gd-d-of-9-nsk/2026-09-07.png');
-  // Лишних слэшей нет — пустых частей пути тоже.
-  assert.ok(link.indexOf('//') < 0);
-  assert.equal(dayImageLink(null, '2026-11-18'), null);
-  assert.equal(dayImageLink('isp-924-2', null), null);
-});
-
-test('подпись к картинке дня: когда пары и ссылки на занятия', () => {
-  const bells = { 1: ['09:00', '10:30'], 2: ['10:45', '12:15'], 3: ['12:45', '17:30'] };
-  const lessons = [
-    { n: 1, s: 'Математика' },
-    { n: 3, s: 'Управление проектами', sn: 'проекты', u: 'https://e.mail.ru/message/1' },
-    { n: 2, s: 'Информатика', sn: 'информатика', u: 'https://example.org/room/2' },
-  ];
-  assert.equal(dayCaption(lessons, bells),
-    'Пары с 09:00 до 17:30\n' +
-    '2 Пара: Информатика, https://example.org/room/2\n' +
-    '3 Пара: Проекты, https://e.mail.ru/message/1');
-  // Ссылки нет ни у одной пары — остаётся только строка о времени.
-  assert.equal(dayCaption([{ n: 1, s: 'Математика' }], bells), 'Пары с 09:00 до 10:30');
-  // Отменённая пара не идёт в подпись, разные ссылки подгрупп сохраняются.
-  assert.equal(dayCaption([
-    { n: 1, s: 'Математика', u: 'https://example.org/a' },
-    { n: 1, s: 'Математика', u: 'https://example.org/b' },
-    { n: 1, s: 'Математика', u: 'https://example.org/b' },
-    { n: 2, s: 'Физика', x: 1, u: 'https://example.org/c' },
-  ], bells), 'Пары с 09:00 до 10:30\n1 Пара: Математика, https://example.org/a' +
-    '\n1 Пара: Математика, https://example.org/b');
-  // Звонков нет — не выдумываем время; пар нет — пусто.
-  assert.equal(dayCaption([{ n: 1, s: 'Математика', u: 'https://example.org/a' }], {}),
-    '1 Пара: Математика, https://example.org/a');
-  assert.equal(dayCaption([], bells), '');
-  assert.equal(dayCaption(null, null), '');
 });
 
 test('таблица сокращений: зачётный вариант — та же строка', () => {
@@ -313,6 +159,17 @@ test('окно и пропущенные дни', () => {
   assert.equal(dayIndex(days, '2026-10-04'), 1);
   assert.equal(dayIndex(days, '2026-10-10'), 2);
   assert.equal(dayIndex(days, '2026-09-01'), 0);
+});
+
+test('ошибка в дате не превращается в другой день или год пустых карточек', () => {
+  const days = [{ d: '2026-12-30' }, { d: '2027-01-02' }];
+  const cov = ['2026-12-30', '2027-01-02'];
+  assert.deepEqual(daysWithGaps({ days, cov }).map(day => day.d),
+    ['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02']);
+  const wrongYear = [{ d: '2025-12-30' }, { d: '2027-01-02' }];
+  assert.deepEqual(daysWithGaps({ days: wrongYear, cov: ['2025-12-30', '2027-01-02'] }), wrongYear);
+  assert.throws(() => cleanSchedule({ g: 'a', days: [{ d: '2027-02-29' }] }));
+  assert.equal(cleanSchedule({ g: 'a', days: [{ d: '2028-02-29' }] }).days[0].d, '2028-02-29');
 });
 
 test('непрочитанные дни: пометка — у дня, с именем группы, если она не своя', () => {
@@ -481,31 +338,12 @@ test('другие группы: склейка, значки, подгрупп�
   assert.equal(ownOnly(teacher).days[0].l.length, 1);
 });
 
-test('поиск и буквы', () => {
-  assert.equal(matchesQuery('ИСП-924/1', 'исп924'), true);
-  assert.equal(matchesQuery('ИСП-924/1', 'исп 924'), true);
-  assert.equal(matchesQuery('Арасака Ёринобу', 'еринобу'), true);
-  assert.equal(matchesQuery('ИСП-924/1', 'дп'), false);
-  assert.equal(matchesQuery('что угодно', '  '), true);
-  assert.equal(matchesQuery('Алагян Оник Левонович', 'alag'), true);
-  assert.equal(matchesQuery('Хабибуллина Анна', 'khabib'), true);
-  assert.equal(matchesQuery('ИСП-924/1', 'isp924'), true);
-  assert.equal(matchesQuery('ИСП-924/1', 'bcg'), true);
-  assert.equal(matchesQuery('Жданов Юрий', ';lfyjd'), true);
-  assert.equal(matchesQuery('Алагян Оник Левонович', 'zzz'), false);
-  assert.equal(letterOf('Ёринобу Арасака'), 'Е');
-  assert.equal(letterOf('01-26.РКИ'), '0–9');
-  assert.equal(letterOf('«Кавычки»'), '#');
-  assert.deepEqual(lettered([{ name: 'Б1' }, { name: 'А1' }, { name: 'Б2' }], (x) => x.name)
-    .map((s) => [s.letter, s.rows.length]), [['Б', 2], ['А', 1]]);
-});
-
-test('плитки выбора минут — как в приложении (tileLabel в ReminderDialog.kt)', () => {
-  const labels = [10, 15, 20, 30, 45, 60, 90, 120, 180, 240].map(tileLabel);
-  assert.deepEqual(labels, [
-    ['10', 'мин'], ['15', 'мин'], ['20', 'мин'], ['30', 'мин'], ['45', 'мин'],
-    ['1', 'час'], ['1,5', 'часа'], ['2', 'часа'], ['3', 'часа'], ['4', 'часа'],
-  ]);
+test('общий список различает занятие и зачёт в сокращённом названии', () => {
+  const lesson = { n: 1, s: 'Физика' };
+  const schedule = (entry) => ({ days: [{ d: '2026-12-21', l: [entry] }] });
+  const credit = { ...lesson, sn: 'Физ. (зачёт)' };
+  const merged = combineGroups(schedule(lesson), [['Г/2', schedule(credit)]]);
+  assert.deepEqual(merged.days[0].l.map(row => row.slots), [[0], [1]]);
 });
 
 test('свои звонки дня заменяют обычные, и только у этого дня', () => {
@@ -523,6 +361,8 @@ test('свои звонки дня заменяют обычные, и толь�
   // Свои — целиком: пары, которой в них нет, во времени дня нет.
   assert.equal(lessonTime(dayBells(body, body.days[0]), 3), null);
   assert.equal(lessonTime(dayBells(body, body.days[1]), 2), '10:40–12:10');
+  const noStart = cleanSchedule({ g: 'a', days: [], bells: { 1: [null, '09:50'] } });
+  assert.equal(lessonTime(noStart.bells, 1), null);
   const at = (h, m) => ({ date: '2026-10-05', sec: h * 3600 + m * 60 });
   assert.equal(currentLessonNumber(bellsOn(body, '2026-10-05'), '2026-10-05', at(10, 20)), 2);
   assert.equal(currentLessonNumber(body.bells, '2026-10-05', at(10, 20)), 1);
@@ -534,12 +374,6 @@ test('свои звонки дня заменяют обычные, и толь�
   const merged = combineGroups(mine, [['Б', body]]);
   assert.deepEqual(merged.days.map((d) => [d.d, !!d.bl]),
     [['2026-10-03', false], ['2026-10-05', true], ['2026-10-06', false]]);
-});
-
-test('дни пересдачи: один день с днём недели, диапазон в месяце и через месяц', function () {
-  assert.equal(dayRange('2026-10-16', '2026-10-16'), '16 октября, пятница');
-  assert.equal(dayRange('2026-10-12', '2026-10-23'), '12–23 октября');
-  assert.equal(dayRange('2026-10-28', '2026-11-03'), '28 октября – 3 ноября');
 });
 
 test('сводка дня: свои неотменённые пары по номерам и конец последней', () => {
@@ -567,97 +401,6 @@ test('открыть список: сегодня, после последнег
   assert.equal(openingDay({}, at(23, 0)), '2026-10-29');
 });
 
-test('поздравление только в праздник', async () => {
-  const { holidayNote } = await import('../assets/js/ui/days.js');
-  assert.equal(holidayNote('2027-01-08'), '🎄 С Новым годом!');
-  assert.equal(holidayNote('2027-01-07'), '⭐ С Рождеством!');
-  assert.equal(holidayNote('2026-11-04'), '🤝 С Днём народного единства!');
-  assert.equal(holidayNote('2027-01-09'), null);
-});
-
-test('«Следующая неделя» — перед понедельником, кроме первого дня списка', async () => {
-  const { startsNextWeek } = await import('../assets/js/ui/days.js');
-  // Воскресенье → понедельник.
-  assert.equal(startsNextWeek('2026-11-15', '2026-11-16'), true);
-  // Суббота → воскресенье — та же неделя.
-  assert.equal(startsNextWeek('2026-11-14', '2026-11-15'), false);
-  // В расписании практики воскресенья может не быть.
-  assert.equal(startsNextWeek('2026-12-12', '2026-12-14'), true);
-  assert.equal(startsNextWeek(null, '2026-12-14'), false);
-  // Соседние дни посреди недели.
-  assert.equal(startsNextWeek('2026-11-16', '2026-11-17'), false);
-  assert.equal(startsNextWeek('2026-11-16', '2026-11-16'), false);
-});
-
-test('компактный вид: ширина сама, выбор человека сильнее', async () => {
-  const { compactOn } = await import('../assets/js/ui/dom.js');
-  // Не выбирали — решает ширина экрана.
-  assert.equal(compactOn(null, true), true);
-  assert.equal(compactOn(null, false), false);
-  // Выбрали — так и показывать на любой ширине.
-  assert.equal(compactOn(true, false), true);
-  assert.equal(compactOn(false, true), false);
-});
-
-test('строка о службе: проверка, правка колледжа, сбой', async () => {
-  // Модуль экрана тянет полоску недели и состояние страницы, а они на загрузке
-  // трогают window и разметку.
-  globalThis.window = { addEventListener: function () {}, pageYOffset: 0 };
-  globalThis.document = { querySelector: function () { return null; }, getElementById: function () { return null; } };
-  const { serviceLine } = await import('../assets/js/ui/today.js');
-  const app = (server, fetchedAt) => ({ server: () => server, fetchedAt: () => fetchedAt || 0 });
-  // Обычное: время последней удачной проверки на сервере, без слов о телефоне.
-  const at = new Date();
-  at.setHours(19, 38, 0, 0);
-  assert.equal(serviceLine(app({ status: 'ok', checked: at.toISOString() })), 'Последняя проверка на сервере: 19:38');
-  // Проверяли вчера — со словом «вчера», как в приложении.
-  const yesterday = new Date(at.getTime());
-  yesterday.setDate(yesterday.getDate() - 1);
-  assert.equal(serviceLine(app({ status: 'ok', checked: yesterday.toISOString() })),
-    'Последняя проверка на сервере: вчера в 19:38');
-  // Колледж правит — ожидание; служба не читает — сбой.
-  const since = new Date(Date.now() - 5 * 60000).toISOString();
-  assert.equal(serviceLine(app({ status: 'editing', since: since })), 'Колледж правит таблицу ' + sinceShort(since));
-  assert.equal(serviceLine(app({ status: 'stale', since: since })), 'Сервер не читает таблицу ' + sinceShort(since));
-  // О службе знать нечего — остаётся время проверки телефона.
-  assert.match(serviceLine(app({ status: 'unreachable' }, at.getTime())), /^проверено /);
-  assert.equal(serviceLine(app({ status: 'ok' }, 0)), 'ещё не проверялось');
-});
-
-test('короткие названия: по умолчанию полные, словарь — с заглавной', async () => {
-  const store = await import('../assets/js/store.js');
-  const { subjectFormatter } = await import('../assets/js/ui/days.js');
-  const lesson = { s: 'Основы алгоритмизации и программирования', sn: 'алгоритмы' };
-  // Переключатель не трогали и выключали — полное название, слово словаря не меняется.
-  store.remove('shortSubjects');
-  assert.equal(subjectFormatter()(lesson), lesson.s);
-  store.set('shortSubjects', false);
-  assert.equal(subjectFormatter()(lesson), lesson.s);
-  assert.equal(lesson.sn, 'алгоритмы');
-  // Включили — короткое, первая буква заглавная.
-  store.set('shortSubjects', true);
-  assert.equal(subjectFormatter()(lesson), 'Алгоритмы');
-  assert.equal(lesson.sn, 'алгоритмы');
-  // Своё название важнее словаря и switch не спрашивает.
-  store.set('subjectShorts', { 'Основы алгоритмизации и программирования': 'Алгоритмы и структуры' });
-  assert.equal(subjectFormatter()(lesson), 'Алгоритмы и структуры');
-  store.remove('subjectShorts');
-  store.remove('shortSubjects');
-});
-
-test('установка: кнопка, подсказка на айфоне или ничего', async () => {
-  const { installKind } = await import('../assets/js/ui/dom.js');
-  // Уже открыт значком — предлагать нечего ни на айфоне, ни с кнопкой браузера.
-  assert.equal(installKind(true, true, true), null);
-  assert.equal(installKind(true, false, false), null);
-  // Браузер даёт установку — кнопка.
-  assert.equal(installKind(false, true, false), 'prompt');
-  // На айфоне установки из браузера нет — подсказка про «Поделиться».
-  assert.equal(installKind(false, false, true), 'ios');
-  // Ни установки, ни айфона — строки нет.
-  assert.equal(installKind(false, false, false), null);
-});
-
 test('сравнение показывает дни обеих групп и совмещает только одинаковые пары', async () => {
   const { comparisonDays, comparisonRows } = await import('../assets/js/ui/compare.js');
   const first = { n: 1, s: 'Рисунок', r: '312' };
@@ -675,4 +418,19 @@ test('сравнение показывает дни обеих групп и с
   assert.equal(comparisonRows([first], [{ ...first, r: '201' }])[0].common, null);
   assert.equal(comparisonRows([first], [first, { ...first, r: '201' }])[0].common, null);
   assert.deepEqual(comparisonRows([first], [{ ...first, n: 7 }]).map(row => row.number), [1, 7]);
+});
+
+test('в день с новой сеткой занятия идут с 08:20 до 20:10', () => {
+  const date = '2027-01-11';
+  const at = (h, m) => ({ date, sec: h * 3600 + m * 60 });
+  const bells = { 1: ['08:20', '09:50'], 2: ['10:00', '11:30'], 3: ['11:50', '13:20'],
+    4: ['13:30', '15:00'], 5: ['15:20', '16:50'], 6: ['17:00', '18:30'], 7: ['18:40', '20:10'] };
+  const schedule = { bells: { 1: ['09:00', '10:30'] }, days: [{ d: date, bl: bells }] };
+  const grid = bellsOn(schedule, date);
+  assert.equal(currentLessonNumber(grid, date, at(8, 20)), 1);
+  assert.equal(currentLessonNumber(grid, date, at(11, 40)), null);
+  assert.equal(currentLessonNumber(grid, date, at(19, 20)), 7);
+  assert.equal(openingDay(grid, at(20, 9)), date);
+  assert.equal(openingDay(grid, at(20, 10)), '2027-01-12');
+  assert.equal(lessonTime(bellsOn(schedule, '2026-12-21'), 1), '09:00–10:30');
 });

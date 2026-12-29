@@ -5,20 +5,21 @@
 с текстом ошибки рядом. Из архива делаются фикстуры и прогон истории:
 «поправили разборщик — не перестал ли он принимать вчерашний лист».
 
-Копия ~90 КБ в gzip; версий за день бывает десяток. Старше 90 дней — удаляем.
+Срок хранения — 90 дней. Принятый и отвергнутый листы сохраняются отдельно.
 """
 
 from __future__ import annotations
 
 import datetime as dt
-import gzip
+import json
 import logging
+import os
 import pathlib
-import time
+
+from ..parser import native
+from ..service.clock import RefreshTimeout
 
 log = logging.getLogger(__name__)
-
-KEEP_DAYS = 90
 
 
 def archive(
@@ -30,55 +31,32 @@ def archive(
     now: dt.datetime | None = None,
 ) -> pathlib.Path | None:
     """Кладёт лист в архив, если такого содержимого там ещё нет."""
+    # Не кодируем весь лист и не запускаем процесс ради уже записанной версии.
+    # Окончательная проверка перед записью остаётся у Rust.
+    gid = gid or "no-gid"
+    root = state_dir / "history"
+    folder = root / gid
+    ending = f"-{digest[:8]}{'-rejected' if rejected is not None else ''}.csv.gz"
     try:
-        folder = state_dir / "history" / (gid or "no-gid")
-        folder.mkdir(parents=True, exist_ok=True)
-        short = digest[:8]
-        if rejected is not None and any(folder.glob(f"*-{short}-rejected.csv.gz")):
-            # Тот же текст уже отвергнут — новости нет: сбой длится днями,
-            # а заходов по полсотни в сутки.
-            return None
-        # Для принятого — точное имя без хвоста: шаблон с «*» совпал бы и с
-        # отвергнутой копией того же текста, и лист, принятый после отказа,
-        # в архив не попал бы.
-        if rejected is None and any(folder.glob(f"*-{short}.csv.gz")):
-            return None
-        stamp = (now or dt.datetime.now()).strftime("%Y-%m-%d-%H%M")
-        suffix = "-rejected" if rejected is not None else ""
-        path = folder / f"{stamp}-{short}{suffix}.csv.gz"
-        if path.exists():
-            return path
-        # Сначала причина, потом сам лист — через временное имя: на полном
-        # диске обрезанный .csv.gz под окончательным именем отсёк бы как дубль
-        # повтор той же версии, и она пропала бы из архива навсегда.
-        note = path.with_suffix("").with_suffix(".txt")
-        part = path.with_name(path.name + ".part")
-        try:
-            if rejected is not None:
-                note.write_text(rejected + "\n", "utf-8")
-            part.write_bytes(gzip.compress(text.encode("utf-8")))
-            part.replace(path)
-        except OSError:
-            for leftover in (part, note):
-                leftover.unlink(missing_ok=True)
-            raise
-        _prune(folder.parent)
-        return path
-    except OSError as exc:
+        if gid != ".." and folder.name == gid and not root.is_symlink() and not folder.is_symlink():
+            with os.scandir(folder) as files:
+                if any(f.name.endswith(ending) and f.is_file(follow_symlinks=False) for f in files):
+                    return None
+    except OSError:
+        pass  # Новый каталог создаётся при записи.
+    csv = text.encode()
+    header = {
+        "size": len(csv),
+        "gid": gid, "digest": digest, "rejected": rejected,
+        "stamp": (now or dt.datetime.now()).strftime("%Y-%m-%d-%H%M"),
+    }
+    # Отдельная первая строка оставляет сам CSV без перекодирования в JSON.
+    data = json.dumps(header).encode() + b"\n" + csv
+    del csv
+    try:
+        run = native._run(native.BINARY, ["--archive", state_dir], data)
+        path = json.loads(run.stdout)
+        return pathlib.Path(path) if path else None
+    except (native.ParserUnavailable, RefreshTimeout, ValueError) as exc:
         log.warning("архив листа не записался: %s", exc)
         return None
-
-
-def _prune(root: pathlib.Path) -> None:
-    """Удаляет старше KEEP_DAYS во всех каталогах архива, а не только в текущем:
-    в каталоги прежних листов уже не пишут, и иначе их никто не почистит."""
-    deadline = time.time() - KEEP_DAYS * 86400
-    for folder in root.iterdir():
-        if not folder.is_dir():
-            continue
-        for path in folder.iterdir():
-            try:
-                if path.is_file() and path.stat().st_mtime < deadline:
-                    path.unlink()
-            except OSError:
-                pass

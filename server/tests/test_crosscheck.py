@@ -173,7 +173,7 @@ def test_google_asking_to_slow_down_skips_the_check(tmp_path, monkeypatch):
     """После 429 большие листы преподавателей не выгружаются: им отдана бы доля расписания."""
     import time
 
-    monkeypatch.setattr(crosscheck_service.gsheets, "_last_429", time.monotonic())
+    monkeypatch.setattr(crosscheck_service.gsheets, "_pause_until", time.monotonic() + 1800)
     read = []
     snap = _snapshot([Lesson(number=2, subject="История")])
     _run(tmp_path, monkeypatch, snap, lambda gid, title=None: read.append(gid) or SHEET, [])
@@ -271,3 +271,16 @@ def test_teacher_evidence_uses_dates_inside_sheets_and_caches_week(monkeypatch):
     assert len(evidence(MON)) == 2
     assert len(evidence(TUE)) == 1
     assert queried == [old, current]
+
+
+def test_identical_copies_are_counted_once_and_conflicts_are_ignored(monkeypatch):
+    from whensclass.sources.gsheets import SheetInfo
+
+    title = "расписание преподавателей 19.10-24.10"
+    monkeypatch.setattr(crosscheck_service.sheet_index, "list_sheets",
+                        lambda **_: [SheetInfo(title, "1"), SheetInfo(title, "2")])
+    monkeypatch.setattr(crosscheck_service.gsheets, "fetch_sheet_csv",
+                        lambda gid, _: SHEET if gid == "1" else SHEET.replace("Химия", "Право"))
+    evidence = crosscheck_service.teacher_evidence(MON)
+    assert evidence(MON) == []
+    assert len(evidence(TUE)) == 1

@@ -26,7 +26,6 @@ from .api.home import accepted_encoding
 from .api.routes import router
 from .config import settings
 from .push.service import Push, load_vapid
-from .service.bells import BELLS
 from .service.calendar import CalendarSource
 from .service.crosscheck import CrossCheck
 from .service.exams import ExamsSource
@@ -38,16 +37,13 @@ from .vk.bot import VkBot
 log = logging.getLogger(__name__)
 
 
-def before_each_lesson(minutes: int) -> list[tuple[str, tuple[int, int]]]:
-    """Во сколько обновляться перед каждой парой: за `minutes` до звонка."""
-    out: list[tuple[str, tuple[int, int]]] = []
-    for number, (start, _) in sorted(BELLS.items()):
-        hour, minute = (int(x) for x in start.split(":"))
-        total = hour * 60 + minute - minutes
-        if total < 0:
-            continue
-        out.append((number, (total // 60, total % 60)))
-    return out
+def on_start(scheduler, refresh, zone, first, last, seconds):
+    """Перезапуск ночью не должен будить проверку таблицы."""
+    def run():
+        if first <= dt.datetime.now(zone).hour <= last:
+            refresh()
+
+    scheduler.add_job(run, "date", run_date=dt.datetime.now(zone) + dt.timedelta(seconds=seconds))
 
 
 def schedule_calendar(scheduler: BackgroundScheduler, calendar: CalendarSource,
@@ -72,8 +68,7 @@ def schedule_calendar(scheduler: BackgroundScheduler, calendar: CalendarSource,
         max_instances=1,
         coalesce=True,
     )
-    scheduler.add_job(calendar.refresh, "date",
-                      run_date=dt.datetime.now(zone) + dt.timedelta(seconds=45))
+    on_start(scheduler, calendar.refresh, zone, first, last, 45)
 
 
 def build_state(directory) -> tuple[SnapshotStore, Refresher, Push]:
@@ -151,57 +146,32 @@ async def lifespan(app: FastAPI):
         return CronTrigger(timezone=zone, **fields)
 
     first, last = settings.active_hours
+    # Один и тот же запуск обслуживает старт, слежку за листами и повтор.
+    # max_instances действует на задачу целиком, даже если разбор затянулся.
     scheduler.add_job(
-        refresher.refresh,
-        cron(hour=f"{first}-{last}", minute=f"*/{settings.refresh_minutes}"),
+        refresher.poll,
+        cron(hour=f"{first}-{last}", minute="*"),
         id="refresh",
+        next_run_time=dt.datetime.now(zone) + dt.timedelta(seconds=1),
         max_instances=1,
         coalesce=True,
+        misfire_grace_time=30,
     )
-    # Ночью ищем лист заново: как раз тогда появляется следующая половина месяца.
-    scheduler.add_job(
-        lambda: refresher.refresh(force=True),
-        cron(hour=3, minute=30),
-        id="reindex",
-    )
-
-    # И между делом поглядываем, не появился ли лист новее. Ночного поиска
-    # мало: неделю выкладывают среди дня, а узнать об этом лучше в тот же
-    # час — переход между листами это самое опасное место в службе.
-    scheduler.add_job(
-        refresher.look_for_new_sheet,
-        cron(hour=f"{first}-{last}", minute="*/30"),
-        id="watch-sheets",
-        max_instances=1,
-        coalesce=True,
-    )
-
-    # Отдельный заход перед каждой парой: расписание правят и за десять минут
-    # до звонка, а как раз в этот момент в него и смотрят.
-    for number, moment in before_each_lesson(settings.refresh_before_lesson_minutes):
-        scheduler.add_job(
-            refresher.refresh,
-            cron(hour=moment[0], minute=moment[1]),
-            id=f"before-lesson-{number}",
-            max_instances=1,
-            coalesce=True,
-        )
     # Напоминания о паре для сайта: раз в минуту, в начале минуты. Там же —
     # тревога о службах рассылки и пропавшие группы подписчиков (только при
     # ok: на отвергнутом листе «группы нет» было бы неправдой).
+    def remind():
+        snapshot, _, teachers = store.read_view(include_teachers=bool(push.count()))
+        push.remind(snapshot, teachers, fresh=refresher.status == "ok")
+
     scheduler.add_job(
-        lambda: push.remind(store.snapshot, store.teachers if push.count() else None,
-                            fresh=refresher.status == "ok"),
+        remind,
         cron(minute="*", second=2),
         id="push-remind",
         max_instances=1,
         coalesce=True,
     )
     scheduler.start()
-
-    # Первый заход сразу, чтобы сервис не стоял пустым до ближайшего часа.
-    scheduler.add_job(refresher.refresh, "date",
-                      run_date=dt.datetime.now(zone) + dt.timedelta(seconds=1))
 
     # Лист пересдач меняется редко: раз в час хватает, а лишние запросы к
     # Google приближают его отказ «429» и для расписания.
@@ -212,12 +182,11 @@ async def lifespan(app: FastAPI):
         max_instances=1,
         coalesce=True,
     )
-    scheduler.add_job(retakes.refresh, "date",
-                      run_date=dt.datetime.now(zone) + dt.timedelta(seconds=30))
+    on_start(scheduler, retakes.refresh, zone, first, last, 30)
 
     scheduler.add_job(exams.refresh, cron(hour=f"{first}-{last}", minute=12),
                       id="exams", max_instances=1, coalesce=True)
-    scheduler.add_job(exams.refresh, "date", run_date=dt.datetime.now(zone) + dt.timedelta(seconds=35))
+    on_start(scheduler, exams.refresh, zone, first, last, 35)
 
     # Календарный график меняется редко: раз в сутки утром, раз при старте и
     # повтор каждый час, пока не прочитается: каждая лишняя выгрузка листа

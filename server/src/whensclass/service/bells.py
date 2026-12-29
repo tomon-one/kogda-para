@@ -2,8 +2,8 @@
 
 Обычная сетка — здесь, а не в приложении: поправить время на сервере — правка
 и выкладка службы, а обновление APK у всех одногруппников — история на неделю.
-Сетка — с официальной картинки колледжа. После правки службу перезапускает
-выкладка: заходы «за 8 минут до пары» планируются при запуске.
+Сетка — с официальной картинки колледжа. Планировщик учитывает время из снимка
+при каждой проверке.
 
 День со своими звонками (сокращённые пары перед праздником) колледж пишет в
 листе: время под номером каждой пары. Разбор кладёт его в снимок, а отсюда
@@ -12,19 +12,28 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
+from pathlib import Path
 
 from ..domain.models import Snapshot
 
-# Номер пары -> ["начало", "конец"] в местном времени, 24 часа.
-BELLS: dict[str, list[str]] = {
-    "1": ["09:00", "10:30"],
-    "2": ["10:40", "12:10"],
-    "3": ["12:30", "14:00"],
-    "4": ["14:20", "15:50"],
-    "5": ["16:00", "17:30"],
-    "6": ["17:40", "19:10"],
-}
+# Эту же сетку и границы сессии Rust включает в бинарник при сборке.
+_TABLE = json.loads((Path(__file__).parents[1] / "domain/timetable.json").read_text("utf-8"))
+BELLS: dict[str, list[str]] = _TABLE["bells"]
+NEW_BELLS_FROM = date.fromisoformat(_TABLE["new_bells_from"])
+NEW_BELLS: dict[str, list[str]] = _TABLE["new_bells"]
+WINTER_SESSION_START = date.fromisoformat(_TABLE["session_start"])
+WINTER_SESSION_END = date.fromisoformat(_TABLE["session_end"])
+WINTER_BREAK_END = date.fromisoformat(_TABLE["break_end"])
+
+
+def bells_on(day: date) -> dict[str, list[str]]:
+    return NEW_BELLS if day >= NEW_BELLS_FROM else BELLS
+
+
+def snapshot_bells(snapshot: Snapshot) -> dict[str, list[str]]:
+    return bells_on(min(snapshot.dates, default=date.min))
 
 
 def own_bells(
@@ -35,8 +44,8 @@ def own_bells(
     Сетка дня целая — время каждой пары, что стоит в листе в этот день: она
     заменяет обычную, а не дополняет её.
     """
-    usual = BELLS if usual is None else usual
-    grid = snapshot.bells.get(day)
+    usual = bells_on(day) if usual is None else usual
+    grid = snapshot.bells.get(day, bells_on(day))
     if not grid or all(usual.get(number) == span for number, span in grid.items()):
         return None
     return grid

@@ -12,20 +12,15 @@ import ru.whensclass.data.ScheduleStore
 class AppContainer(context: Context) {
     private val app = context.applicationContext
     val store = ScheduleStore(app)
-    private val api = ScheduleApi(app.cacheDir, context = app)
-    val repository = ScheduleRepository(app, api, store)
-    val updates = AppUpdate(app, api)
+    private val api by lazy { ScheduleApi(app.cacheDir, context = app) }
+    val repository by lazy { ScheduleRepository(app, api, store) }
+    val updates by lazy { AppUpdate(app, api) }
 
     companion object {
         /** Короткий путь к хранилищу для виджетов. */
         fun store(context: Context): ScheduleStore = get(context).store
 
-        @Volatile
-        private var instance: AppContainer? = null
-
         fun get(context: Context): AppContainer =
-            instance ?: synchronized(this) {
-                instance ?: AppContainer(context).also { instance = it }
-            }
+            (context.applicationContext as WhensClassApp).container
     }
 }

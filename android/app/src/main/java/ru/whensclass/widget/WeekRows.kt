@@ -37,6 +37,7 @@ import ru.whensclass.data.LessonDto
 @Composable
 internal fun Week(
     days: List<DayDto>,
+    all: List<WeekDay>,
     bells: Map<String, List<String>>,
     now: LocalDateTime,
     colors: Palette,
@@ -47,8 +48,6 @@ internal fun Week(
     subjects: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
 ) {
     val today = now.toLocalDate()
-    // Ключ и по дате: через полночь тот же список дней делится на прожитые и предстоящие заново.
-    val all = remember(days, today) { weekDays(days, today) }
     val current = currentLessonNumber(
         all.firstOrNull { it.isToday }?.ownBells?.takeIf { it.isNotEmpty() } ?: bells, today, now,
     )
@@ -76,7 +75,7 @@ internal fun Week(
                     DayTitle(day, colors)
                     if (day.lessons.isEmpty()) {
                         val freePairStart = ru.whensclass.ui.startsFreePair(day.date.toString(), days)
-                        EmptyLine(day.date, colors, day.absent, day.unread != null, teacher, freePairStart, day.state)
+                        EmptyLine(day.date, now, colors, day.absent, day.unread != null, teacher, freePairStart, day.state)
                     } else {
                         // Заголовок дня занял одного ребёнка. С другими группами пар бывает больше
                         // девяти — последняя строка говорит, сколько не поместилось.
@@ -245,7 +244,7 @@ private fun span(day: WeekDay, bells: Map<String, List<String>>): String? {
 
 @Composable
 private fun EmptyLine(
-    date: LocalDate, colors: Palette, absent: Boolean = false, unread: Boolean = false,
+    date: LocalDate, now: LocalDateTime, colors: Palette, absent: Boolean = false, unread: Boolean = false,
     teacher: Boolean = false, freePairStart: Boolean = false,
     /** Календарный график: с ним день не «пустой», а сессия, каникулы или практика. */
     state: ru.whensclass.data.DayState? = null,
@@ -258,7 +257,7 @@ private fun EmptyLine(
             unread -> "сервер не прочитал день"
             state != null -> ru.whensclass.ui.stateWord(state)
             absent -> "выходной"
-            else -> ru.whensclass.ui.freeDay(date.toString(), teacher, freePairStart, now = collegeNow())
+            else -> ru.whensclass.ui.freeDay(date.toString(), teacher, freePairStart, now = now)
                 .replaceFirstChar { it.lowercase() }
         },
         maxLines = 1,

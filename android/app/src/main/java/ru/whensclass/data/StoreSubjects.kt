@@ -32,9 +32,7 @@ internal fun ScheduleStore.subjectCatalogFlow(): Flow<SubjectCatalog> = context.
         }
     }
     // Сразу после обновления источник ещё можно восстановить по сохранённым снимкам.
-    val main = prefs[KEY_SCHEDULE]?.let {
-        runCatching { json.decodeFromString<ScheduleDto>(it) }.getOrNull()
-    }
+    val main = readSchedule(prefs[KEY_SCHEDULE])
     val extras = if (teacher) emptyList() else decodeExtraSchedules(prefs[KEY_EXTRA_SCHEDULES]).values
     val current = listOfNotNull(main) + extras
     val history = rememberSubjectSources(readSubjectSources(prefs), current)

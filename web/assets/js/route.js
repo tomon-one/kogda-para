@@ -4,10 +4,10 @@ import * as repo from './repo.js';
 import * as store from './store.js';
 import { closeDialog } from './ui/dom.js';
 import { MAX_GROUPS } from './schedule.js';
-import { state, nav, app, OPENING, isSection, tabOrder } from './state.js';
+import { state, nav, app, OPENING, isSection, tabOrder, routeNeedsLists } from './state.js';
 import { render, scrollAnchor } from './render.js';
 import { topDay } from './ui/week.js';
-import { emptyList, loadLists, loadOther } from './data.js';
+import { loadLists, loadOther } from './data.js';
 
 /** Адрес, присланный человеку без своего выбора: открыть его после выбора. */
 var pendingRoute = null;
@@ -50,7 +50,7 @@ function decodeURIComponentSafe(text) {
   try { return decodeURIComponent(text); } catch (e) { return text; }
 }
 
-export function go(path, replace) {
+function setPath(path, replace) {
   var hash = path ? '#' + path : '';
   var url = location.pathname + location.search + hash;
   // Присланный адрес едет вместе с экраном выбора (приветствие → выбор, свой
@@ -58,7 +58,18 @@ export function go(path, replace) {
   var pending = /^pick/.test(path || '') && history.state ? history.state.pending : undefined;
   if (replace) history.replaceState({ steps: stepsNow(), pending: pending }, '', url);
   else history.pushState({ steps: stepsNow() + 1 }, '', url);
+}
+
+export function go(path, replace) {
+  setPath(path, replace);
   onRoute();
+}
+
+/** У открытого расписания в истории нужен список для кнопки «Назад». */
+export function openTab(path) {
+  var slash = path.indexOf('/');
+  if (slash > 0) setPath(path.slice(0, slash));
+  go(path);
 }
 
 /** Шаг назад по истории сайта; дальше первого — на своё расписание. */
@@ -83,11 +94,6 @@ export function home() {
     pendingRoute = null;
     go(target || '', true);
   }
-}
-
-export function routeNeedsLists(route) {
-  return route.screen === 'pick' || route.screen === 'settings' ||
-    route.kind === 'groups' || route.kind === 'teachers' || route.kind === 'retakes';
 }
 
 export function onRoute() {
@@ -147,12 +153,12 @@ export function onRoute() {
   }
   // Возврат на вкладку — к пролистанному дню открытого на ней.
   if (route.id && enteredList && state.restoreTop) state.wanted = state.restoreTop;
-  if (route.id) state.restoreTop = null;
-  if (route.id) loadOther(route.kind, route.id);
-  // Экран выбора — всегда за свежими (ответ по ETag, без изменений — пустой):
-  // после «Выбрать заново» в старом списке нет новой группы.
-  if (route.screen === 'pick') loadLists(true);
-  else if (routeNeedsLists(route)) loadLists(emptyList(state.groups) || emptyList(state.teachers));
+  if (route.id) {
+    state.restoreTop = null;
+    loadOther(route.kind, route.id);
+  }
+  // Приветствие уже запросило списки. При перевыборе нужен свежий список.
+  if (routeNeedsLists(route)) loadLists(route.screen === 'pick' && !!chosen);
   closeDialog();
   render(true);
 }

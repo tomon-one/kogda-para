@@ -26,6 +26,10 @@ def a1_column(column: int) -> str:
     return letters
 
 
+class SheetNotFound(LookupError):
+    """Поиск или сверка не нашли лист на нужный день."""
+
+
 class SourceFormatChanged(Exception):
     """Таблица перестала соответствовать разобранному формату.
 

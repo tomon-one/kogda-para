@@ -61,8 +61,12 @@ private fun ShareDialog(onDismiss: () -> Unit) {
                             val intent = Intent(Intent.ACTION_SEND)
                                 .setType("text/plain")
                                 .putExtra(Intent.EXTRA_TEXT, "«Когда пара?» — расписание НГОК: $SITE")
-                            runCatching { context.startActivity(Intent.createChooser(intent, null)) }
-                            onDismiss()
+                            try {
+                                context.startActivity(Intent.createChooser(intent, null))
+                                onDismiss()
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                copyToClipboard(context, "Сайт «Когда пара?»", SITE)
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Отправить") }

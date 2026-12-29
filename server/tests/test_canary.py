@@ -4,12 +4,16 @@
 import datetime as dt
 import importlib.util
 import pathlib
+import time
 
 import pytest
 
 from whensclass.config import settings
-from whensclass.parser.csv_schedule import FIXTURE
-from whensclass.service import alerts
+from whensclass.domain.models import SheetPlace
+from whensclass.parser.csv_schedule import FIXTURE, Limits
+from whensclass.parser.native import parse_group_sheet
+from whensclass.service import alerts, clock
+from whensclass.storage.snapshot_store import SnapshotStore
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -35,6 +39,49 @@ def canary(monkeypatch, tmp_path, fixture_csv):
     return module, sent
 
 
+def test_canary_observes_pause_from_service(canary, monkeypatch, tmp_path):
+    module, sent = canary
+    (tmp_path / "sheets-pause.json").write_text(str(time.time_ns() // 1_000_000 + 60_000))
+    monkeypatch.setattr(settings, "state_dir", str(tmp_path / "other"))
+    monkeypatch.setattr(module, "check_sheet", lambda *_: pytest.fail("ещё действует пауза"))
+    assert module.main() == 0 and sent == []
+
+
+def test_canary_reuses_csv_selected_by_search(canary, monkeypatch, fixture_csv):
+    module, _ = canary
+
+    def resolve(today, state, *, deep, downloaded):
+        downloaded["1"] = fixture_csv
+        return "лист", "1"
+
+    monkeypatch.setattr(module, "_today", lambda: dt.date(2026, 9, 8))
+    monkeypatch.setattr(module.sheet_index, "resolve_for", resolve)
+    monkeypatch.setattr(module.gsheets, "fetch_sheet_csv", lambda **kw: pytest.fail("повторная загрузка"))
+    assert module.main() == 0
+
+
+def test_search_and_final_parse_share_one_budget(canary, monkeypatch, fixture_csv, capsys):
+    module, sent = canary
+    elapsed = 0
+    monkeypatch.setattr(clock, "monotonic", lambda: elapsed)
+    monkeypatch.setattr(module, "_today", lambda: dt.date(2026, 9, 8))
+
+    def resolve(*args, **kwargs):
+        nonlocal elapsed
+        elapsed += clock.REFRESH_SECONDS - 1
+        return "лист", "1"
+
+    def fetch(**kwargs):
+        nonlocal elapsed
+        elapsed += 2
+        return fixture_csv
+
+    monkeypatch.setattr(module.sheet_index, "resolve_for", resolve)
+    monkeypatch.setattr(module.gsheets, "fetch_sheet_csv", fetch)
+    assert module.main() == 2 and sent == [("canary-fetch", False)]
+    assert "не успели проверить расписание" in capsys.readouterr().out
+
+
 def test_holidays_are_one_quiet_note_not_a_daily_alarm(canary, monkeypatch):
     """Лист кончился 12.09, а сегодня 01.10 — каникулы: код 0 и тихая
     тревога, а не звонок каждое утро и failed юнита."""
@@ -51,12 +98,13 @@ def test_school_day_past_the_sheet_is_still_an_alarm(canary, monkeypatch):
     assert sent == [("canary-coverage", False)]
 
 
-def test_limits_come_from_the_service_settings(canary, monkeypatch):
+def test_limits_come_from_the_service_settings(canary, monkeypatch, tmp_path):
     """Пороги — те же, что у службы, а не зашитые FULL_SHEET: рычаги настроек
     должны доходить и до канарейки."""
     module, sent = canary
     monkeypatch.setattr(module, "_today", lambda: dt.date(2026, 9, 8))
     assert module.main() == 0 and sent == []
+    assert not SnapshotStore(tmp_path).path.exists()
 
 
 def test_certificate_close_to_expiry_is_an_alarm(canary, monkeypatch):
@@ -106,21 +154,64 @@ def test_closed_table_during_the_search_is_an_alarm_not_a_crash(canary, monkeypa
     assert sent == [("canary-closed", False)]
 
 
-@pytest.mark.parametrize("sheets, dropped", [(1, False), (2, True)])
-def test_one_sheet_against_a_two_sheet_snapshot_is_not_a_cut_day(canary, monkeypatch, tmp_path,
-                                                                  fixture_csv, sheets, dropped):
-    """Снимок службы из двух листов, канарейка читает один: пустые у неё дни
-    следующего листа — не вырезанный день, как у службы при выпавшем листе."""
-    from whensclass.parser.export import parse_csv
-    from whensclass.storage.snapshot_store import SnapshotStore
+def test_unfinished_future_sheet_is_still_a_format_alarm(canary, monkeypatch, capsys):
+    module, sent = canary
+    monkeypatch.setattr(module, "_today", lambda: dt.date(2026, 9, 1))
+    monkeypatch.setattr(module, "_limits", lambda: Limits(3, 2, 1000))
+    assert module.main() == 2
+    assert sent == [("canary-format", False)]
+    assert "ожидал не меньше 1000" in capsys.readouterr().out
 
-    module, _sent = canary
+
+@pytest.mark.parametrize("erased, status, alarm, reason", [
+    ("ГД-1125", 2, "canary-format", "пропало имя группы ГД-1125"),
+    ("03.09.2026", 0, None, "ВНИМАНИЕ: не прочитан день"),
+    (None, 1, "canary-coverage", "вне листа"),
+])
+def test_canary_compares_without_publishing(
+    canary, monkeypatch, tmp_path, fixture_csv, capsys, erased, status, alarm, reason,
+):
+    from test_refresh_failures import weeks_later
+
+    module, sent = canary
     monkeypatch.setattr(module, "_today", lambda: dt.date(2026, 9, 8))
-    snapshot = parse_csv(fixture_csv, "лист", FIXTURE)
-    snapshot.sheet_columns = {str(i): {} for i in range(sheets)}
+    store = SnapshotStore(tmp_path)
+    snapshot = parse_group_sheet(fixture_csv, "лист", "1", FIXTURE)
+    store.put(snapshot, dt.datetime(2026, 9, 8, tzinfo=dt.UTC))
+    before = store.path.read_bytes()
+    text = fixture_csv.replace(erased, "") if erased else weeks_later(fixture_csv, 2)
+    monkeypatch.setattr(module.gsheets, "fetch_sheet_csv", lambda **kw: text)
+    assert module.main() == status
+    assert reason in capsys.readouterr().out
+    assert sent == ([(alarm, False)] if alarm else [])
+    assert store.path.read_bytes() == before and not store.previous.exists()
+
+
+@pytest.mark.parametrize("sheets, gid, shifted, reason", [
+    (1, "2", False, "пропали все пары"),
+    (2, "2", False, None),
+    (2, "1", False, "пропали все пары"),
+    (1, "1", True, "сдвиг колонок"),
+])
+def test_canary_checks_the_day_against_the_sheet_it_came_from(
+    canary, monkeypatch, tmp_path, capsys, sheets, gid, shifted, reason,
+):
+    """Пустой каркас дат следующего листа допустим, очистка своего дня — нет."""
+    module, sent = canary
+    monkeypatch.setattr(module, "_today", lambda: dt.date(2026, 9, 8))
+    header = ",," + ",".join(f"Дисциплина Преподаватель Г-{i},,,Ауд." for i in range(20))
+    blocks = [f",Физика,,,{i + 101}" for i in range(20)]
+    lessons = "".join(blocks)
+    sheet = f"{header}\n08.09.2026,1{lessons}\n,\n09.09.2026,1"
+    snapshot = parse_group_sheet(sheet + lessons + "\n,\n", "лист", gid, FIXTURE)
+    if sheets == 2:
+        snapshot.sheet_columns = {i: snapshot.sheet_columns[gid] for i in ("1", "2")}
+        snapshot.places[snapshot.dates[0]] = SheetPlace("1", 2)
     SnapshotStore(tmp_path).put(snapshot, dt.datetime(2026, 9, 8, tzinfo=dt.UTC))
-    seen = []
-    monkeypatch.setattr(module, "_check_days_emptied",
-                        lambda previous, current, today, dropped=False: seen.append(dropped))
-    assert module.main() == 0
-    assert seen == [dropped]
+    cells = "".join(blocks[1:]) if shifted else ""
+    monkeypatch.setattr(module.gsheets, "fetch_sheet_csv", lambda **kw: sheet + cells + "\n,\n")
+    if reason is None:
+        assert module.main() == 0 and sent == []
+    else:
+        assert module.main() == 2 and sent == [("canary-format", False)]
+        assert reason in capsys.readouterr().out

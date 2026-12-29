@@ -6,6 +6,7 @@
 // (ключ push) и уходит службе вместе с адресом подписки.
 
 import * as store from './store.js';
+import { apiFetch } from './api.js';
 import { isIos, standalone } from './ui/dom.js';
 
 var KEY = 'push';
@@ -18,7 +19,7 @@ var KEY_CHECK_MS = 60 * 60 * 1000;
 
 export var REMIND_CHOICES = [10, 15, 20, 30, 45, 60, 90, 120, 180, 240];
 
-export function PushError(reason) {
+function PushError(reason) {
   this.name = 'PushError';
   this.reason = reason;
   this.message = reason;
@@ -45,8 +46,7 @@ function webView() {
 export function blocker() {
   if (isIos() && !standalone()) return 'home';
   // Сайт раздают ссылкой из Telegram: встроенному просмотрщику — свой ответ.
-  if (!supported() && webView()) return 'webview';
-  if (!supported()) return 'unsupported';
+  if (!supported()) return webView() ? 'webview' : 'unsupported';
   if (Notification.permission === 'denied') return 'denied';
   return null;
 }
@@ -69,15 +69,10 @@ export function enabled() {
   return c.changes || c.remind > 0 || c.digest > 0;
 }
 
-export function extraGoneEnabled() {
-  var saved = store.get(KEY);
-  return !!(saved && saved.extraGone);
-}
-
 /** Границы вечерней сводки — те же, что у службы (push/digest.py). */
 export var DIGEST_MIN = 16 * 60;
 export var DIGEST_MAX = 23 * 60 + 59;
-export var DIGEST_DEFAULT = 20 * 60;
+var DIGEST_DEFAULT = 20 * 60;
 
 /** Во сколько приходит сводка, если её включают впервые; выключение помнит выбор. */
 export function lastDigest() {
@@ -130,13 +125,13 @@ function withTimeout(promise) {
 }
 
 function request(path, body) {
-  var init = { cache: 'no-cache', credentials: 'omit' };
+  var init = { credentials: 'omit' };
   if (body) {
     init.method = 'POST';
     init.headers = { 'Content-Type': 'application/json' };
     init.body = JSON.stringify(body);
   }
-  return withTimeout(fetch(path, init).then(function (response) {
+  return withTimeout(apiFetch(path, init).then(function (response) {
     // 429 — лимит nginx на адрес, который делит вся группа: «подождите», а не
     // «сервер не принял».
     if (response.status === 429) throw new PushError('busy');
@@ -152,7 +147,7 @@ function askPermission() {
   if (Notification.permission === 'granted') return Promise.resolve('granted');
   return new Promise(function (resolve) {
     var result = Notification.requestPermission(resolve);
-    if (result && typeof result.then === 'function') result.then(resolve);
+    if (result && typeof result.then === 'function') result.then(resolve, function () { resolve('denied'); });
   });
 }
 
@@ -171,8 +166,21 @@ export function ownRegistration() {
 function worker() {
   return ownRegistration().then(function (registration) {
     return registration || navigator.serviceWorker.register('sw.js');
-  }).then(function () {
-    return withTimeout(navigator.serviceWorker.ready);
+  }).then(function (registration) {
+    if (registration.active) return registration;
+    // ready мог исполниться для корня. Ждём установки именно своего воркера.
+    var pending = registration.installing || registration.waiting;
+    if (!pending) throw new PushError('off');
+    return withTimeout(new Promise(function (resolve, reject) {
+      function check() {
+        if (pending.state === 'activated') resolve(registration);
+        else if (pending.state === 'redundant') reject(new PushError('off'));
+        else return;
+        pending.removeEventListener('statechange', check);
+      }
+      pending.addEventListener('statechange', check);
+      check();
+    }));
   });
 }
 
@@ -188,11 +196,10 @@ function keyBytes(text) {
  * Подписка браузера под нынешний ключ службы. Ключ сменился — прежняя
  * подписка бесполезна: служба рассылки её отвергнет.
  */
-function subscription(registration) {
-  return request('/v1/push/key').then(function (body) {
+function subscription(registration, checkedKey) {
+  return (checkedKey ? Promise.resolve(checkedKey) : request('/v2/push/key')).then(function (body) {
     var key = body.key;
     var extraGone = body.extraGone === true;
-    store.set('pushKeyAt', Date.now());
     var saved = store.get(KEY);
     return registration.pushManager.getSubscription().then(function (current) {
       if (current && saved && saved.key && saved.key !== key) {
@@ -243,13 +250,15 @@ export function update(next, who) {
   return settle(next, serial(function () { return subscribe(next, who, permission); }));
 }
 
-function subscribe(next, who, permission) {
+function subscribe(next, who, permission, checkedKey) {
   return permission.then(function (answer) {
     if (answer !== 'granted') throw new PushError('denied');
     return worker();
-  }).then(subscription).then(function (found) {
+  }).then(function (registration) {
+    return subscription(registration, checkedKey);
+  }).then(function (found) {
     var json = found.sub.toJSON();
-    return request('/v1/push/subscribe', {
+    return request('/v2/push/subscribe', {
       endpoint: json.endpoint,
       keys: json.keys,
       kind: who.kind,
@@ -260,6 +269,7 @@ function subscribe(next, who, permission) {
       digest: next.digest || 0,
       site: store.CHANNEL,
     }).then(function () {
+      store.set('pushKeyAt', Date.now());
       store.set(KEY, {
         changes: !!next.changes, remind: next.remind || 0, last: next.remind || lastRemind(),
         digest: next.digest || 0, lastDigest: next.digest || lastDigest(),
@@ -293,7 +303,7 @@ export function disable() {
       // Сначала служба, потом браузер: отписанный браузер служба и так узнает
       // по ответу 410, но не сразу. Не дошло (нет сети, 429) — повторить при
       // следующем открытии: обещано «выключите — запись сотрётся».
-      return request('/v1/push/remove', { endpoint: endpoint }).then(function () {
+      return request('/v2/push/remove', { endpoint: endpoint }).then(function () {
         store.remove(REMOVE_KEY);
       }, function () {
         store.set(REMOVE_KEY, endpoint);
@@ -309,7 +319,7 @@ function retryRemove() {
     if (endpoint) store.remove(REMOVE_KEY);
     return Promise.resolve();
   }
-  return request('/v1/push/remove', { endpoint: endpoint }).then(function () {
+  return request('/v2/push/remove', { endpoint: endpoint }).then(function () {
     store.remove(REMOVE_KEY);
   }, function () { /* в другой раз */ });
 }
@@ -331,37 +341,32 @@ export function behind(who) {
  * 'failed' — не вышло (страница повторит).
  */
 export function sync(who) {
-  return serial(function () { return syncSubscription(who); });
+  // Задержавшаяся отписка не должна стереть повторную подписку на тот же адрес.
+  return serial(function () {
+    return retryRemove().then(function () { return syncSubscription(who); });
+  });
 }
 
 function syncSubscription(who) {
-  retryRemove();
   var saved = store.get(KEY);
-  if (!saved || !enabled() || !who) return Promise.resolve(false);
-  if (blocker()) return Promise.resolve(false);
-  if (Notification.permission !== 'granted') return Promise.resolve(false);
-  // Прежние подписки не знали сайта — переслать сразу.
-  var moved = saved.site !== store.CHANNEL || selectionDiffers(saved, who);
-  var due = moved || Date.now() - (saved.sent || 0) >= RESYNC_MS;
+  if (!saved || !enabled() || !who || blocker() || Notification.permission !== 'granted') return false;
+  function resend(checkedKey) {
+    return subscribe(choice(), who, Promise.resolve(Notification.permission), checkedKey)
+      .then(function () { return true; }, function () { return 'failed'; });
+  }
+  if (saved.site !== store.CHANNEL || selectionDiffers(saved, who) || !saved.key ||
+      Date.now() - (saved.sent || 0) >= RESYNC_MS) return resend();
   // Браузер сменил подписку сам, а перенос у службы не вышел (прежней записи
   // уже не было) — адрес не тот, что записан: переслать сразу.
-  var changed = ownRegistration().then(function (registration) {
+  return ownRegistration().then(function (registration) {
     return registration ? registration.pushManager.getSubscription() : null;
   }).then(function (sub) {
-    return !sub || !saved.endpoint || sub.endpoint !== saved.endpoint;
-  }, function () { return false; });
-  // При смене ключа или появлении поддержки дополнительных групп обновляем
-  // подписку сразу, не дожидаясь суточной пересылки.
-  var rekeyed = changed.then(function (differs) {
-    if (due || differs || !saved.key || Date.now() - (store.get('pushKeyAt') || 0) < KEY_CHECK_MS) return differs;
-    return request('/v1/push/key').then(function (body) {
+    if (!sub || !saved.endpoint || sub.endpoint !== saved.endpoint) return resend();
+    if (Date.now() - (store.get('pushKeyAt') || 0) < KEY_CHECK_MS) return false;
+    return request('/v2/push/key').then(function (body) {
+      if (body.key !== saved.key || (body.extraGone === true) !== !!saved.extraGone) return resend(body);
       store.set('pushKeyAt', Date.now());
-      return body.key !== saved.key || (body.extraGone === true) !== !!saved.extraGone;
+      return false;
     }, function () { return false; });
-  });
-  return rekeyed.then(function (differs) {
-    if (!due && !differs) return false;
-    return subscribe(choice(), who, Promise.resolve(Notification.permission))
-      .then(function () { return true; }, function () { return 'failed'; });
-  });
+  }, function () { return 'failed'; });
 }

@@ -5,13 +5,18 @@ export var root = document.getElementById('app');
 
 export var OPENING = 'opening';
 
-/** Разделы второго ряда вкладок, по порядку: у каждого свой адрес (#retakes). */
-export var SECTIONS = ['retakes', 'rooms', 'exams'];
+// У двух графиков одна вкладка, но свои адреса для ссылок и уведомлений.
+var SECTIONS = ['retakes', 'rooms', 'exams'];
 
 export function isSection(kind) { return SECTIONS.indexOf(kind) >= 0; }
 
 /** Порядок верхних вкладок: у преподавателя его раздел первым. */
 export function tabOrder(teacherMode) { return teacherMode ? ['teachers', 'students'] : ['students', 'teachers']; }
+
+export function routeNeedsLists(route) {
+  return route.screen === 'pick' || route.screen === 'settings' ||
+    route.kind === 'groups' || route.kind === 'teachers' || route.kind === 'retakes';
+}
 
 export var state = {
   refreshing: false,
@@ -19,9 +24,10 @@ export var state = {
   refreshFailed: false,
   groups: null,
   teachers: null,
-  /** Лист пересдач (ответ /v1/retakes); null — грузится, 'failed' — не загрузился. */
+  /** Лист пересдач (ответ /v2/retakes); null — грузится, 'failed' — не загрузился. */
   retakes: null,
-  /** Аудитории по дню: ответ /v1/rooms, 'failed' — не загрузились, 'missing' — дня в листе нет. */
+  exams: null,
+  /** Аудитории по дню: ответ /v2/rooms, 'failed' — не загрузились, 'missing' — дня в листе нет. */
   rooms: {},
   roomsUi: null,
   other: null,

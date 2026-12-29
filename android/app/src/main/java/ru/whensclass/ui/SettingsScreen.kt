@@ -14,8 +14,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,8 +60,6 @@ private enum class SettingsPage(val title: String) {
 @Composable
 fun SettingsScreen(
     groupName: String?,
-    settingsPage: String? = null,
-    onSettingsPage: (String) -> Unit = {},
     /** Остальные выбранные группы по порядку — их пары на экране рядом со своими. */
     extraGroups: List<ru.whensclass.data.ExtraGroup> = emptyList(),
     /** Подгруппы своей группы, которых ещё нет среди выбранных и которые влезают. */
@@ -80,6 +76,7 @@ fun SettingsScreen(
     notifyEnabled: Boolean,
     notifyChanges: Boolean,
     notifyUpdates: Boolean,
+    notifyNotices: Boolean,
     notifyServer: Boolean = true,
     notifyGroupsGone: Boolean = true,
     /** Вечерняя сводка: минута дня, 0 — выключена. */
@@ -94,6 +91,7 @@ fun SettingsScreen(
     onNotifyEnabled: (Boolean) -> Unit,
     onNotifyChanges: (Boolean) -> Unit,
     onNotifyUpdates: (Boolean) -> Unit,
+    onNotifyNotices: (Boolean) -> Unit,
     onNotifyServer: (Boolean) -> Unit = {},
     onNotifyGroupsGone: (Boolean) -> Unit = {},
     focusUpdate: Boolean,
@@ -116,6 +114,8 @@ fun SettingsScreen(
     /** Компактный вид: null — не выбирали, решает ширина экрана. */
     compact: Boolean? = null,
     onCompact: (Boolean) -> Unit = {},
+    showAnthem: Boolean = false,
+    onShowAnthem: (Boolean) -> Unit = {},
     onChangeGroup: () -> Unit,
     onAddGroup: () -> Unit = {},
     onAddSubgroup: (ru.whensclass.data.GroupDto) -> Unit = {},
@@ -149,14 +149,14 @@ fun SettingsScreen(
         )
     }
 
-    val page = SettingsPage.entries.firstOrNull { it.name == settingsPage } ?: SettingsPage.SCHEDULE
+    var page by rememberSaveable { mutableStateOf(if (focusUpdate) SettingsPage.APP else SettingsPage.SCHEDULE) }
     val scheduleScroll = rememberScrollState()
     val notificationsScroll = rememberScrollState()
     val appScroll = rememberScrollState()
     val pageStates = rememberSaveableStateHolder()
     LaunchedEffect(focusUpdate) {
         if (focusUpdate) {
-            onSettingsPage(SettingsPage.APP.name)
+            page = SettingsPage.APP
             appScroll.scrollTo(0)
             onUpdateFocused()
         }
@@ -187,7 +187,7 @@ fun SettingsScreen(
                     options = SettingsPage.entries.map { it.title to it },
                     separateTabs = true,
                     selected = page,
-                    onPick = { onSettingsPage(it.name) },
+                    onPick = { page = it },
                     modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 4.dp),
                 )
             }
@@ -196,7 +196,7 @@ fun SettingsScreen(
         AnimatedContent(
             targetState = page,
             modifier = Modifier.fillMaxSize().padding(padding),
-            transitionSpec = { fadeIn(tween(160, delayMillis = 65)) togetherWith fadeOut(tween(90)) },
+            transitionSpec = { fadeIn(tween(100)) togetherWith fadeOut(tween(70)) },
             label = "settings page",
         ) { target ->
             val scroll = when (target) {
@@ -212,10 +212,8 @@ fun SettingsScreen(
                         SettingsPage.SCHEDULE -> {
                             Section("Исходная таблица") {
                                 Text(
-                                    // Куда ведёт ссылка — см. sheetLink.
-                                    "Ваше устройство обращается к серверу каждый час и при каждом открытии, " +
-                                        "забирая разобранные данные таблицы. Также можно открыть таблицу на своей " +
-                                        "группе и текущем дне кнопкой ниже.",
+                                    "На экране расписание обновляется при открытии и по графику сервера с 06:00 до полуночи по Новосибирску. " +
+                                        "В фоне — примерно раз в час, а также за 20 минут до пары и в начале. Android может задержать проверку.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -278,32 +276,39 @@ fun SettingsScreen(
                                 onAskDigest = { askDigest = true },
                                 notifyUpdates = notifyUpdates,
                                 onNotifyUpdates = onNotifyUpdates,
+                                notifyNotices = notifyNotices,
+                                onNotifyNotices = onNotifyNotices,
                             )
 
                             Section("Перед первой парой") {
                                 val colors = MaterialTheme.colorScheme
-                                listOf("Во сколько выйти", "Пропускать гимн").forEach { label ->
-                                    FlowRow(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        itemVerticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            label,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                        Text(
-                                            "скоро, 2027",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.onSurfaceVariant,
-                                            modifier = Modifier
-                                                .background(colors.surfaceVariant, androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                                        )
-                                    }
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "Во сколько выйти",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        "скоро, 2027",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .background(colors.surfaceVariant, androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
                                 }
+                                SwitchRow(
+                                    "Пропускать гимн",
+                                    showAnthem,
+                                    onShowAnthem,
+                                    hint = "Шуточная функция. Отмечает первую пару в 08:20 в главном корпусе. " +
+                                        "Гимн может быть в другое время или его может не быть.",
+                                )
                             }
 
                             BackgroundWork(phone, exactAlarms, notifyEnabled)
@@ -335,9 +340,10 @@ fun SettingsScreen(
                                 )
                                 if (viceOffered(ru.whensclass.widget.collegeToday())) ViceToggle(vice, onVice)
                                 GlassToggle(glow, onGlow)
+                                LauncherIconPicker()
                                 SwitchRow(
                                     "Компактный вид",
-                                    checked = compactView(compact, LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale),
+                                    checked = compactView(compact),
                                     onCheckedChange = onCompact,
                                     hint = "Тесные карточки: время и место с преподавателем в одну строку. Включается сам, " +
                                         "если экран у́же 360 dp.",
@@ -436,7 +442,7 @@ private fun ThemeToggle(
     title: @Composable () -> Unit,
 ) {
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
-    val tight = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < GLASS_PREVIEW_MIN_DP
+    val tight = scaledWidth() < GLASS_PREVIEW_MIN_DP
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -462,6 +468,6 @@ private fun ThemeToggle(
             Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(8.dp))
-        MinimalSwitch(checked = on, onCheckedChange = null)
+        MinimalSwitch(checked = on)
     }
 }

@@ -8,11 +8,11 @@ import * as store from './store.js';
 import * as push from './push.js';
 import { fitLabels, snackbar, loadSectionView } from './ui/dom.js';
 import { collegeNow, parseIso } from './time.js';
-import { bellsOn, currentLessonNumber, parseTime } from './schedule.js';
+import { bellsOn, currentLessonNumber, parseTime, refreshDue } from './schedule.js';
 import { state, app, OPENING } from './state.js';
-import { render, focusKey, measureHead } from './render.js';
-import { parseRoute, go, back, home, onRoute, stepsNow, routeNeedsLists } from './route.js';
-import { emptyList, loadExams, loadLists, loadRetakes, loadRooms, refresh } from './data.js';
+import { render, renderSoon, focusKey, measureHead } from './render.js';
+import { parseRoute, go, openTab, back, home, onRoute, stepsNow } from './route.js';
+import { loadExams, loadLists, loadRetakes, loadRooms, refresh, refreshOpenSection } from './data.js';
 import { mixedBuild } from './version.js';
 import { applyCompact, applyTheme, changeTheme, closeReminders, closeStaleChanges, checkWorkerUpdate, compactView, countOpen, countReturn, registerWorker, testNotice, workerUpdated } from './site.js';
 
@@ -25,6 +25,7 @@ Object.assign(app, {
   state: state,
   route: parseRoute(),
   go: go,
+  openTab: openTab,
   back: back,
   canGoBack: function () { return !!repo.chosen(); },
   isTeacher: repo.isTeacher,
@@ -69,6 +70,7 @@ Object.assign(app, {
   compact: compactView,
   setCompact: function (on) {
     store.set('compact', on);
+    wasCompact = on;
     applyCompact();
   },
   /** «Стекло»: свет за страницей и матовые полосы (glass.css). */
@@ -214,6 +216,7 @@ function pushSubject() {
 }
 
 function pick(mode, row) {
+  var before = repo.chosen();
   if (mode === 'extra') {
     repo.addExtras([row]);
     syncPush(true);
@@ -223,7 +226,6 @@ function pick(mode, row) {
     else if (app.route.screen !== 'settings') go('settings', true);
     else render();
   } else {
-    var before = repo.chosen();
     var wasTeacher = repo.isTeacher();
     if (mode === 'self') repo.selectSelf(row);
     else repo.selectGroup(row);
@@ -231,11 +233,11 @@ function pick(mode, row) {
     if (before && (before.id !== row.id || wasTeacher !== repo.isTeacher())) closeReminders();
     state.wanted = OPENING;
     // Уведомления — о новой своей группе, а не о прежней.
-    pushTries = 0;
-    syncPush();
+    syncPush(true);
     home();
   }
-  refresh(true, false, mode !== 'extra');
+  // При первом выборе без снимка запрашиваем расписание одновременно с meta.
+  refresh(!!before || repo.isRefreshing(), false, mode !== 'extra');
 }
 
 // ——— часы ———
@@ -266,7 +268,6 @@ function clockKeyOf() {
   });
   var key = now.date + '|' + passed + '|' + currentLessonNumber(bells, now.date, now) +
     '|' + new Date().toDateString();
-  if (navigator.onLine === false) key += '|offline';
   var server = repo.serverState();
   if (repo.serverBroken() && server.since) {
     key += '|' + Math.floor((Date.now() - parseIso(server.since)) / 60000);
@@ -276,29 +277,45 @@ function clockKeyOf() {
 
 var lastKey = clockKey();
 var lastDate = collegeNow().date;
+var wasOffline = navigator.onLine === false;
 
 function tick() {
   var key = clockKey();
-  if (key === lastKey) return;
+  // При возврате сети браузер может сменить onLine без события online.
+  var offline = navigator.onLine === false;
+  if (key === lastKey && offline === wasOffline) return;
+  var reconnected = wasOffline && !offline;
+  wasOffline = offline;
   lastKey = key;
   var date = collegeNow().date;
-  if (date !== lastDate) {
+  var newDay = date !== lastDate;
+  if (newDay) {
     // Новые сутки — снова к сегодняшнему дню и за свежим окном.
     lastDate = date;
     state.wanted = date;
     // «Vice» истекает по часам колледжа.
     applyTheme();
-    refresh(false, false);
     closeStaleChanges(date);
   }
-  render();
+  if (reconnected) {
+    refreshOpenSection(false);
+    if (app.pushBehind()) syncPush(true);
+  }
+  if (newDay || reconnected) refresh(false, false);
+  renderSoon();
 }
 
-setInterval(tick, 10000);
-
-// Раз в час, пока страница открыта, — как фоновое обновление у приложения.
+var refreshOffset = 15 + Math.floor(Math.random() * 30);
 setInterval(function () {
-  if (document.visibilityState !== 'hidden') refresh(false, false);
+  tick();
+  if (document.visibilityState === 'visible' && app.route.screen === 'main' && navigator.onLine &&
+      !state.refreshing && repo.chosen() &&
+      refreshDue(repo.saved(), Date.now(), state.lastRefresh, refreshOffset)) {
+    refresh(false, false);
+  }
+}, 10000);
+
+setInterval(function () {
   // Сверить выбор, ключ и возможности службы, пока страница открыта.
   if (push.enabled()) syncPush(true);
 }, 60 * 60 * 1000);
@@ -315,7 +332,7 @@ document.addEventListener('visibilitychange', function () {
   // Значок и вкладка из памяти сами за новой сборкой не ходят — спросить.
   checkWorkerUpdate();
   tick();
-  if (routeNeedsLists(app.route) && (emptyList(state.groups) || emptyList(state.teachers))) loadLists(true);
+  if (navigator.onLine) refreshOpenSection(false);
   // Вернулись на страницу — сверить, не прошло ли и минуты.
   if (Date.now() - state.lastRefresh > 60000) refresh(false, false);
   if (push.behind(pushSubject())) syncPush(true);
@@ -323,11 +340,7 @@ document.addEventListener('visibilitychange', function () {
 
 // Сеть пропала или вернулась — плашка сразу, а с сетью и свежее расписание.
 window.addEventListener('offline', tick);
-window.addEventListener('online', function () {
-  tick();
-  refresh(false, false);
-  if (push.behind(pushSubject())) syncPush(true);
-});
+window.addEventListener('online', tick);
 
 // Поворот, увеличение текста в браузере — надписи кнопок подгоняются заново.
 var fitPending = false;
@@ -339,14 +352,14 @@ window.addEventListener('resize', function () {
   fitPending = true;
   window.requestAnimationFrame(function () {
     fitPending = false;
-    fitLabels(document.body);
-    measureHead();
-    // Повернули телефон или потянули окно — компактность зависит от ширины.
     var compact = compactView();
-    applyCompact();
     if (compact !== wasCompact) {
       wasCompact = compact;
+      applyCompact();
       render();
+    } else {
+      fitLabels(document.body);
+      measureHead();
     }
   });
 });
@@ -388,11 +401,9 @@ countOpen();
 // «?day=2026-11-19» — адрес из нажатой сводки: открываем тот день, о котором она.
 var askedDay = noticeQuery.get('day');
 state.wanted = /^\d{4}-\d{2}-\d{2}$/.test(askedDay || '') ? askedDay : repo.openingDate();
-if (repo.cachedGroups().length) state.groups = repo.cachedGroups();
-if (repo.cachedTeachers().length) state.teachers = repo.cachedTeachers();
+if (repo.chosen()) refresh(false, false);
 onRoute();
 testNotice();
-if (repo.chosen()) refresh(false, false);
 registerWorker();
 closeStaleChanges(collegeNow().date);
 // Служба должна знать нынешнюю подписку: браузер мог сменить её сам.

@@ -1,5 +1,6 @@
 package ru.whensclass.notify
 
+import android.app.NotificationManager
 import android.app.ActivityManager
 import android.content.Context
 import android.net.ConnectivityManager
@@ -12,7 +13,7 @@ import ru.whensclass.widget.COLLEGE_ZONE
 /**
  * Что телефон делает с приложением помимо его настроек: выключенный канал, ограниченный фон,
  * экономия трафика, неверный часовой пояс молча гасят напоминания, часовое обновление и уведомления
- * об отменах. Читается при каждом возвращении в приложение.
+ * об отменах. Проверяется при открытии настроек и возврате в них.
  */
 data class PhoneState(
     /** Канал «Скоро пара» выключен в настройках телефона. */
@@ -25,6 +26,7 @@ data class PhoneState(
     val subgroupChannelOff: Boolean = false,
     /** Канал «Новые версии» выключен. */
     val updateChannelOff: Boolean = false,
+    val noticeChannelOff: Boolean = false,
     /** Канал «Вечерняя сводка» выключен. */
     val digestChannelOff: Boolean = false,
     /** Почему фоновая работа может не идти — словами; пусто — не видно причин. */
@@ -37,18 +39,25 @@ data class PhoneState(
     val unrestricted: Boolean = true,
 ) {
     companion object {
-        fun read(context: Context): PhoneState = PhoneState(
-            lessonChannelOff = Notifications.channelOff(context, Notifications.CHANNEL_LESSON),
-            changesChannelOff = Notifications.channelOff(context, Notifications.CHANNEL_CHANGES),
-            serverChannelOff = Notifications.channelOff(context, Notifications.CHANNEL_SERVER),
-            subgroupChannelOff = Notifications.channelOff(context, Notifications.CHANNEL_SUBGROUP),
-            updateChannelOff = Notifications.channelOff(context, Notifications.CHANNEL_UPDATE),
-            digestChannelOff = Notifications.channelOff(context, Notifications.CHANNEL_DIGEST),
-            backgroundLimits = backgroundLimits(context),
-            zoneWarning = zoneWarning(context),
-            canInstall = runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(true),
-            unrestricted = Background.unrestricted(context),
-        )
+        fun read(context: Context): PhoneState {
+            val channels = runCatching {
+                context.getSystemService(NotificationManager::class.java)?.notificationChannels
+            }.getOrNull().orEmpty()
+            fun off(id: String) = channels.any { it.id == id && it.importance == NotificationManager.IMPORTANCE_NONE }
+            return PhoneState(
+                lessonChannelOff = off(Notifications.CHANNEL_LESSON),
+                changesChannelOff = off(Notifications.CHANNEL_CHANGES),
+                serverChannelOff = off(Notifications.CHANNEL_SERVER),
+                subgroupChannelOff = off(Notifications.CHANNEL_SUBGROUP),
+                updateChannelOff = off(Notifications.CHANNEL_UPDATE),
+                noticeChannelOff = off(Notifications.CHANNEL_NOTICES),
+                digestChannelOff = off(Notifications.CHANNEL_DIGEST),
+                backgroundLimits = backgroundLimits(context),
+                zoneWarning = zoneWarning(context),
+                canInstall = runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(true),
+                unrestricted = Background.unrestricted(context),
+            )
+        }
 
         private fun backgroundLimits(context: Context): List<String> = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

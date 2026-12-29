@@ -53,6 +53,18 @@ fn normalize(s: &str) -> String {
         .join("\n")
 }
 
+#[test]
+fn formula_range_pasted_into_cell_is_dropped() {
+    assert_eq!(
+        normalize("Ло+K156:N227гистика закупок"),
+        "Логистика закупок"
+    );
+    assert_eq!(normalize("ЛоK156:N227гистика"), "Логистика");
+    for cell in ["https://example.org/j/AB12:CD34x", "Каб. A1:B2"] {
+        assert_eq!(normalize(cell), cell);
+    }
+}
+
 fn cancellation(text: &str, room: bool) -> (String, bool, Option<String>) {
     let mut kept = vec![];
     let mut notes = vec![];
@@ -147,6 +159,9 @@ fn teachers(text: &str) -> Vec<String> {
             }
         } else if cleaned.chars().next().is_some_and(char::is_uppercase) {
             out.push(cleaned.into_owned())
+        } else {
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| eprintln!("в строке преподавателей нет имени — пропускаю приписку"));
         }
     }
     out

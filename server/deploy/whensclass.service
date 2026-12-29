@@ -1,9 +1,7 @@
-# /etc/systemd/system/whensclass.service — ставит владелец. Снято с сервера.
-# Запуск и сокет переопределяет drop-in whensclass.service.d/
-# hardening.conf: служба слушает unix-сокет, а не 127.0.0.1:8081.
 [Unit]
 Description=WhensClass schedule API
-After=network.target
+Requires=whensclass.socket
+After=network.target whensclass.socket
 
 [Service]
 Type=simple
@@ -11,7 +9,8 @@ User=whensclass
 Group=whensclass
 WorkingDirectory=/opt/whensclass
 EnvironmentFile=/etc/whensclass/env
-ExecStart=/opt/whensclass/.venv/bin/uvicorn whensclass.main:app --host 127.0.0.1 --port 8081 --workers 1 --no-access-log --no-proxy-headers
+UnsetEnvironment=WHENSCLASS_VK_TOKEN
+ExecStart=/opt/whensclass/bin/whensclass-http --serve systemd /var/lib/whensclass
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes
@@ -20,6 +19,8 @@ ProtectSystem=strict
 ProtectHome=yes
 ProtectKernelTunables=yes
 ReadWritePaths=/var/lib/whensclass
+ReadOnlyPaths=-/var/lib/whensclass/apk
+UMask=0077
 MemoryMax=512M
 
 [Install]

@@ -21,10 +21,10 @@ class HomeApiTest {
         val json = kotlinx.serialization.json.Json
         val partial = """{"gen":"G"}"""
         org.junit.Assert.assertThrows(kotlinx.serialization.SerializationException::class.java) {
-            json.decodeFromString<GroupsDto>(partial)
+            org.junit.Assert.fail("Принят неполный каталог: ${json.decodeFromString<GroupsDto>(partial)}")
         }
         org.junit.Assert.assertThrows(kotlinx.serialization.SerializationException::class.java) {
-            json.decodeFromString<TeachersDto>(partial)
+            org.junit.Assert.fail("Принят неполный каталог: ${json.decodeFromString<TeachersDto>(partial)}")
         }
         assertEquals(emptyList<GroupDto>(), json.decodeFromString<GroupsDto>("""{"gen":"G","groups":[]}""").groups)
     }

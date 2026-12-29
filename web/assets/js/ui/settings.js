@@ -1,8 +1,8 @@
-import { h, icon, actionButton, actionLink, snackbar, standalone, isIos, isAndroid, dialog, disclosure, closeDialog, copyText, section, fitLabels } from './dom.js';
+import { h, icon, actionButton, actionLink, snackbar, standalone, isIos, isAndroid, dialog, disclosure, closeDialog, copyText, section, fitLabels, segmented } from './dom.js';
 import { sheetLink } from '../format.js';
 import { MAX_GROUPS, shortLabels, subgroupsOf, withoutCredit } from '../schedule.js';
 import { groupMark } from './days.js';
-import { notifications } from './notifications.js';
+import { notifications, switchRow } from './notifications.js';
 import { VERSION, build } from '../version.js';
 import { CHANNEL, get, set } from '../store.js';
 import { capitalize, viceActive, viceAvailable } from '../time.js';
@@ -35,39 +35,6 @@ function viceToggle(app) {
         'Тёплый свет города, где не бывает зимы.')));
 }
 
-function segmented(options, selected, onPick) {
-  var group = h('div', { class: 'segmented', role: 'radiogroup' });
-  group.addEventListener('keydown', function (event) {
-    var step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
-    if (!step) return;
-    var buttons = Array.prototype.slice.call(group.querySelectorAll('.segment'));
-    var index = buttons.indexOf(event.target);
-    if (index < 0) return;
-    event.preventDefault();
-    var next = buttons[(index + step + buttons.length) % buttons.length];
-    next.focus();
-    next.click();
-  });
-  options.forEach(function (o) {
-    var on = o[1] === selected;
-    group.appendChild(h('button', {
-      type: 'button', role: 'radio', 'aria-checked': on ? 'true' : 'false', tabindex: on ? '0' : '-1',
-      class: 'segment' + (on ? ' on' : ''),
-      onclick: function (e) {
-        var buttons = group.querySelectorAll('.segment');
-        for (var i = 0; i < buttons.length; i++) {
-          var mine = buttons[i] === e.currentTarget;
-          buttons[i].classList.toggle('on', mine);
-          buttons[i].setAttribute('aria-checked', mine ? 'true' : 'false');
-          buttons[i].tabIndex = mine ? 0 : -1;
-        }
-        onPick(o[1]);
-      },
-    }, o[0]));
-  });
-  return group;
-}
-
 var SITE = 'https://kogda-para-nsk.ru';
 var REPO = 'https://github.com/tomon-one/kogda-para';
 
@@ -86,15 +53,6 @@ function share() {
     h('div', { class: 'share-address' }, SITE.replace('https://', '')),
     h('div', { class: 'share-actions' }, send, copy)
   ), [], { close: true, cls: 'share-dialog' });
-}
-
-function switchLine(label, on, onchange, hint) {
-  var input = h('input', { type: 'checkbox', role: 'switch', class: 'switch', 'aria-label': label });
-  input.checked = on;
-  input.addEventListener('change', function () { onchange(input.checked); });
-  return h('label', { class: 'switch-row' },
-    h('span', null, label, hint ? h('span', { class: 'switch-hint' }, hint) : null),
-    input);
 }
 
 /** Таблица сокращений: своё название предмета — этому браузеру. */
@@ -237,15 +195,13 @@ function scheduleSettings(app) {
       // Дня нет в ответе (воскресенье, каникулы) — ссылка ведёт на ближайший
       // следующий; у преподавателя — колонка группы первой пары, без пар —
       // только строка дня (sheetLink).
-      h('p', null, 'Ваше устройство обращается к серверу каждый час и при каждом открытии, ' +
-        'забирая разобранные данные таблицы. Также можно открыть таблицу на своей группе и ' +
-        'текущем дне кнопкой ниже.'),
+      h('p', null, 'Сайт проверяет расписание при открытии, а с 06:00 до полуночи по Новосибирску — ещё и по графику сервера, пока расписание на экране.'),
       link ? actionLink('Открыть таблицу колледжа', link, 'natural-action')
         : actionButton('Открыть таблицу колледжа', function () { snackbar('Адрес таблицы ещё не получен от сервера'); }, 'natural-action'),
     ]),
     section(teacherMode ? 'Преподаватель' : 'Группы и подгруппы', group),
     section('Названия предметов', [
-      switchLine('Короткие названия предметов', app.shortSubjects(), app.setShortSubjects,
+      switchRow('Короткие названия предметов', app.shortSubjects(), app.setShortSubjects, 'short-subjects',
         'Короткие имена вместо длинных: например, «Алгоритмы» вместо «Основы алгоритмизации ' +
         'и программирования».'),
       app.shortSubjects() || Object.keys(app.subjectShorts()).length ? [
@@ -283,7 +239,7 @@ function siteSettings(app) {
       viceToggle(app),
       glassToggle(app),
       h('div', { class: 'appearance-options' },
-        switchLine('Компактный вид', app.compact(), app.setCompact,
+        switchRow('Компактный вид', app.compact(), app.setCompact, 'compact',
           'Тесные карточки: время и место с преподавателем в одну строку. ' +
           'Включается сам, если экран у́же 360 px.')),
     ]),
@@ -309,10 +265,14 @@ function siteSettings(app) {
 }
 
 function beforeFirstClass() {
-  return section('Перед первой парой', ['Во сколько выйти', 'Пропускать гимн'].map(function (label) {
-    return h('div', { class: 'upcoming-setting', 'aria-disabled': 'true' },
-      h('span', null, label), h('span', { class: 'upcoming-tag' }, 'скоро, 2027'));
-  }));
+  return section('Перед первой парой', [
+    h('div', { class: 'upcoming-setting', 'aria-disabled': 'true' },
+      h('span', null, 'Во сколько выйти'), h('span', { class: 'upcoming-tag' }, 'скоро, 2027')),
+    switchRow('Пропускать гимн', get('showAnthem') === true, function (on) {
+      set('showAnthem', on);
+    }, 'show-anthem', 'Шуточная функция. Отмечает первую пару в 08:20 в главном корпусе. ' +
+      'Гимн может быть в другое время или его может не быть.'),
+  ]);
 }
 
 export function settingsScreen(app) {

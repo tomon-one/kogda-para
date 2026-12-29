@@ -1,5 +1,6 @@
 package ru.whensclass.widget
 
+import androidx.compose.runtime.remember
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
@@ -37,7 +38,6 @@ import androidx.glance.text.TextStyle
 import java.time.LocalDate
 import ru.whensclass.AppContainer
 import ru.whensclass.R
-import ru.whensclass.data.DayDto
 import ru.whensclass.data.sheetLink
 import ru.whensclass.ui.daysWithGaps
 
@@ -57,7 +57,7 @@ class WeekWidget : GlanceAppWidget() {
         provideContent {
             // Потоком, а не разовым чтением: см. [ScheduleStore.widgetStates].
             val state by store.widgetStates.collectAsState(initial = first)
-            val schedule = ScheduleWidget.parse(state?.scheduleJson)
+            val schedule = state?.schedule
             val colors = WidgetColors.resolve(context, ThemeChoice.from(state?.theme))
             // Часы — только здесь и дальше параметром: корень перекомпонуется на каждую
             // перерисовку, вложенные функции с теми же входами Compose пропускает, и подсветка
@@ -75,9 +75,10 @@ class WeekWidget : GlanceAppWidget() {
             ) {
                 // С дырами, как на экране: воскресенье и будень без строки внутри покрытия —
                 // «выходной», а не пропуск без слова.
-                val days = schedule?.let { daysWithGaps(it) }.orEmpty()
+                val days = remember(schedule) { schedule?.let { daysWithGaps(it) }.orEmpty() }
+                val week = remember(days, today) { weekDays(days, today) }
                 Header(
-                    days,
+                    week,
                     today,
                     state?.groupName,
                     state?.fetchedAt ?: 0L,
@@ -104,7 +105,7 @@ class WeekWidget : GlanceAppWidget() {
                     // Проверяем то, что рисуется, а не то, что пришло: прожитые дни виджет
                     // выбрасывает. Пустая неделя объясняется как пустой день у дневного виджета
                     // ([missingDay]).
-                    weekDays(days, today).isEmpty() -> {
+                    week.isEmpty() -> {
                         val missing = missingDay(
                             schedule, today, state?.serverBroken == true, week = true,
                             checked = checkedToday(state?.fetchedAt ?: 0L, today),
@@ -119,7 +120,7 @@ class WeekWidget : GlanceAppWidget() {
                     // Долю высоты список получает здесь, из Column: без неё в некоторых оболочках
                     // он схлопывается в ноль.
                     else -> Week(
-                        days,
+                        days, week,
                         schedule.bells,
                         now,
                         colors,
@@ -135,7 +136,7 @@ class WeekWidget : GlanceAppWidget() {
 
 @Composable
 private fun Header(
-    days: List<DayDto>,
+    days: List<WeekDay>,
     today: LocalDate,
     groupName: String?,
     fetchedAt: Long,
@@ -169,7 +170,7 @@ private fun Header(
         // Статус — второй строкой, рядом с группой, как в дневном виджете: в строке заголовка он обрезал бы даты.
         Column(modifier = GlanceModifier.defaultWeight()) {
             Text(
-                weekTitle(days, today),
+                weekTitle(days),
                 maxLines = 1,
                 style = TextStyle(
                     fontSize = 15.sp,

@@ -3,6 +3,7 @@
 
 import { h } from './dom.js';
 import { addDays, weekStart } from '../time.js';
+import { dayIndex } from '../schedule.js';
 
 var NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
@@ -10,20 +11,16 @@ var rowHidden = false;
 var rowArmed = false;
 var rowY = 0;
 
-/** Сколько под шапкой занимает ряд разделов над полоской; ноль, если он ушёл или не прилипает. */
-export function rowShift() {
-  var row = document.querySelector('.tabs.float');
-  if (!row || rowHidden || window.getComputedStyle(row).position !== 'sticky') return 0;
-  return row.offsetHeight + parseFloat(window.getComputedStyle(row).marginBottom || 0);
-}
-
 function applyRow() {
   var row = document.querySelector('.tabs.float');
   if (!row) return;
   var screen = row.parentNode;
+  var style = window.getComputedStyle(row);
+  var height = row.offsetHeight;
+  var shift = rowHidden || style.position !== 'sticky' ? 0 : height + parseFloat(style.marginBottom || 0);
   screen.classList.toggle('row-hidden', rowHidden);
-  screen.style.setProperty('--row-h', row.offsetHeight + 'px');
-  screen.style.setProperty('--row-shift', rowShift() + 'px');
+  screen.style.setProperty('--row-h', height + 'px');
+  screen.style.setProperty('--row-shift', shift + 'px');
 }
 
 /** Экран перестроен. Прокрутка к дню — не листание: ждать, пока человек поведёт страницу сам. */
@@ -66,9 +63,10 @@ export function weekStrip(day, today) {
   // каждый раз съезжала бы на день открытия и возвращалась.
   var shown = document.querySelector('.week-days:not(.week-leave) .week-day.on');
   var start = picked || (shown && shown.getAttribute('data-date')) || day;
-  fill(strip, weekStart(start));
   mark(strip, start);
-  window.requestAnimationFrame(function () { mark(strip, picked || topDay() || day); });
+  window.requestAnimationFrame(function () {
+    if (strip.isConnected) mark(strip, picked || topDay() || day);
+  });
   swipeWeeks(strip);
   return strip;
 }
@@ -134,8 +132,9 @@ function fill(strip, monday) {
   frame.appendChild(days);
 }
 
-export function mark(strip, day) {
-  if (!strip || !day) return;
+function mark(strip, day) {
+  if (!day || strip.__marked === day) return;
+  strip.__marked = day;
   var monday = weekStart(day);
   if (monday !== strip.__monday) fill(strip, monday);
   var buttons = strip.__days.querySelectorAll('.week-day');
@@ -160,12 +159,15 @@ var touched = false;
 // в промежутке не торчит.
 var LANDING = 6;
 
+/** Воскресенья и ещё не опубликованные дни могут отсутствовать в списке. */
+export function dayCardAt(cards, date) {
+  var days = Array.prototype.map.call(cards, function (card) { return { d: card.getAttribute('data-day') }; });
+  return cards[dayIndex(days, date)];
+}
+
 /** К дню — плавной прокруткой (без неё, если в системе «уменьшить движение»). */
 function go(strip, date) {
-  var cards = document.querySelectorAll('[data-day]');
-  var card = null;
-  for (var i = 0; i < cards.length && !card; i++) if (cards[i].getAttribute('data-day') >= date) card = cards[i];
-  card = card || cards[cards.length - 1];
+  var card = dayCardAt(document.querySelectorAll('[data-day]'), date);
   if (!card) return;
   var y = card.getBoundingClientRect().top + window.pageYOffset - headHeight() + LANDING;
   var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;

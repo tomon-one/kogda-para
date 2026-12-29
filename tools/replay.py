@@ -96,8 +96,9 @@ class Bench:
         self.state = pathlib.Path(tempfile.mkdtemp(prefix="replay-", dir=SCRATCH))
         atexit.register(shutil.rmtree, self.state, ignore_errors=True)
         self.text = ""
-        sheet_index.resolve_window = lambda today, days, state_dir, deep=False: [(TITLE, GID)]
-        gsheets.fetch_sheet_csv = lambda gid=None, title=None: self.text
+        sheet_index.resolve_window = lambda today, days, state_dir, deep=False, *, downloaded=None: [(TITLE, GID)]
+        sheet_index.list_sheets = lambda max_age=None: []
+        gsheets.fetch_sheet_csv = lambda gid=None, title=None, if_digest=None: self.text
         history.archive = lambda *a, **k: None
 
         def notify(kind, text, force=False, good=False, **_):

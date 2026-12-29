@@ -8,13 +8,9 @@ import ru.whensclass.data.DayDto
 import ru.whensclass.data.LessonDto
 
 /** «Неделя 7–12 сент.» по крайним дням расписания; без дат — просто «Неделя». */
-internal fun weekTitle(days: List<DayDto>, today: LocalDate): String {
-    // Считаем по видимым дням: прожитые виджет не показывает, и «7–12» над списком со вторника сбивает с толку.
-    val dates = days
-        .mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }
-        .filterNot { it.isBefore(today) || it.isAfter(today.plusDays(WEEK_AHEAD)) }
-    val from = dates.minOrNull()
-    val to = dates.maxOrNull()
+internal fun weekTitle(days: List<WeekDay>): String {
+    val from = days.minOfOrNull { it.date }
+    val to = days.maxOfOrNull { it.date }
     return if (from == null || to == null) "Неделя" else formatWeekRange(from, to)
 }
 

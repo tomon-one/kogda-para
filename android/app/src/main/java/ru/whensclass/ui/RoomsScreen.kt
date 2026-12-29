@@ -1,5 +1,8 @@
 package ru.whensclass.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -7,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,12 +18,16 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -34,6 +42,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
@@ -68,7 +78,7 @@ class RoomsMemory {
 
 /**
  * Кабинеты: какие свободны по расписанию на паре дня, какие заняты и где накладки (docs/api.md,
- * /v1/rooms), как вкладка на сайте. «По расписанию» всерьёз: ключей, переносов и мероприятий
+ * /v2/rooms), как вкладка на сайте. «По расписанию» всерьёз: ключей, переносов и мероприятий
  * таблица не знает.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -124,7 +134,9 @@ internal fun RoomsScreen(
     val shown = body
     val ready = shown != null && loadedFor == request
     if (shown == null) {
-        Status(failed, missing, active == null, answered, unsupported) { retry++ }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Status(failed, missing, active == null, answered, unsupported) { retry++ }
+        }
         return
     }
 
@@ -162,18 +174,15 @@ internal fun RoomsScreen(
     LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
         item(key = "дни") {
             ChipsLabel("День")
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().selectableGroup()) {
                 days.forEach { d ->
                     val day = runCatching { LocalDate.parse(d) }.getOrNull()
                     val label = day?.let { dayPrefix(it, today)?.replaceFirstChar(Char::uppercase) }
                         ?: if (day == null) d else formatDayRange(day, day).substringBefore(',')
-                    FilterChip(
-                        // Тот же день ещё раз — повтор, если он не загрузился.
-                        selected = d == selected, onClick = { if (d == active) retry++ else choose(d, 0) },
-                        // Крупный шрифт — надпись мельчает, а не обрезается до «Сегод» (FIT, как у кнопок).
-                        label = { Text(label, maxLines = 1, autoSize = FIT, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) },
-                        modifier = Modifier.weight(1f),
-                    )
+                    // Тот же день ещё раз — повтор, если он не загрузился.
+                    RoomChoice(label, selected = d == selected) {
+                        if (d == active) retry++ else choose(d, 0)
+                    }
                 }
             }
         }
@@ -182,30 +191,10 @@ internal fun RoomsScreen(
         } else {
         item(key = "пары") {
             ChipsLabel("Пара")
-            // Номера пар делят строку поровну: шесть кнопок не переносятся и на узком экране.
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            // Номера пар делят строку поровну: семь кнопок не переносятся и на узком экране.
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().selectableGroup()) {
                 numbers.forEach { n ->
-                    val start = shown.bells[n.toString()]?.getOrNull(0)
-                    val accent = MaterialTheme.colorScheme.primary
-                    FilterChip(
-                        selected = n == chosen, onClick = { choose(active, n) },
-                        label = {
-                            Text(
-                                "$n", textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
-                                fontWeight = if (n == running) FontWeight.Bold else null,
-                            )
-                        },
-                        border = if (n == running) {
-                            FilterChipDefaults.filterChipBorder(
-                                enabled = true, selected = n == chosen,
-                                borderColor = accent, selectedBorderColor = accent,
-                                borderWidth = 2.dp, selectedBorderWidth = 2.dp,
-                            )
-                        } else {
-                            FilterChipDefaults.filterChipBorder(enabled = true, selected = n == chosen)
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
+                    RoomChoice("$n", selected = n == chosen, running = n == running) { choose(active, n) }
                 }
             }
             Text(
@@ -310,11 +299,11 @@ internal fun RoomsScreen(
 @Composable
 private fun Status(failed: Boolean, missing: Boolean, today: Boolean, answered: Boolean, unsupported: Boolean, retry: () -> Unit) {
     when {
-        missing -> Explanation(
+        missing -> ExplanationContent(
             if (today) "Ближайших дней в таблице нет" else "Этого дня в таблице нет",
             "Колледж ещё не выложил расписание.",
         )
-        failed -> Explanation("Аудитории не загрузились", failureText(answered, unsupported), onRetry = retry)
+        failed -> ExplanationContent("Аудитории не загрузились", failureText(answered, unsupported), onRetry = retry)
         else -> Loading()
     }
 }
@@ -374,6 +363,31 @@ private fun Uses(room: String, uses: List<RoomUseDto>) {
             )
         }
     }
+}
+
+@Composable
+private fun RowScope.RoomChoice(label: String, selected: Boolean, running: Boolean = false, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val shape = FilterChipDefaults.shape
+    val border = when {
+        running -> Modifier.border(2.dp, colors.primary, shape)
+        selected -> Modifier
+        else -> Modifier.border(1.dp, colors.outlineVariant, shape)
+    }
+    Text(
+        label, maxLines = 1, textAlign = TextAlign.Center,
+        style = MaterialTheme.typography.labelLarge,
+        color = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
+        fontWeight = if (running) FontWeight.Bold else null,
+        // Крупный шрифт — надпись мельчает, а не обрезается до «Сегод» (FIT, как у кнопок).
+        autoSize = if (label.length > 1) FIT else null,
+        modifier = Modifier.weight(1f)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .padding(vertical = 8.dp)
+            .background(if (selected) colors.secondaryContainer else Color.Transparent, shape)
+            .then(border)
+            .heightIn(min = 32.dp).wrapContentHeight().padding(horizontal = 8.dp),
+    )
 }
 
 @Composable

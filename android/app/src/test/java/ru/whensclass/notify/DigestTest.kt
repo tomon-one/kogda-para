@@ -118,6 +118,13 @@ class DigestTest {
     }
 
     @Test
+    fun legacyScheduleSkipsAnotherGroupOnlyForStudent() {
+        val combined = schedule(listOf(lesson(1).copy(groups = "ИСП-924/2"), lesson(3)))
+        assertEquals("Завтра к 3-й паре", Digest.digestText(combined, tomorrow, SubjectNames())?.first)
+        assertEquals("Завтра к 1-й паре", Digest.digestText(combined.copy(kind = "teacher"), tomorrow, SubjectNames())?.first)
+    }
+
+    @Test
     fun `нечего сказать — молчим`() {
         assertNull(Digest.digestText(schedule(emptyList()), tomorrow, SubjectNames()))
         assertNull(Digest.digestText(schedule(listOf(lesson(1)), unread = "missing"), tomorrow, SubjectNames()))

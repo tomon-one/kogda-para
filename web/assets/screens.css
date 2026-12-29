@@ -1,4 +1,4 @@
-/* Списки, настройки, приветствие, окна и плашка внизу. Подключается после
+/* Списки, приветствие, окна и плашка внизу. Подключается после
    days.css. */
 
 /* ——— списки ——— */
@@ -54,9 +54,7 @@
   color: var(--primary);
 }
 
-.list-card {
-  overflow: hidden;
-}
+.list-card { overflow: hidden; }
 
 .list-row {
   display: block;
@@ -151,191 +149,6 @@
   border-top: 1px solid var(--divider);
   text-align: center;
 }
-
-/* ——— настройки ——— */
-
-.cards { padding-top: 4px; }
-
-/* Размеры — как у Section приложения: внутри 14, между карточками 10, заголовок 16/24
-   с отступом 6, пояснения — bodySmall 12/16, ссылки — 14/20 с отступами 10 и 2. */
-.card {
-  padding: 13px;
-  margin-top: 10px;
-}
-
-.card-title {
-  margin-bottom: 6px;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 700;
-  color: var(--fg);
-}
-
-.card p {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--muted);
-}
-
-.card p + p { margin-top: 16px; }
-.card p + .action, .card .action + p { margin-top: 6px; }
-.card p:has(> a:only-child, > .text-link:only-child) { margin: 0; padding: 10px 0 2px; }
-.card p a, .card p .text-link { font-size: 14px; line-height: 20px; font-weight: 500; }
-
-/* Одна ширина — 116 px: «Сменить», «Убрать»,
-   «Добавить», «Скопировать», минуты напоминания. */
-.action.fixed { width: 116px; padding: 0 8px; }
-
-.badge {
-  display: inline-block;
-  padding: 0 6px;
-  border: 1px solid var(--primary);
-  border-radius: 10px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 16px;
-  color: var(--primary);
-  vertical-align: 2px;
-}
-
-/* Выключатель строкой — SwitchRow приложения. */
-.switch-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 48px;
-  cursor: pointer;
-}
-.switch {
-  -webkit-appearance: none;
-  appearance: none;
-  flex: none;
-  position: relative;
-  /* Прямоугольный трек 42×24, квадратный бегунок. */
-  width: 42px;
-  height: 24px;
-  margin: 0;
-  border-radius: 8px;
-  /* Кайма: на плашках «Vice» и «Стекла» у карточки тот же --surface-variant, и
-     без неё дорожка сливается с ней. */
-  border: 1px solid var(--outline);
-  background: var(--surface-variant);
-  cursor: pointer;
-}
-.switch::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 18px;
-  height: 18px;
-  border-radius: 6px;
-  background: var(--muted);
-}
-.switch:checked { background: var(--primary); border-color: var(--primary); }
-/* Кружок — цвета текста на primary: белый на тёмно-красном, тёмный на розовом. */
-.switch:checked::after { background: var(--on-primary); }
-.switch:checked::after { transform: translateX(18px); }
-.switch:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-/* Строка с кнопкой-значением: «За сколько предупредить» и «20 мин». */
-.push-option { padding: 6px 0 8px; }
-.push-option > .switch-row { min-height: 40px; }
-.push-option > p { margin: 0 0 3px; }
-.push-option + .push-option { border-top: 1px solid var(--divider); }
-.push-timing { display: grid; grid-template-rows: 0fr; }
-.push-timing.open { grid-template-rows: 1fr; }
-.push-timing > div { min-height: 0; overflow: hidden; padding-inline-start: 8px; }
-.push-timing .action { margin: 4px 0 2px; padding: 0 12px; }
-.upcoming-setting {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  min-height: 40px;
-  padding: 6px 0;
-  color: var(--muted);
-}
-.upcoming-tag {
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: var(--surface-variant);
-  font-size: 11px;
-  line-height: 16px;
-}
-.card .push-note { margin-top: 8px; }
-/* Ограничение, которое не вышло обойти, — рядом с тем, что оно портит. */
-.card p.warning, .warning { color: var(--primary); }
-
-.segmented {
-  display: flex;
-  height: 44px;
-  padding: 3px;
-  border-radius: var(--radius);
-  background: var(--surface-variant);
-}
-
-.segment {
-  flex: 1 1 0;
-  min-width: 0;
-  height: 38px;
-  padding: 0 6px;
-  border-radius: 10px;
-  text-align: center;
-  font-size: 14px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Выбранное — плашкой цвета карточки: на подложке с оттенком красный текст недотягивал до 4,5:1. */
-.segment.on { background: var(--surface); color: var(--primary); font-weight: 600; box-shadow: inset 0 0 0 1px var(--primary); }
-
-.settings .segmented { height: auto; min-height: 44px; }
-.settings-tabs .segment { position: relative; }
-.settings-tabs .segment:not(.on) + .segment:not(.on)::before {
-  content: '';
-  position: absolute;
-  inset-inline-start: 0;
-  top: 50%;
-  height: 16px;
-  width: 1px;
-  transform: translateY(-50%);
-  background: var(--muted);
-  opacity: 0.4;
-}
-.settings .segmented, .vice-toggle, .glass-toggle {
-  -webkit-user-select: none;
-  user-select: none;
-}
-.settings .segment {
-  height: auto;
-  min-height: 38px;
-  padding: 3px 4px;
-  line-height: 1.15;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.theme-check {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: rgba(25, 16, 25, 0.82);
-  color: #fff;
-  opacity: 0;
-}
-.theme-check svg { width: 13px; height: 13px; }
-.vice-toggle input:checked ~ .vice-preview .theme-check,
-.glass-toggle input:checked ~ .glass-preview .theme-check { opacity: 1; }
-
-.signature { margin-top: 12px; font-size: 13px; color: var(--muted); }
-.signature + .signature { margin-top: 2px; }
 
 /* ——— приветствие ——— */
 
@@ -440,13 +253,11 @@
 .dialog-close { width: 40px; height: 40px; color: var(--muted); }
 .dialog-caption { margin: 12px 0 8px; font-size: 12px; font-weight: 500; color: var(--muted); }
 
-/* Окно выбора минут (ReminderDialog.kt): плитки 5 × 2 одной высоты и ширины. */
+/* Два ряда плиток. Для ЧЧ:ММ нужно больше места, чем для числа минут. */
 .remind-dialog { padding-bottom: 20px; }
-.tiles {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  grid-gap: 8px;
-}
+.tiles { display: grid; grid-template-columns: repeat(5, 1fr); grid-gap: 8px; }
+.digest-dialog .tiles { grid-template-columns: repeat(3, 1fr); }
+.digest-dialog .own-field { padding: 0 8px; }
 .tile {
   display: flex;
   flex-direction: column;
@@ -463,11 +274,15 @@
 .tile-number { font-size: 22px; font-weight: 600; line-height: 26px; white-space: nowrap; }
 .tile-unit { font-size: 11px; line-height: 14px; opacity: 0.75; }
 .tile:focus-visible, .own-field:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
-.own-row { display: flex; gap: 8px; align-items: center; }
-.own-row .action { flex: none; margin: 0; }
+.own-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-gap: 8px; }
+.digest-dialog .own-row { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
+.own-row .action { margin: 0; }
+@media (max-width: 339px) {
+  .digest-dialog .own-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .digest-dialog .action { grid-column: span 2; }
+}
 .own-field {
   display: flex;
-  flex: 1 1 auto;
   align-items: center;
   min-width: 0;
   height: 44px;

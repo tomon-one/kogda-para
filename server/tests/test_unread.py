@@ -321,7 +321,7 @@ def test_versions_without_marks_get_the_cut_as_before(fixture_csv, monkeypatch):
         teachers = build_index(snapshot)
         generated = GEN
 
-        def read_view(self):
+        def read_view(self, include_teachers=False):
             return self.snapshot, self.generated, self.teachers
 
         def known_teacher(self, _):

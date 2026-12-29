@@ -1,0 +1,27 @@
+[Unit]
+Description=WhensClass VK bot
+After=network.target whensclass.service
+
+[Service]
+Type=simple
+User=whensclass
+Group=whensclass
+WorkingDirectory=/opt/whensclass
+EnvironmentFile=/etc/whensclass/env
+UnsetEnvironment=WHENSCLASS_VAPID_KEY WHENSCLASS_SHEETS_API_KEY WHENSCLASS_NTFY_TOPIC
+ExecStart=/opt/whensclass/bin/whensclass-http --vk /var/lib/whensclass
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/var/lib/whensclass
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+UMask=0077
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target

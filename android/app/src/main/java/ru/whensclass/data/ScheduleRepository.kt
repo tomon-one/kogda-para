@@ -1,20 +1,11 @@
 package ru.whensclass.data
 
 import android.content.Context
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.NonCancellable
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -36,21 +27,6 @@ class ScheduleRepository(
     internal var examsFetchedAt = 0L
     internal val json = Json { ignoreUnknownKeys = true }
 
-    /** Живёт с процессом, как и сам репозиторий (AppContainer). */
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
-    // Разбор — не на главном потоке: collectAsState собирает поток там же, где рисует, а недельный
-    // JSON на медленном телефоне разбирается заметно.
-    val schedule: Flow<ScheduleDto?> = store.scheduleJson
-        // Хранилище общее: иначе любая запись в него (счётчик, тема) заново разбирала неизменный JSON.
-        .distinctUntilChanged()
-        .map { body ->
-            body?.let { runCatching { json.decodeFromString<ScheduleDto>(it) }.getOrNull() }
-        }
-        .flowOn(Dispatchers.Default)
-        // Один разбор на всех: экран собирает и расписание, и [shownSchedule] поверх него.
-        .shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 1)
-
     /**
      * Картинка дня в кэше приложения: её отдают в чат через FileProvider (res/xml/file_paths.xml).
      * Каждый день и группа — свой файл: прежний не мешает, кэш чистит система.
@@ -60,32 +36,6 @@ class ScheduleRepository(
         val dir = java.io.File(context.cacheDir, "day-image").apply { mkdirs() }
         java.io.File(dir, "$groupId-$date.png").apply { writeBytes(bytes) }
     }
-
-    /** Остальные выбранные группы по порядку. */
-    val extraGroups: Flow<List<ExtraGroup>> = store.extraGroups.distinctUntilChanged()
-
-    /** Их расписания, id → снимок. */
-    private val extraSchedules: Flow<Map<String, ScheduleDto>> = store.extraSchedulesJson
-        .distinctUntilChanged()
-        .map { store.decodeExtraSchedules(it) }
-        .flowOn(Dispatchers.Default)
-
-    internal val comparisonSchedules = extraSchedules
-        .shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 1)
-
-    /**
-     * Для экрана: своё расписание вместе с парами остальных групп ([combineGroups]).
-     * Пропавшая из таблицы группа держит место в значках, но её прежних пар не показываем: они могли поменяться.
-     */
-    val shownSchedule: Flow<ScheduleDto?> = combine(schedule, extraGroups, comparisonSchedules) { main, extras, saved ->
-        main?.let {
-            // Своя среди остальных бывает только из старого выбора.
-            val others = extras.filter { group -> group.id != it.groupId }
-            combineGroups(it, others.map { group -> group.name to saved[group.id]?.takeUnless { group.gone } })
-        }
-    }.flowOn(Dispatchers.Default)
-
-    val fetchedAt: Flow<Long> = store.fetchedAt
 
     /**
      * Лежит ли сегодня внутри сохранённого: дни есть и до, и начиная с него. Воскресенья в ответе
@@ -188,7 +138,7 @@ class ScheduleRepository(
 
     /** Сведения для отчёта об ошибке — см. [collectDiagnostics]. */
     suspend fun diagnostics(): String =
-        collectDiagnostics(context, store, schedule.first())
+        withContext(Dispatchers.IO) { collectDiagnostics(context, store) }
 
     /** Перерисовать виджеты по тому, что уже лежит на телефоне. */
     suspend fun redrawWidgets() = updateWidgets()
@@ -209,7 +159,7 @@ class ScheduleRepository(
         }.awaitAll()
         val result = Extras()
         if (answers.isEmpty()) return@coroutineScope result
-        val saved = extraSchedules.first()
+        val saved = store.currentExtraSchedules()
         for ((group, answer) in answers) {
             val schedule = answer.getOrElse { error ->
                 if (error is CancellationException) throw error
@@ -240,7 +190,7 @@ class ScheduleRepository(
     private suspend fun extrasMissing(groups: List<ExtraGroup>, from: String): Boolean {
         val asked = groups.filterNot { it.gone }
         if (asked.isEmpty()) return false
-        val saved = extraSchedules.first()
+        val saved = store.currentExtraSchedules()
         val gen = store.generatedAt.first()
         // Gen тот же, а снимок прошлой недели: своё окно пришло в понедельник, запрос другой группы сорвался.
         return asked.any { group ->
@@ -303,13 +253,20 @@ class ScheduleRepository(
     /** Идёт ли сейчас обновление. */
     val refreshing: Boolean get() = refreshLock.isLocked
 
+    @Volatile
+    internal var lastRefresh = 0L
+        private set
+
     /**
-     * Обновляет расписание. Сначала /v1/meta: если сервер таблицу не перечитывал, качать незачем.
+     * Обновляет расписание. Сначала /v2/meta: если сервер таблицу не перечитывал, качать незачем.
      * Ошибку наружу не выносим: прежние пары лучше сообщения.
      */
-    suspend fun refresh(force: Boolean = false): RefreshResult {
+    suspend fun refresh(force: Boolean = false, ifOlderThan: Long = Long.MAX_VALUE): RefreshResult {
         val asked = System.currentTimeMillis()
         return refreshLock.withLock {
+            // Звонок виджета и опрос открытого экрана могут совпасть.
+            if (lastRefresh >= ifOlderThan) return@withLock RefreshResult.AlreadyFresh
+            lastRefresh = System.currentTimeMillis()
             // Ждали чужой заход, а он не дозвался сервера: второй круг по тому же таймауту ничего не даст.
             silentFailure?.takeIf { (at, _) -> at in asked..System.currentTimeMillis() }?.let { (_, result) -> return@withLock result }
             refreshOnce(force).also { result ->
@@ -344,7 +301,7 @@ class ScheduleRepository(
         try {
             // Перезапрашиваем, даже если у сервера ничего не изменилось, когда:
             // сегодняшнего дня среди сохранённых нет (виджет пустеет);
-            val outdated = !coversToday(schedule.first()) ||
+            val outdated = !coversToday(store.currentSchedule()) ||
                 // началась новая неделя: понедельник лежал восьмым днём прошлого окна;
                 store.windowFrom() != windowMark(from) ||
                 // снимок какой-то из остальных групп не дошёл.
@@ -363,7 +320,7 @@ class ScheduleRepository(
                 (meta?.minBuild ?: 0) > appBuild(BuildConfig.VERSION_CODE, BuildConfig.CHANNEL)
             if (tooOld) {
                 markUnsupported(meta?.sourceUrl)
-                return@withContext RefreshResult.Failed(HttpFailure(426, "/v1/meta"))
+                return@withContext RefreshResult.Failed(HttpFailure(426, "/v2/meta"))
             }
             if (meta != null) {
                 store.clearUnreachable()
@@ -420,7 +377,7 @@ class ScheduleRepository(
                     }
                     throw error
                 }
-                // Отметка «не отвечает» снимается любым удачным ответом, даже без /v1/meta, — и плашка с ней.
+                // Отметка «не отвечает» снимается любым удачным ответом, даже без /v2/meta, — и плашка с ней.
                 store.clearUnreachable()
                 if (store.forgetUnreachable()) announceStale("ok", null)
                 val extras = extrasAsked.await()
@@ -438,7 +395,7 @@ class ScheduleRepository(
                     }
                     writeExtras(extras)
 
-                    val previous = schedule.first()
+                    val previous = store.currentSchedule()
                     // Окна нет: снимок сборки до 81-й не помечал обрубок, «добавилась пара» была бы ложной.
                     val comparable = store.windowFrom() != null
                     // Запись — внутри: отменённое посреди записи ожидание оставляет снимок, а
@@ -473,7 +430,7 @@ class ScheduleRepository(
     }
 }
 
-/** Ответ /v1/rooms: `missing` — дня в таблице нет, а не сбой связи. */
+/** Ответ /v2/rooms: `missing` — дня в таблице нет, а не сбой связи. */
 data class RoomsAnswer(val body: RoomsDto?, val missing: Boolean = false, val answered: Boolean = false)
 
 /** Открытое расписание; body null — не пришло, `code` — чем ответил сервер (null — не ответил). */

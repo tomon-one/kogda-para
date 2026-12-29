@@ -61,14 +61,19 @@ fn replacements(snapshot: &mut Snapshot) {
     }
 }
 pub fn parse(req: Request, missing_evidence: &mut Set<Date>) -> Result<Snapshot, Failure> {
-    let limits = req.limits;
+    parse_sheet(&req, missing_evidence)
+}
+
+pub fn parse_sheet(req: &Request, missing_evidence: &mut Set<Date>) -> Result<Snapshot, Failure> {
+    let limits = &req.limits;
     let raw = input::read_csv(&req.text)?;
     let mut snap = Snapshot {
-        sheet_title: req.sheet_title,
+        sheet_title: req.sheet_title.clone(),
         ..Default::default()
     };
     for (i, row) in raw.iter().enumerate() {
         if let Ok(Some(d)) = input::date(cell(row, 0)) {
+            snap.first_rows.entry(d).or_insert(i + 1);
             snap.places.entry(d).or_insert_with(|| Place {
                 gid: req.gid.clone(),
                 row: i + 1,
@@ -389,7 +394,7 @@ pub fn parse(req: Request, missing_evidence: &mut Set<Date>) -> Result<Snapshot,
             },
         );
     }
-    if let Some(gid) = req.gid.filter(|s| !s.is_empty()) {
+    if let Some(gid) = req.gid.clone().filter(|s| !s.is_empty()) {
         snap.sheet_columns.insert(
             gid,
             snap.groups

@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
+from test_api import FakeRefresher, FakeStore
 
 from whensclass.api import day_image, routes
 from whensclass.config import settings
@@ -17,22 +18,6 @@ from whensclass.parser.export import parse_csv
 
 DAY = dt.date(2026, 9, 10)          # четверг с четырьмя парами в фикстуре
 TODAY = dt.date(2026, 9, 8)
-
-
-class FakeStore:
-    def __init__(self, snapshot):
-        self.snapshot = snapshot
-        self.generated = dt.datetime(2026, 9, 7, 3, 32, 11, tzinfo=dt.UTC)
-
-
-class FakeRefresher:
-    status = "ok"
-    checked_at = dt.datetime(2026, 9, 7, 3, 32, 11, tzinfo=dt.UTC)
-    failing_since = None
-    last_error = None
-
-    def editing(self):
-        return False
 
 
 @pytest.fixture(scope="module")
@@ -128,8 +113,17 @@ def test_второй_запрос_не_рисует(client, monkeypatch):
 
 
 def test_отмена_не_входит_в_часы_дня():
-    assert day_image._day_span([{"n": 1, "x": 1}, {"n": 2}], routes.BELLS) == ("10:40", "12:10")
-    assert day_image._day_span([{"n": 1, "x": 1}], routes.BELLS) is None
+    bells = routes.bells_on(DAY)
+    assert day_image._day_span([{"n": 1, "x": 1}, {"n": 2}], bells) == ("10:40", "12:10")
+    assert day_image._day_span([{"n": 1, "x": 1}], bells) is None
+
+
+def test_day_span_requires_bells_for_all_active_lessons():
+    lessons = [{"n": 1}, {"n": 7}]
+    bells = {"1": ["08:20", "09:50"]}
+    assert day_image._day_span(lessons, bells) is None
+    bells["7"] = ["18:40", "20:10"]
+    assert day_image._day_span(lessons, bells) == ("08:20", "20:10")
 
 
 def test_смена_графика_меняет_картинку_при_том_же_gen(client):

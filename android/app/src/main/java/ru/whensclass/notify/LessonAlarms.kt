@@ -8,7 +8,7 @@ import android.content.Intent
 import android.os.Build
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.LocalTime
+import ru.whensclass.widget.parseTime
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -16,7 +16,6 @@ import ru.whensclass.AppContainer
 import ru.whensclass.data.LessonDto
 import ru.whensclass.data.ScheduleDto
 import ru.whensclass.data.isKnownWebinar
-import ru.whensclass.widget.ScheduleWidget
 import ru.whensclass.widget.distinctSubjects
 import ru.whensclass.widget.joinSubjects
 import ru.whensclass.widget.kindName
@@ -54,11 +53,11 @@ object LessonAlarms {
 
         val state = store.widgetState()
         // Группы больше нет в таблице — по прежнему снимку напоминать нельзя: пар, может, уже нет.
-        if (state.gone || state.scheduleJson == null) {
+        if (state.gone || state.schedule == null) {
             Notifications.lessonGone(app)
             return
         }
-        val schedule = ScheduleWidget.parse(state.scheduleJson) ?: return
+        val schedule = state.schedule
         // Висит напоминание о паре, которую отменили или убрали, — снять: рядом с «отменили N пару»
         // оно звало бы на неё.
         Notifications.shownLessonKey(app)?.let { key ->
@@ -104,7 +103,7 @@ object LessonAlarms {
         val bells = schedule.bellsOf(day)
         return day.lessons.filter { lesson ->
             // Исправили написание («Обествознание» → «Обществознание») — та же пара, напоминание не снимается.
-            !lesson.isCancelled && subjects.any { ru.whensclass.data.ScheduleDiff.sameSubject(it, lesson.subject) } &&
+            schedule.isMine(lesson) && subjects.any { ru.whensclass.data.ScheduleDiff.sameSubject(it, lesson.subject) } &&
                 bells[lesson.number.toString()]?.getOrNull(0) == time
         }
     }
@@ -126,6 +125,7 @@ object LessonAlarms {
         val out = mutableListOf<Alarm>()
         for (day in schedule.days) {
             val date = runCatching { LocalDate.parse(day.date) }.getOrNull() ?: continue
+            if (date < now.toLocalDate()) continue
             // Конец предыдущей пары этого дня; отменённые не в счёт: после отменённой человек возвращается с улицы.
             var busyUntil: LocalDateTime? = null
             // Пары соседней подгруппы не свои: о них не напоминаем, и их конец не глушит
@@ -136,16 +136,14 @@ object LessonAlarms {
             for ((_, same) in own.groupBy { it.number }.toSortedMap()) {
                 val lesson = same.first()
                 val bells = schedule.bellsOf(day)[lesson.number.toString()]
-                val start = bells?.getOrNull(0)
-                    ?.let { runCatching { LocalTime.parse(it) }.getOrNull() } ?: continue
+                val start = parseTime(bells?.getOrNull(0)) ?: continue
                 val fireAt = LocalDateTime.of(date, start).minusMinutes(minutes.toLong())
 
                 // Напоминают о том, к чему надо прийти: о первой паре дня и о паре после окна.
                 // Посреди предыдущей пары и ровно в её звонок (перемены 10 и 20 минут) человек ещё
                 // в аудитории.
                 val duringPrevious = busyUntil?.let { !fireAt.isAfter(it) } == true
-                busyUntil = bells.getOrNull(1)
-                    ?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
+                busyUntil = parseTime(bells?.getOrNull(1))
                     ?.let { LocalDateTime.of(date, it) }
 
                 if (duringPrevious) continue
@@ -209,23 +207,15 @@ object LessonAlarms {
         )
         // Время колледжа, не телефона: millisOf закреплён тестом в чужом поясе.
         val millis = ru.whensclass.widget.millisOf(alarm.at)
-        if (exactAllowed(context)) {
-            manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pending)
-        } else {
-            // Запасной путь: разрешение на точное время не выдали — напоминание придёт, но система вправе его отложить.
-            manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, millis, pending)
-        }
+        manager.scheduleWhileIdle(AlarmManager.RTC_WAKEUP, millis, pending)
     }
 
     /**
      * Разрешено ли будить телефон в точное время. До Android 12 разрешения нет, на 12-м его выдаёт
      * человек, с 13-го — USE_EXACT_ALARM при установке.
      */
-    fun exactAllowed(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
-        val manager = context.getSystemService(AlarmManager::class.java) ?: return false
-        return manager.canScheduleExactAlarms()
-    }
+    fun exactAllowed(context: Context): Boolean =
+        context.getSystemService(AlarmManager::class.java)?.exactAllowed() == true
 
     private fun cancelAll(context: Context) {
         val manager = context.getSystemService(AlarmManager::class.java) ?: return
@@ -352,4 +342,19 @@ class LessonAlarmReceiver : BroadcastReceiver() {
             }
         }
     }
+}
+
+private fun AlarmManager.exactAllowed(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.S || canScheduleExactAlarms()
+
+internal fun AlarmManager.scheduleWhileIdle(type: Int, at: Long, action: PendingIntent) {
+    try {
+        if (exactAllowed()) {
+            setExactAndAllowWhileIdle(type, at, action)
+            return
+        }
+    } catch (_: SecurityException) {
+        // Разрешение могли отозвать между проверкой и постановкой будильника.
+    }
+    setAndAllowWhileIdle(type, at, action)
 }

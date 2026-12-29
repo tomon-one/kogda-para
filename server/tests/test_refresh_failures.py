@@ -10,6 +10,7 @@
 
 import datetime as dt
 
+import httpx
 import pytest
 
 from whensclass.config import settings
@@ -29,6 +30,18 @@ TODAY = dt.date(2026, 9, 8)
 def cell_replace(text: str, old: str, new: str) -> str:
     assert old in text, old
     return text.replace(old, new, 1)
+
+
+def weeks_later(fixture_csv: str, weeks: int) -> str:
+    """Тот же лист, но даты на `weeks` недель позже (дни недели те же)."""
+    import re
+
+    def move(m):
+        day = dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        day += dt.timedelta(weeks=weeks)
+        return f"{day:%d.%m.%Y}"
+
+    return re.sub(r"\b(\d{2})\.(\d{2})\.(\d{4})\b", move, fixture_csv)
 
 
 def a_teacher(fixture_csv) -> str:
@@ -111,17 +124,16 @@ def test_bad_snapshot_on_disk_does_not_break_teachers(tmp_path, fixture_csv):
 # --- Архив ------------------------------------------------------------------
 
 
-def test_today_gate_rejection_is_archived(tmp_path, sheet, sent, fixture_csv, monkeypatch):
+def test_today_gate_rejection_is_archived(tmp_path, sheet, sent, fixture_csv):
     store = SnapshotStore(tmp_path)
     r = Refresher(store, tmp_path)
     assert r.refresh(today=TODAY) is True
 
-    def gate(previous, current, today):
-        raise sheet_index.SheetNotFound("новый набор листов не покрывает сегодня")
-
-    monkeypatch.setattr(refresher_mod, "_check_today_kept", gate)
-    sheet["text"] = fixture_csv + "\n"
+    before = store.snapshot
+    sheet["text"] = weeks_later(fixture_csv, 2)
     assert r.refresh(today=TODAY, force=True) is False
+    assert store.snapshot is before and r.status == "stale"
+    assert "не покрывает" in r.last_error
     rejected = list((tmp_path / "history" / "656498718").glob("*-rejected.csv.gz"))
     assert rejected and rejected[0].with_suffix("").with_suffix(".txt").exists()
 
@@ -131,14 +143,37 @@ def test_text_accepted_after_rejection_is_archived(tmp_path):
     assert history.archive(tmp_path, "1", "лист", "abcdef0123") is not None
 
 
+@pytest.mark.parametrize("reason", [None, "причина"])
+def test_archive_duplicate_skips_encoding_only_while_copy_exists(tmp_path, reason):
+    class Duplicate(str):
+        def encode(self, *args, **kwargs):
+            pytest.fail("дубль не должен заново кодироваться")
+
+    path = history.archive(tmp_path, "1", "лист", "abcdef0123", rejected=reason)
+    assert path is not None
+    assert history.archive(tmp_path, "1", Duplicate("лист"), "abcdef0123", rejected=reason) is None
+    path.unlink()
+    assert history.archive(tmp_path, "1", "лист", "abcdef0123", rejected=reason) is not None
+
+
 def test_old_copies_are_pruned_in_every_sheet_folder(tmp_path):
     import os
     old = tmp_path / "history" / "прежний" / "2026-01-01-0000-deadbeef.csv.gz"
     old.parent.mkdir(parents=True)
     old.write_bytes(b"x")
     os.utime(old, (0, 0))
+    unrelated = old.with_name("notes.txt")
+    unrelated.write_bytes(b"keep")
+    os.utime(unrelated, (0, 0))
+    outside = tmp_path / "outside" / old.name
+    outside.parent.mkdir()
+    outside.write_bytes(b"keep")
+    os.utime(outside, (0, 0))
+    (tmp_path / "history" / "link").symlink_to(outside.parent, target_is_directory=True)
     history.archive(tmp_path, "нынешний", "лист", "0123456789")
     assert not old.exists()
+    assert unrelated.exists()
+    assert outside.exists()
 
 
 # --- Диск -------------------------------------------------------------------
@@ -197,26 +232,8 @@ def test_network_blip_is_not_shown_as_failure(tmp_path, sent, fixture_csv):
 # --- Страница входа ---------------------------------------------------------
 
 
-def test_html_instead_of_csv_is_closed_sheet(monkeypatch):
-    class Resp:
-        status_code = 200
-        headers = {"content-type": "text/html; charset=utf-8"}
-        text = "<!DOCTYPE html><html>Вход</html>"
-
-        def raise_for_status(self):
-            return None
-
-    class Client:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def get(self, *a, **k):
-            return Resp()
-
-    monkeypatch.setattr(gsheets, "_client", lambda: Client())
+def test_html_instead_of_csv_is_closed_sheet(google):
+    google.reply = httpx.Response(200, html="<!DOCTYPE html><html>Вход</html>")
     with pytest.raises(gsheets.SheetClosed):
         gsheets.fetch_sheet_csv(gid="1")
 
@@ -234,30 +251,12 @@ def test_closed_sheet_alerts_at_once(tmp_path, sheet, sent, monkeypatch, fixture
     assert r.status == "stale" and "закрыта" in r.last_error and len(sent) == 1
 
 
-def test_huge_sheet_is_refused_before_parsing(monkeypatch):
+def test_huge_sheet_is_refused_before_parsing(monkeypatch, google):
     """Лист больше предела не разбирается: в 512 МБ службы разбор такого
     упал бы на каждом заходе."""
 
-    class Resp:
-        status_code = 200
-        headers = {"content-type": "text/csv"}
-        text = "Дата,ИСП-924/1\n" + "x" * 200
-
-        def raise_for_status(self):
-            return None
-
-    class Client:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def get(self, *a, **k):
-            return Resp()
-
     monkeypatch.setattr(gsheets, "MAX_SHEET_CHARS", 100)
-    monkeypatch.setattr(gsheets, "_client", lambda: Client())
+    google.reply = httpx.Response(200, text="Дата,ИСП-924/1\n" + "x" * 200)
     with pytest.raises(gsheets.SheetTooLarge):
         gsheets.fetch_sheet_csv(gid="1", title="лист")
 

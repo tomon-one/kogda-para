@@ -154,6 +154,9 @@ class LessonPlanTest {
         assertEquals(true, LessonAlarms.stillOn(day(lesson(1), lesson(2)), key))
         assertEquals(false, LessonAlarms.stillOn(day(lesson(1), lesson(2, cancelled = true)), key))
         assertEquals(false, LessonAlarms.stillOn(day(lesson(1)), key))
+        val other = day(neighbour(2).copy(subject = "Пара 2"))
+        assertEquals(false, LessonAlarms.stillOn(other, key))
+        assertEquals(true, LessonAlarms.stillOn(other.copy(kind = "teacher"), key))
     }
 
     @Test

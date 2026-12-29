@@ -1,40 +1,44 @@
-"""Доступ к Google-таблице.
-
-Всё, что знает про URL-ы Google, собрано здесь: если однажды таблицу закроют и
-придётся идти через сервисный аккаунт, парсер трогать не придётся.
-"""
+"""Загрузка через Rust и общая для всех листов пауза после ответа 429."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import subprocess
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 
 from ..config import settings
-from ..domain.models import SourceFormatChanged
+from ..domain.models import SheetNotFound, SourceFormatChanged
+from ..parser import native
+from ..service.clock import RefreshTimeout, remaining
 
 log = logging.getLogger(__name__)
 
-# Когда Google в последний раз ответил 429 «слишком часто». Пока не прошло
-# THROTTLE_SECONDS, необязательное (пересдачи, сверка) к нему не ходит: его
-# запросы отнимают у расписания ту же долю, которой Google и так не хватает.
-THROTTLE_SECONDS = 30 * 60
-_last_429: float | None = None
+_pause_until = 0.0
+
+
+def _pause_file() -> Path:
+    return Path(settings.state_dir) / "sheets-pause.json"
 
 
 def throttled() -> bool:
-    """Google недавно просил ходить реже (429)."""
-    return _last_429 is not None and time.monotonic() - _last_429 < THROTTLE_SECONDS
+    """Общая пауза службы и утренней проверки после 429."""
+    if time.monotonic() < _pause_until:
+        return True
+    try:
+        until = int(_pause_file().read_text("ascii"))
+    except (OSError, ValueError):
+        return False
+    return 0 < until - time.time_ns() // 1_000_000 <= 30 * 60 * 1000
 
 
-# Живой лист — около мегабайта. Разбор держит в памяти в несколько раз больше
-# самого текста, а служба живёт в 512 МБ: лист в десятки мегабайт (ячейки по
-# 50 000 знаков) уронил бы её на каждом заходе.
+# Разбору нужно в несколько раз больше памяти, чем весит исходный лист.
 MAX_SHEET_CHARS = 20_000_000
 
 
@@ -64,92 +68,172 @@ class SheetInfo:
     hidden: bool = False
 
 
-def _base() -> str:
-    return f"https://docs.google.com/spreadsheets/d/{settings.spreadsheet_id}"
+_EXPORT = "https://docs.google.com/spreadsheets/d"
+_API = "https://sheets.googleapis.com/v4/spreadsheets"
 
 
-def _client() -> httpx.Client:
-    return httpx.Client(
-        timeout=settings.http_timeout,
-        headers={"User-Agent": settings.user_agent},
-        follow_redirects=True,
-    )
-
-
-def _via_exit(*args: str, stdin: str | None = None) -> str:
-    """Тот же запрос к Google — с машины exit, по ssh.
-
-    Запасной путь на случай, когда с сервера Google не отвечает. На exit ключ
-    службы вызывает только wc-fetch (server/deploy/exit/wc-fetch): тот знает
-    одну эту таблицу, берёт у службы лишь gid или ключ API и отдаёт тело
-    ответа. Ни проброса портов, ни оболочки у ключа нет. Ключ API идёт на
-    stdin, а не в аргументах: так его не видно в списке процессов ни здесь,
-    ни там.
-    """
-    target, _, port = (settings.exit_ssh or "").rpartition(":")
-    if not target or not port.isdigit():
-        raise OSError(f"exit: WHENSCLASS_EXIT_SSH не вида пользователь@хост:порт — {settings.exit_ssh!r}")
-    command = [
-        "ssh", "-F", "/dev/null", "-p", port, "-i", settings.exit_key,
-        "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
-        "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={settings.exit_known_hosts}",
-        "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ConnectTimeout=15",
-        "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-o", "LogLevel=ERROR",
-        target, *args,
-    ]
-    result = subprocess.run(
-        command, input=(stdin or "").encode(), capture_output=True, timeout=settings.http_timeout + 60,
-        # Код возврата разбирается ниже: у curl -f, ssh и тайм-аута — свои слова.
-        check=False,
-    )
-    why = result.stderr.decode("utf-8", "replace").strip()[:300]
-    # curl -f на exit: Google ответил кодом ошибки. Это ответ Google, а не
-    # обрыв сети, — отдаём его наверх как HTTPStatusError, как при прямом
-    # запросе: мёртвый gid (400) забывается и ищется заново, отказ ключа
-    # (403) считается тревогой ключа.
-    status = re.search(r"returned error: (\d{3})", why) if result.returncode == 22 else None
-    if status:
-        request = httpx.Request("GET", f"https://exit/{args[0]}")
-        response = httpx.Response(int(status.group(1)), request=request)
-        raise httpx.HTTPStatusError(f"exit: Google ответил {status.group(1)}", request=request, response=response)
-    if result.returncode != 0:
-        raise OSError(f"exit: ssh вернул {result.returncode}: {why}")
-    return result.stdout.decode("utf-8")
-
-
-def _direct_or_exit(direct, *args: str, stdin: str | None = None) -> tuple[str | None, httpx.Response | None]:
-    """Запрос напрямую; не ответил Google на уровне сети — через exit.
-
-    Возвращает (текст через exit, None) или (None, ответ напрямую). Ответ
-    Google с кодом ошибки — не повод идти в обход: закрытую таблицу или
-    мёртвый ключ exit не починит. Не вышло и через exit — наверх уходит
-    исходная ошибка, чтобы причина сбоя осталась прежней.
-    """
-    global _last_429
+def _exchange(url: str, **params) -> tuple[dict, memoryview]:
+    if throttled():
+        raise httpx.TransportError("пауза после ответа Google 429")
+    budget = remaining() if "lookup" in params else remaining(settings.http_timeout * 2 + 60)
+    data = {
+        "url": url, "pause_file": str(_pause_file()), **params,
+        "user_agent": settings.user_agent, "max_chars": MAX_SHEET_CHARS,
+        "budget": budget, "http_timeout": settings.http_timeout,
+        "exit": {
+            "address": settings.exit_ssh, "identity": settings.exit_key, "known_hosts": settings.exit_known_hosts,
+        } if settings.exit_ssh else None,
+    }
+    # Один срок на перенаправления, чтение и запасной путь. Ключ только в stdin.
     try:
-        response = direct()
-    except httpx.TransportError as error:
-        if not settings.exit_ssh:
+        run = subprocess.run(
+            [native.BINARY, "--fetch"], input=json.dumps(data, ensure_ascii=False).encode(), capture_output=True,
+            # Дать загрузчику завершить ssh по общему дедлайну до аварийной остановки.
+            check=True, timeout=budget + 1,
+        )
+    except subprocess.TimeoutExpired as exc:
+        remaining()
+        raise httpx.ReadTimeout("вышло время загрузки таблицы") from exc
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise OSError("загрузчик Google Sheets недоступен") from exc
+
+    remaining()
+    end = run.stdout.index(b"\n")
+    return json.loads(run.stdout[:end]), memoryview(run.stdout)[end + 1:]
+
+
+def _check(result: dict, url: str, gid=None, title=None, *, api=False) -> None:
+    global _pause_until
+    error = result.get("error")
+    if "retry_ms" in result:
+        _pause_until = time.monotonic() + result["retry_ms"] / 1000
+        if result.get("saved") is False:
+            log.warning("не удалось сохранить паузу после 429")
+    if error == "paused":
+        raise httpx.TransportError("пауза после ответа Google 429")
+    if error == "deadline":
+        raise RefreshTimeout("вышло время обновления расписания")
+    if error == "http":
+        code = result["status"]
+        request = httpx.Request("GET", url)
+        label = "Sheets API (key=***)" if api else "Google"
+        raise httpx.HTTPStatusError(
+            f"{label} ответил {code}", request=request, response=httpx.Response(code, request=request)
+        )
+    if error == "timeout":
+        raise httpx.ReadTimeout("Google не ответил вовремя")
+    if error == "network":
+        raise httpx.ConnectError("не удалось загрузить таблицу Google")
+    if error == "too_large":
+        raise SheetTooLarge(f"лист {title or gid} больше {MAX_SHEET_CHARS} знаков", title)
+    if error == "closed":
+        raise SheetClosed(f"по gid {gid} пришла веб-страница вместо CSV")
+    if error:
+        raise ValueError("неверный ответ Google Sheets")
+    if result.get("fallback"):
+        log.warning("Google не ответил напрямую — взято через exit")
+
+
+def search_sheets(index, downloaded, *, repairing: bool, **lookup) -> dict:
+    url = f"{_EXPORT}/{settings.spreadsheet_id}/export"
+    result, body = _exchange(url, lookup={"known": index.known, **lookup})
+    offset = 0
+    for gid, size in result.get("exports", ()):
+        if size <= 0 or offset + size > len(body):
+            raise ValueError("неполный ответ поиска листов")
+        downloaded[gid] = str(body[offset:offset + size], "utf-8")
+        offset += size
+    if offset != len(body):
+        raise ValueError("лишние данные в ответе поиска листов")
+    # При замене вкладки новые границы сохраняем только после успешного поиска.
+    # Иначе следующая попытка уже не узнает о пропущенной неделе.
+    if "known" in result and result["known"] != index.known:
+        index.known = result["known"]
+        if not repairing:
+            index.save()
+    try:
+        _check(result, url, result.get("gid"))
+        if "unread" in result:
+            raise SheetNotFound(
+                f"лист на {result['day']} не нашёлся, а до "
+                + ", ".join(repr(title) for title in result["unread"])
+                + " добраться не вышло"
+            )
+    except (SheetNotFound, httpx.HTTPError):
+        # При переносе недели известный префикс окна ещё не содержит замену.
+        if not result.get("selected") or (repairing and lookup["selected"]):
             raise
+        log.info("следующий лист недоступен, отдаём найденные недели")
+    return result
+
+
+class SheetMoved(Exception):
+    """Сохранённый gid больше не открывается. Нужен свежий список листов."""
+
+
+def fetch_window(
+    sheets: list[tuple[str, str | None]], downloaded: dict[str, str],
+    known: dict[tuple[str, str | None], str], retried: bool,
+) -> list[tuple[str, str] | httpx.HTTPError | SheetTooLarge] | None:
+    """Возвращает всё окно или None, если все принятые листы совпали."""
+    if len(sheets) == 1 and sheets[0][1] not in downloaded:
+        title, gid = sheets[0]
         try:
-            text = _via_exit(*args, stdin=stdin)
-        except httpx.HTTPStatusError as answered:
-            # Google ответил через exit — 429 значит то же, что напрямую:
-            # необязательное полчаса к нему не ходит.
-            if answered.response.status_code == 429:
-                _last_429 = time.monotonic()
+            if digest := known.get(sheets[0]):
+                text = fetch_sheet_csv(gid=gid, title=title or None, if_digest=digest)
+                if text is None:
+                    return None
+            else:
+                text = fetch_sheet_csv(gid=gid, title=title or None)
+        except httpx.HTTPStatusError as exc:
+            if not retried and exc.response.status_code in (400, 404):
+                raise SheetMoved(title, gid, exc.response.status_code) from exc
             raise
-        except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as fallback:
-            log.warning("Google не ответил (%s), и через exit тоже: %s", error, fallback)
-            raise error from None
-        log.warning("Google не ответил напрямую (%s) — взято через exit", error)
-        return text, None
-    if response.status_code == 429:
-        _last_429 = time.monotonic()
-    return None, response
+        return [(text, hashlib.sha256(text.encode()).hexdigest())]
+
+    # Лист из поиска не запрашиваем снова: за это время его могли отредактировать.
+    cached = {gid: (text, hashlib.sha256(text.encode()).hexdigest())
+              for _, gid in sheets if (text := downloaded.get(gid)) is not None}
+    window = [None if gid in cached else (gid, known.get((name, gid))) for name, gid in sheets]
+    if not any(window):
+        return [cached[gid] for _, gid in sheets]
+    url = f"{_EXPORT}/{settings.spreadsheet_id}/export"
+    try:
+        result, body = _exchange(url, window=window, retried=retried)
+        title, gid = sheets[result.get("index", 0)]
+        _check(result, url, gid, title)
+    except httpx.TransportError as exc:
+        if window[0] is not None:
+            raise
+        exc = exc.with_traceback(None)
+        return [cached.get(gid, exc) for _, gid in sheets]
+    if "rescan" in result:
+        title, gid = sheets[result["rescan"]]
+        raise SheetMoved(title, gid, result["cause"]["status"])
+    offset = 0
+    values = []
+    for (title, gid), item in zip(sheets, result["items"], strict=True):
+        if gid in cached:
+            values.append(cached[gid])
+            continue
+        try:
+            _check(item, url, gid, title)
+        except (httpx.HTTPError, SheetTooLarge) as exc:
+            # Трассировка удерживает весь буфер CSV до следующей сборки мусора.
+            values.append(exc.with_traceback(None))
+            continue
+        if not result["unchanged"]:
+            end = offset + item["length"]
+            values.append((str(body[offset:end], "utf-8"), item["digest"]))
+            offset = end
+    if offset != len(body):
+        raise ValueError("неполный ответ загрузчика расписания")
+    return None if result["unchanged"] else values
 
 
-def fetch_sheet_csv(gid: str | None = None, title: str | None = None) -> str:
+def fetch_sheet_csv(
+    gid: str | None = None, title: str | None = None, *, if_digest: str | None = None,
+) -> str | None:
     """Забирает лист сырым CSV — `export?format=csv&gid=`.
 
     Только по gid. gviz (`/gviz/tq`) умеет и по имени, но это не выгрузка, а
@@ -161,77 +245,27 @@ def fetch_sheet_csv(gid: str | None = None, title: str | None = None) -> str:
     отдаёт ячейки как есть, по несуществующему gid — 400; шапку «столбиком»
     собирает `export.collapse_export`.
 
-    ETag экспорт не отдаёт: узнавать «не изменилось» приходится по хешу.
+    При совпадении с if_digest загрузчик возвращает None без передачи текста.
     """
     if not gid:
         raise ValueError(
             f"лист {title!r} без gid не прочитать: сырой экспорт знает только gid "
             "(нужен ключ Sheets API или WHENSCLASS_SHEET_GID)"
         )
-    def direct() -> httpx.Response:
-        with _client() as client:
-            return client.get(f"{_base()}/export", params={"format": "csv", "gid": gid})
-
-    relayed, response = _direct_or_exit(direct, "csv", gid)
-    if response is not None:
-        response.raise_for_status()
-        kind = response.headers.get("content-type", "")
-        text = response.text
-    else:
-        kind, text = "", relayed or ""
-    if len(text) > MAX_SHEET_CHARS:
-        raise SheetTooLarge(
-            f"лист {title or gid} — {len(text)} знаков, предел {MAX_SHEET_CHARS}", title
-        )
-    # Экспорт приходит с BOM.
-    text = text.lstrip("\ufeff")
-    if "html" in kind.lower() or text.lstrip()[:15].lower().startswith(("<!doctype", "<html")):
-        raise SheetClosed(f"по gid {gid} пришла страница {kind or 'без типа'}, а не CSV")
-    return text
+    url = f"{_EXPORT}/{settings.spreadsheet_id}/export"
+    result, body = _exchange(url, gid=gid, if_digest=if_digest)
+    _check(result, url, gid, title)
+    return None if if_digest and result.get("unchanged") else str(body, "utf-8")
 
 
 def hide_key(error: object) -> str:
-    """Прячет ключ API в тексте ошибки.
-
-    httpx кладёт в исключение полный адрес запроса вместе с ?key=..., а ключ
-    держат в файле с правами 600 именно для того, чтобы он не разошёлся по
-    машине, в том числе по журналу.
-    """
+    """Убирает ключ из адресов в сообщениях об ошибках перед записью в журнал."""
     return re.sub(r"key=[^&\s]+", "key=***", str(error))
 
 
 def list_sheets_via_api(key: str) -> list[SheetInfo]:
     """Список листов через Sheets API. Даёт настоящие gid и полные имена."""
-    url = f"https://sheets.googleapis.com/v4/spreadsheets/{settings.spreadsheet_id}"
-    params = {"key": key, "fields": "sheets.properties(sheetId,title,hidden)"}
-    def direct() -> httpx.Response:
-        with _client() as client:
-            return client.get(url, params=params)
-
-    try:
-        relayed, response = _direct_or_exit(direct, "sheets", stdin=key + "\n")
-        if response is not None:
-            response.raise_for_status()
-    except httpx.HTTPError as exc:
-        # Ошибка уходит наверх как есть — по её типу и коду решают, сеть это
-        # или ключ, — но без ключа в тексте: её печатают журнал, тревога и
-        # канарейка, и не каждый вызывающий помнит про hide_key.
-        exc.args = (hide_key(exc),)
-        raise
-    if response is not None:
-        data = response.json()
-    else:
-        data = json.loads(relayed or "{}")
-    out = []
-    for item in data.get("sheets", []):
-        props = item.get("properties", {})
-        out.append(
-            SheetInfo(
-                title=props.get("title", ""),
-                # gid — только число: он становится именем каталога архива,
-                # а ответ мог прийти и через exit.
-                gid=str(props["sheetId"]) if isinstance(props.get("sheetId"), int) else None,
-                hidden=bool(props.get("hidden")),
-            )
-        )
-    return out
+    url = f"{_API}/{settings.spreadsheet_id}"
+    result, data = _exchange(url, key=key)
+    _check(result, url, api=True)
+    return [SheetInfo(**item) for item in json.loads(bytes(data))]

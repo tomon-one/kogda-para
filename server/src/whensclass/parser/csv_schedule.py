@@ -23,8 +23,5 @@ class Limits:
 
 
 FULL_SHEET = Limits()
-
-
-FULL_SHEET = Limits()
 # Для фикстур из нескольких групп: структура та же, объём другой.
 FIXTURE = Limits(min_groups=3, min_dates=2, min_lessons=5)

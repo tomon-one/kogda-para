@@ -306,7 +306,10 @@ object Background {
      * чужие экраны. Пробуем открыть: нет экрана — ActivityNotFoundException, закрытый —
      * SecurityException.
      */
-    private fun start(context: Context, intent: Intent): Boolean = runCatching {
+    internal fun start(context: Context, intent: Intent): Boolean = try {
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.isSuccess
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
 }

@@ -3,15 +3,17 @@
 export function h(tag, attrs) {
   var el = document.createElement(tag);
   if (attrs) {
-    Object.keys(attrs).forEach(function (key) {
+    var keys = Object.keys(attrs);
+    for (var j = 0; j < keys.length; j++) {
+      var key = keys[j];
       var value = attrs[key];
-      if (value == null || value === false) return;
+      if (value == null || value === false) continue;
       // Текст — только детьми, через createTextNode: ключа для innerHTML нет
       // нарочно.
       if (key === 'class') el.className = value;
       else if (key.indexOf('on') === 0) el.addEventListener(key.slice(2), value);
       else el.setAttribute(key, value === true ? '' : value);
-    });
+    }
   }
   for (var i = 2; i < arguments.length; i++) append(el, arguments[i]);
   return el;
@@ -20,7 +22,7 @@ export function h(tag, attrs) {
 function append(el, child) {
   if (child == null || child === false) return;
   if (Array.isArray(child)) {
-    child.forEach(function (c) { append(el, c); });
+    for (var i = 0; i < child.length; i++) append(el, child[i]);
     return;
   }
   el.appendChild(typeof child === 'string' || typeof child === 'number'
@@ -28,7 +30,7 @@ function append(el, child) {
 }
 
 export function clear(el) {
-  while (el.firstChild) el.removeChild(el.firstChild);
+  el.textContent = '';
 }
 
 // Значки Material (Apache 2.0).
@@ -82,12 +84,15 @@ export function section(title, body) {
 
 
 export function disclosure(label, id, body) {
-  var panel = h('div', { class: 'disclosure-panel', id: id, inert: true }, body);
+  // Фоновая проверка расписания не должна закрывать раскрытый раздел.
+  var previous = document.getElementById(id);
+  var expanded = !!previous && !previous.hasAttribute('inert');
+  var panel = h('div', { class: 'disclosure-panel', id: id, inert: !expanded }, body);
   var button = h('button', { type: 'button', class: 'disclosure-toggle',
-    'aria-expanded': 'false', 'aria-controls': id, onclick: function () {
-      var opening = button.getAttribute('aria-expanded') === 'false';
-      button.setAttribute('aria-expanded', String(opening));
-      if (opening) panel.removeAttribute('inert');
+    'aria-expanded': String(expanded), 'aria-controls': id, onclick: function () {
+      expanded = !expanded;
+      button.setAttribute('aria-expanded', String(expanded));
+      if (expanded) panel.removeAttribute('inert');
       else panel.setAttribute('inert', '');
     } }, label);
   return [button, panel];
@@ -149,11 +154,12 @@ export function fitLabels(container) {
 function shrink(el) {
   if (fits(el)) return true;
   var size = parseFloat(window.getComputedStyle(el).fontSize);
-  while (size > FIT_MIN_PX && !fits(el)) {
-    size -= 1;
+  while (size > FIT_MIN_PX) {
+    size = Math.max(FIT_MIN_PX, size - 1);
     el.style.fontSize = size + 'px';
+    if (fits(el)) return true;
   }
-  return fits(el);
+  return false;
 }
 
 /**
@@ -330,17 +336,17 @@ export function isAndroid() {
 
 var sectionViews = Object.create(null);
 
-function sectionView(name) {
+function sectionEntry(name) {
   return sectionViews[name] || (sectionViews[name] = { attempt: 0 });
 }
 
 export function registerSectionView(name, view) {
-  sectionView(name).view = view;
+  sectionEntry(name).view = view;
 }
 
 /** Модульный скрипт работает и в браузерах со статическими ES-модулями. */
 export function loadSectionView(name) {
-  var entry = sectionView(name);
+  var entry = sectionEntry(name);
   if (entry.view) return Promise.resolve(entry.view);
   if (entry.pending) return entry.pending;
   var script = document.createElement('script');
@@ -361,6 +367,26 @@ export function loadSectionView(name) {
     document.head.appendChild(script);
   });
   return entry.pending;
+}
+
+/** Модуль загружаем один раз. После сбоя повторяем только по нажатию. */
+export function sectionView(app, name) {
+  var entry = sectionEntry(name);
+  if (entry.view) return entry.view(app);
+  function refresh() {
+    if (app.route.kind === name) app.render();
+  }
+  if (entry.failed) {
+    return loadFailed('Раздел не загрузился. Повторите попытку.', function () {
+      entry.failed = false;
+      refresh();
+    });
+  }
+  if (!entry.pending) loadSectionView(name).then(refresh, function () {
+    entry.failed = true;
+    refresh();
+  });
+  return h('div', null, spinner(), h('p', { class: 'muted', role: 'status' }, 'Открываем раздел…'));
 }
 
 export function failureText(why) {
@@ -405,4 +431,37 @@ export function searchField(app, key, label, onChange, spoken) {
  */
 export function shiftBack(el, since) {
   if (since > 0) el.style.setProperty('--shift', -since + 'ms');
+}
+
+export function segmented(options, selected, onPick) {
+  var group = h('div', { class: 'segmented', role: 'radiogroup' });
+  group.addEventListener('keydown', function (event) {
+    var step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+    if (!step) return;
+    var buttons = Array.prototype.slice.call(group.querySelectorAll('.segment'));
+    var index = buttons.indexOf(event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    var next = buttons[(index + step + buttons.length) % buttons.length];
+    next.focus();
+    next.click();
+  });
+  options.forEach(function (o) {
+    var on = o[1] === selected;
+    group.appendChild(h('button', {
+      type: 'button', role: 'radio', 'aria-checked': on ? 'true' : 'false', tabindex: on ? '0' : '-1',
+      class: 'segment' + (on ? ' on' : ''), 'data-key': 'segment:' + o[1],
+      onclick: function (e) {
+        var buttons = group.querySelectorAll('.segment');
+        for (var i = 0; i < buttons.length; i++) {
+          var mine = buttons[i] === e.currentTarget;
+          buttons[i].classList.toggle('on', mine);
+          buttons[i].setAttribute('aria-checked', mine ? 'true' : 'false');
+          buttons[i].tabIndex = mine ? 0 : -1;
+        }
+        onPick(o[1]);
+      },
+    }, o[0]));
+  });
+  return group;
 }

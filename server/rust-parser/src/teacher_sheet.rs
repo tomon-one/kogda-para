@@ -1,14 +1,14 @@
-use crate::{Date, cell, input, re};
-use serde::Serialize;
+use crate::{Date, Days, Map, Set, cell, groups, input, re, sections};
+use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
 pub struct Pair {
     teacher: String,
-    day: Date,
-    number: u32,
-    subject: String,
+    pub(crate) day: Date,
+    pub(crate) number: u32,
+    pub(crate) subject: String,
     room: String,
-    group: String,
+    pub(crate) group: String,
 }
 
 pub fn parse(text: &str) -> Result<Vec<Pair>, String> {
@@ -75,4 +75,120 @@ pub fn parse(text: &str) -> Result<Vec<Pair>, String> {
         }
     }
     Ok(pairs)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Check {
+    names: Map<String, String>,
+    schedule: Map<String, Days<Vec<(u32, String)>>>,
+    pairs: Vec<(Date, u32, String, String)>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Mismatch {
+    id: String,
+    pub(crate) group: String,
+    pub(crate) day: Date,
+    pub(crate) matched: usize,
+    pub(crate) total: usize,
+}
+
+pub(crate) fn check(snapshot: &crate::Snapshot, pairs: Vec<Pair>, today: Date) -> Vec<Mismatch> {
+    let (busy, fullest) = snapshot.filling();
+    let published = snapshot.published(Some(today), &busy, fullest);
+    let days: Set<_> = pairs
+        .iter()
+        .map(|p| p.day)
+        .filter(|day| *day >= today && published.binary_search(day).is_ok())
+        .collect();
+    if days.is_empty() {
+        return Vec::new();
+    }
+    let check = Check {
+        names: snapshot
+            .groups
+            .iter()
+            .map(|g| (g.id.clone(), g.name.clone()))
+            .collect(),
+        schedule: snapshot
+            .schedule
+            .iter()
+            .map(|(id, by_day)| {
+                let selected = days
+                    .iter()
+                    .filter_map(|day| {
+                        let lessons = by_day.get(day)?;
+                        Some((
+                            *day,
+                            lessons
+                                .iter()
+                                .map(|l| (u32::from(l.number), l.subject.clone()))
+                                .collect(),
+                        ))
+                    })
+                    .collect();
+                (id.clone(), selected)
+            })
+            .collect(),
+        pairs: pairs
+            .into_iter()
+            .filter(|p| days.contains(&p.day))
+            .map(|p| (p.day, p.number, p.subject, p.group))
+            .collect(),
+    };
+    // Непрочитанные дни уже попали в отдельную тревогу.
+    compare(check)
+        .into_iter()
+        .filter(|m| {
+            !snapshot
+                .unread
+                .get(&m.id)
+                .is_some_and(|days| days.contains_key(&m.day))
+        })
+        .collect()
+}
+
+pub(crate) fn compare(check: Check) -> Vec<Mismatch> {
+    let mut by_day = Map::new();
+    for (day, number, subject, group) in &check.pairs {
+        for name in groups::names(group) {
+            let id = groups::gid(&name);
+            if let Some(group) = check.names.get(&id) {
+                // Одна пара может быть записана у нескольких преподавателей.
+                by_day
+                    .entry((*day, group, id))
+                    .or_insert_with(Set::new)
+                    .insert((*number, subject));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for ((day, group, id), theirs) in by_day {
+        let total = theirs.len();
+        if total < 2 {
+            continue;
+        }
+        let ours = check
+            .schedule
+            .get(&id)
+            .and_then(|d| d.get(&day))
+            .map_or(&[][..], Vec::as_slice);
+        let matched = theirs
+            .into_iter()
+            .filter(|(number, subject)| {
+                ours.iter()
+                    .any(|(n, title)| n == number && sections::same_subject(subject, title))
+            })
+            .count();
+        if matched * 2 < total {
+            found.push(Mismatch {
+                id,
+                group: group.clone(),
+                day,
+                matched,
+                total,
+            });
+        }
+    }
+    found
 }

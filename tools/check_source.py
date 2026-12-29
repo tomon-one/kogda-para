@@ -8,7 +8,7 @@
 
 Скрипт тянет живой лист и разбирает его тем же путём, что служба: пороги —
 из того же env (`WHENSCLASS_MIN_*`, горизонт дат), сдвиг — против снимка
-службы. Запускается юнитом whensclass-canary.timer раз в сутки, в 04:30.
+службы. Запускается юнитом whensclass-canary.timer раз в сутки, в 06:10.
 
 Коды возврата:
     0 — всё на месте, или каникулы (лист кончился больше недели назад: одна
@@ -34,17 +34,11 @@ import datetime as dt
 
 from whensclass.config import settings
 from whensclass.domain.models import SourceFormatChanged
-from whensclass.parser.export import parse_export
-from whensclass.parser.shift import check_shift, shift_seed
+from whensclass.parser.native import parse_window
 from whensclass.service import alerts
-from whensclass.service.clock import _today
-from whensclass.service.gates import (
-    _check_days_emptied,
-    _check_group_drop,
-    _check_lost_names,
-    _hold_unread,
-)
+from whensclass.service.clock import _today, refresh_budget
 from whensclass.service.refresher import _limits
+from whensclass.service.sheet_watch import refresh_slot
 from whensclass.sources import gsheets, sheet_index
 from whensclass.storage.snapshot_store import SnapshotStore
 
@@ -109,16 +103,31 @@ def main() -> int:
     ap.add_argument("--state-dir", default=str(ROOT / "server" / "var"))
     args = ap.parse_args()
 
-    # По поясу колледжа, не машины: в 04:30 по Новосибирску UTC ещё вчера.
-    today = _today()
     state = pathlib.Path(args.state_dir)
+    settings.state_dir = str(state)
     alerts.keep_in(state / "canary-alerts.json")
     check_cert(args.quiet)
+    state.mkdir(parents=True, exist_ok=True)
+    with refresh_slot(state) as acquired:
+        if not acquired:
+            print("Служба уже проверяет таблицу, пропускаю заход.")
+            return 0
+        if gsheets.throttled():
+            if not args.quiet:
+                print("Пауза после ответа Google 429, пропускаю заход.")
+            return 0
+        return check_sheet(state, args.quiet)
+
+
+@refresh_budget()
+def check_sheet(state: pathlib.Path, quiet: bool) -> int:
+    today = _today()
+    downloaded: dict[str, str] = {}
 
     try:
         # Глубоко: память службы «листа нет» канарейке не указ — раз в сутки
         # можно и сходить посмотреть.
-        title, gid = sheet_index.resolve_for(today, state, deep=True)
+        title, gid = sheet_index.resolve_for(today, state, deep=True, downloaded=downloaded)
     except LookupError as exc:
         print(f"БЕДА: не нашёл лист на {today}: {exc}")
         return 2
@@ -133,27 +142,24 @@ def main() -> int:
         return 2
 
     try:
-        text = gsheets.fetch_sheet_csv(gid=gid, title=title or None)
+        text = sheet_index.read_sheet(downloaded, gid, title)
         # Тем же путём и с теми же порогами, что служба: иначе рычаг «опустить
         # пороги на день» сделает канарейку ежедневной ложной тревогой.
         store = SnapshotStore(state)
         previous = store.snapshot if store.load() else None
-        # С памятью службы — прежним снимком: непрочитанные дни у неё держат
-        # прежние пары, и без них сверка ниже видела бы стёртые колонки.
-        snapshot = parse_export(
-            text, title or f"gid {gid}", gid, limits=_limits(), around=today, previous=previous
+        # Канарейка сверяет один лист с общим снимком службы. Там могут быть
+        # пары со второго листа и сохранённые пары непрочитанных дней.
+        window = parse_window(
+            [(title, gid, text, "")], today, _limits(), previous, accepting=False, unavailable=[],
+            teacher_pairs=None, calendar=None, cleared_since={}, canary=True,
         )
-        _hold_unread(snapshot, previous)
-        check_shift(snapshot, seed=shift_seed(previous, snapshot), previous=previous)
-        # Те же сверки с прежним снимком, что у службы: стёртое имя группы
-        # при парах на месте и пропажа групп толпой.
-        _check_lost_names(previous, snapshot, gid)
-        _check_group_drop(previous, snapshot)
-        # Канарейка читает один лист, а снимок службы бывает склейкой двух:
-        # тогда дни следующего листа у неё пусты, как у службы при выпавшем
-        # листе.
-        two = previous is not None and len(previous.sheet_columns) > 1
-        _check_days_emptied(previous, snapshot, today, dropped=two)
+        for warning in window.warnings:
+            print(f"ВНИМАНИЕ: {warning}", file=sys.stderr)
+        if window.error is not None:
+            raise window.error
+        snapshot = window.snapshot
+        if snapshot is None:
+            raise SourceFormatChanged("после сверки нет снимка")
     except SourceFormatChanged as exc:
         print(f"БЕДА: формат таблицы изменился — {exc}")
         print("Сверьтесь с docs/source-format.md: там записано, как было.")
@@ -168,7 +174,7 @@ def main() -> int:
     for why in snapshot.unread_why:
         # Владельцу об этом скажет служба: она же решает, что отдать вместо.
         print(f"ВНИМАНИЕ: не прочитан день — {why}")
-    if not args.quiet:
+    if not quiet:
         print(f"лист {snapshot.sheet_title!r}")
         print(f"групп {len(snapshot.groups)}, дней {len(snapshot.dates)}, "
               f"пар {snapshot.total_lessons()}")
@@ -196,7 +202,7 @@ def main() -> int:
     # Лист снова покрывает сегодня: следующие каникулы — новая тревога.
     alerts.forget("canary-holiday")
 
-    if not args.quiet:
+    if not quiet:
         print("структура на месте")
     return 0
 

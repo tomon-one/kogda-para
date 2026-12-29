@@ -1,0 +1,22 @@
+# Запуск и расписание группы.
+HSPLru/whensclass/WhensClassApp**->**(**)**
+HSPLru/whensclass/AppContainer**->**(**)**
+HSPLru/whensclass/ui/ScheduleActivity**->**(**)**
+HSPLru/whensclass/ui/AppKt**->**(**)**
+HSPLru/whensclass/ui/AppShellKt**->**(**)**
+HSPLru/whensclass/ui/ThemeKt**->**(**)**
+HSPLru/whensclass/ui/TodayScreenKt**->**(**)**
+HSPLru/whensclass/ui/TodayTopBarKt**->**(**)**
+HSPLru/whensclass/ui/ScheduleTabsKt**->**(**)**
+HSPLru/whensclass/ui/WeekStripKt**->**(**)**
+HSPLru/whensclass/ui/DayListKt**->**(**)**
+HSPLru/whensclass/ui/ScheduleComparisonKt**->**(**)**
+HSPLru/whensclass/data/ScheduleStore**->**(**)**
+HSPLru/whensclass/data/StoreScreenKt**->**(**)**
+HSPLru/whensclass/data/ScheduleDto**->**(**)**
+HSPLru/whensclass/data/DayDto**->**(**)**
+
+# Первое открытие и прокрутка списка преподавателей.
+HPLru/whensclass/ui/TeacherScreenKt**->**(**)**
+HPLru/whensclass/ui/ListPartsKt**->**(**)**
+HPLru/whensclass/ui/ControlsKt;->SearchField**(**)**

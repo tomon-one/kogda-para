@@ -9,10 +9,9 @@
 import datetime as dt
 
 import pytest
-from conftest import parse_sheet
+from conftest import parse_lesson, parse_sheet
 
 from whensclass.domain.models import SourceFormatChanged
-from whensclass.parser.cells import parse_lesson
 from whensclass.parser.csv_schedule import FIXTURE
 from whensclass.parser.export import collapse_export, read_csv
 
@@ -404,21 +403,29 @@ def test_first_week_of_a_sheet_is_checked_against_the_previous_snapshot():
     assert shift_seed(previous, after_holidays) == {}
 
 
-def test_today_dropping_out_of_the_snapshot_is_not_an_update():
+@pytest.mark.parametrize("accepting", [False, True])
+def test_today_dropping_out_of_the_snapshot_is_not_an_update(fixture_csv, accepting):
     """gid умер, поиск взял соседний лист: сегодня в нём нет — это подмена, не обновление."""
-    from whensclass.domain.models import Snapshot
-    from whensclass.service.gates import _check_today_kept
+    from test_refresh_failures import weeks_later
 
-    previous = synthetic_sheet(days=5)
+    from whensclass.domain.models import SheetNotFound
+    from whensclass.parser.native import parse_group_sheet, parse_window
+
+    previous = parse_group_sheet(fixture_csv, "лист", "1", FIXTURE)
+    other = weeks_later(fixture_csv, 2)
     today = previous.dates[2]
-    other = Snapshot(sheet_title="соседний", groups=list(previous.groups),
-                     dates=[d + dt.timedelta(days=30) for d in previous.dates])
-    with pytest.raises(LookupError, match="не покрывает"):
-        _check_today_kept(previous, other, today)
-    _check_today_kept(previous, previous, today)
-    # Воскресенья нет ни там, ни там — не повод.
-    _check_today_kept(previous, other, previous.dates[-1] + dt.timedelta(days=1))
 
+    def check(text, day):
+        return parse_window(
+            [("лист", "1", text, "")], day, FIXTURE, previous, accepting, [], lambda when: [], None, {},
+        )
+
+    lost = check(other, today)
+    assert isinstance(lost.error, SheetNotFound) and "не покрывает" in str(lost.error)
+    assert lost.snapshot is None
+    assert check(fixture_csv, today).snapshot is not None
+    # Воскресенья нет ни там, ни там — не повод.
+    assert check(other, previous.dates[-1] + dt.timedelta(days=1)).snapshot is not None
 
 
 def test_shift_of_a_window_of_groups_is_caught_by_neighbours():
@@ -621,20 +628,24 @@ def test_empty_date_skeleton_far_ahead_is_cut_not_rejected(fixture_csv):
 def test_history_on_a_full_disk_leaves_no_truncated_copy(tmp_path, monkeypatch):
     """Диск кончился посреди записи: в архиве не остаётся обрезанной копии под
     окончательным именем — иначе повтор той же версии отсекался бы как дубль."""
-    import pathlib
+    import resource
+    import signal
+    import subprocess
 
     from whensclass.storage import history
 
-    real = pathlib.Path.write_bytes
+    run = subprocess.run
 
-    def full(self, data):
-        if self.name.endswith(".part"):
-            real(self, data[:10])
-            raise OSError(28, "No space left on device")
-        return real(self, data)
+    def limit_file_size():
+        # Уместится причина отказа, но не полный gzip. Лимит только у дочернего процесса.
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (16, 16))
 
-    monkeypatch.setattr(pathlib.Path, "write_bytes", full)
-    assert history.archive(tmp_path, "1", "лист", "a" * 64, rejected="причина") is None
-    assert list((tmp_path / "history" / "1").iterdir()) == []
-    monkeypatch.setattr(pathlib.Path, "write_bytes", real)
+    def limited(*args, **kwargs):
+        return run(*args, **kwargs, preexec_fn=limit_file_size)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", limited)
+        assert history.archive(tmp_path, "1", "лист", "a" * 64, rejected="причина") is None
+        assert list((tmp_path / "history" / "1").iterdir()) == []
     assert history.archive(tmp_path, "1", "лист", "a" * 64, rejected="причина") is not None

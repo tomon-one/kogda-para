@@ -1,5 +1,33 @@
 use super::*;
 use chrono::NaiveDate;
+
+#[test]
+fn probe_keeps_a_partial_day_separate_from_published_dates() {
+    let rows = [
+        ",,Дисциплина Преподаватель А-1,,,Ауд.,Дисциплина Преподаватель А-2,,,Ауд.,Дисциплина Преподаватель А-3,,,Ауд.,Дисциплина Преподаватель А-4,,,Ауд.",
+        "21.12.2026,1,Рисунок,,,,Право,,,,Право,,,,Право",
+        ",9-00-10.30",
+        "22.12.2026,1,Право,,,,Право",
+        ",9-00-10.30",
+        "23.12.2026,1,Право",
+        ",9-00-10.30",
+        "24.12.2026,1",
+        ",9-00-10.30",
+    ].map(|r| r.split(',').map(str::to_string).collect());
+    let snap = schedule::parse(fixture_request(&rows), &mut Set::new()).unwrap();
+    let [first, half, partial, empty] = snap.dates[..] else {
+        panic!("ждали четыре дня")
+    };
+    assert_eq!(snap.probe(half), Some((first, half, 0)));
+    assert_eq!(snap.probe(partial), Some((first, half, 1)));
+    assert_eq!(snap.probe(empty), Some((first, half, 0)));
+    let (busy, max) = snap.filling();
+    assert_eq!(
+        snap.published(Some(partial), &busy, max),
+        &[first, half, partial]
+    );
+}
+
 fn fixture_request(rows: &[Vec<String>]) -> Request {
     // Здесь только простые поля, без запятых и кавычек.
     let text = rows

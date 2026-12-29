@@ -1,16 +1,56 @@
+pub(crate) mod rooms;
 pub(crate) mod teachers;
 use crate::{Date, Days, Lesson, Map, Snapshot, letters};
 use chrono::{Datelike, Duration};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+use std::sync::LazyLock;
 
 type Bells = Map<u8, [String; 2]>;
 
 #[derive(Deserialize)]
+pub(crate) struct Timetable {
+    bells: Bells,
+    new_bells_from: Date,
+    new_bells: Bells,
+    pub(crate) session_start: Date,
+    pub(crate) session_end: Date,
+    pub(crate) break_end: Date,
+}
+
+pub(crate) static TIMETABLE: LazyLock<Timetable> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../src/whensclass/domain/timetable.json")).unwrap()
+});
+
+impl Timetable {
+    pub(crate) fn bells_on(&self, day: Date) -> &Bells {
+        if day >= self.new_bells_from {
+            &self.new_bells
+        } else {
+            &self.bells
+        }
+    }
+
+    pub(crate) fn winter_break(&self, day: Date) -> bool {
+        self.session_end < day && day <= self.break_end
+    }
+
+    pub(crate) fn possible_break(&self, day: Date, last: Date) -> bool {
+        // После каникул отсутствие нового листа снова требует внимания.
+        let last = if day > self.break_end {
+            last.max(self.break_end)
+        } else {
+            last
+        };
+        (day - last).num_days() > 7
+    }
+}
+
+#[derive(Deserialize)]
 pub(crate) struct Context {
-    snapshot: Snapshot,
-    generated: String,
+    pub(crate) snapshot: Snapshot,
+    pub(crate) generated: String,
     source_url: String,
     pub(crate) bells: Bells,
     short_names: Map<String, String>,
@@ -94,49 +134,41 @@ pub fn serve(
 
 impl Context {
     pub(crate) fn from_snapshot(snapshot: Snapshot, generated: String, source_url: String) -> Self {
+        let first = snapshot.dates.iter().copied().min().unwrap_or(Date::MIN);
         Self {
             short_names: crate::subjects::for_snapshot(&snapshot),
             place_order: snapshot.places.keys().copied().collect(),
-            unread_since: snapshot.unread_since.clone(),
+            unread_since: snapshot
+                .unread_since
+                .as_deref()
+                .and_then(|s| s.parse::<chrono::DateTime<chrono::Utc>>().ok())
+                .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
             snapshot,
             generated,
             source_url,
-            bells: [
-                (1, ["09:00", "10:30"]),
-                (2, ["10:40", "12:10"]),
-                (3, ["12:30", "14:00"]),
-                (4, ["14:20", "15:50"]),
-                (5, ["16:00", "17:30"]),
-                (6, ["17:40", "19:10"]),
-            ]
-            .into_iter()
-            .map(|(number, times)| (number, times.map(String::from)))
-            .collect(),
-            calendar_window: [
-                crate::http_schedule::SESSION_END,
-                crate::http_schedule::BREAK_END,
-            ],
+            bells: TIMETABLE.bells_on(first).clone(),
+            calendar_window: [TIMETABLE.session_end, TIMETABLE.break_end],
         }
+    }
+
+    fn own_bells(&self, day: Date) -> Option<&Bells> {
+        if self.bells.is_empty() {
+            return None;
+        }
+        // У ответа одна базовая сетка, даже если лист пересекает смену звонков.
+        let grid = self
+            .snapshot
+            .bells
+            .get(&day)
+            .unwrap_or_else(|| TIMETABLE.bells_on(day));
+        grid.iter()
+            .any(|(n, span)| self.bells.get(n) != Some(span))
+            .then_some(grid)
     }
 
     pub(crate) fn prepare(&mut self) -> (Days<usize>, usize) {
         self.snapshot.dates.sort_unstable();
-        let mut busy = Days::<usize>::new();
-        for lessons in self.snapshot.schedule.values() {
-            for (&day, items) in lessons {
-                if !items.is_empty() {
-                    *busy.entry(day).or_default() += 1;
-                }
-            }
-        }
-        let fullest = self
-            .snapshot
-            .dates
-            .iter()
-            .map(|d| busy.get(d).copied().unwrap_or(0))
-            .max()
-            .unwrap_or(0);
-        (busy, fullest)
+        self.snapshot.filling()
     }
 
     pub(crate) fn home_meta(
@@ -200,18 +232,10 @@ impl Context {
         meta
     }
 
-    fn sheet(&self, query: &Query, busy: &Days<usize>, fullest: usize) -> &[Date] {
-        let snapshot = &self.snapshot;
-        let sheet_end = snapshot
-            .dates
-            .iter()
-            .rposition(|day| {
-                *day <= query.today || busy.get(day).copied().unwrap_or(0) * 2 >= fullest
-            })
-            .map_or(0, |i| i + 1);
-        &snapshot.dates[..sheet_end]
+    pub(crate) fn sheet(&self, today: Date, busy: &Days<usize>, fullest: usize) -> &[Date] {
+        self.snapshot.published(Some(today), busy, fullest)
     }
-    fn edge(&self, group: &str, query: &Query, sheet: &[Date]) -> Option<Date> {
+    fn edge(&self, group: &str, today: Date, marks: bool, sheet: &[Date]) -> Option<Date> {
         let lessons = self.snapshot.schedule.get(group);
         let unread = self.snapshot.unread.get(group);
         let edge = lessons.and_then(|days| {
@@ -226,7 +250,7 @@ impl Context {
                 last = last.max(sunday.min(sheet_last));
             }
             if let Some(unread) = unread {
-                if query.marks {
+                if marks {
                     for &day in unread.keys() {
                         let next = last + Duration::days(1);
                         let after = sheet
@@ -237,9 +261,7 @@ impl Context {
                             last = day;
                         }
                     }
-                } else if let Some((&day, _)) =
-                    unread.range(query.today..).find(|(_, known)| !**known)
-                {
+                } else if let Some((&day, _)) = unread.range(today..).find(|(_, known)| !**known) {
                     last = last.min(day - Duration::days(1));
                 }
             }
@@ -257,8 +279,8 @@ impl Context {
         };
         let lessons = snapshot.schedule.get(&group.id);
         let unread = snapshot.unread.get(&group.id);
-        let sheet = self.sheet(query, busy, fullest);
-        let edge = self.edge(&group.id, query, sheet);
+        let sheet = self.sheet(query.today, busy, fullest);
+        let edge = self.edge(&group.id, query.today, query.marks, sheet);
         let end = edge.map_or(0, |last| snapshot.dates.partition_point(|d| *d <= last));
         let covered = &snapshot.dates[..end];
         let window: Vec<_> = (0..query.days)
@@ -308,12 +330,7 @@ impl Context {
             if let Some(state) = state {
                 value["st"] = json!(state);
             }
-            if !self.bells.is_empty()
-                && let Some(grid) = snapshot.bells.get(&day)
-                && grid
-                    .iter()
-                    .any(|(n, times)| self.bells.get(n) != Some(times))
-            {
+            if let Some(grid) = self.own_bells(day) {
                 value["bl"] = json!(grid);
             }
             if query.marks

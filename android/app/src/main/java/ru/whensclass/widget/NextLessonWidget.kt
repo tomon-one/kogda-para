@@ -56,7 +56,7 @@ class NextLessonWidget : GlanceAppWidget() {
         provideContent {
             // Потоком, а не разовым чтением: см. [ScheduleStore.widgetStates].
             val state by store.widgetStates.collectAsState(initial = first)
-            val schedule = ScheduleWidget.parse(state?.scheduleJson)
+            val schedule = state?.schedule
             val colors = WidgetColors.resolve(context, ThemeChoice.from(state?.theme))
             // Часы — в корне и параметром дальше: корень перекомпонуется на каждую перерисовку, вложенное — нет.
             val now = moment(currentState(ScheduleWidget.KEY_TICK))
@@ -104,7 +104,7 @@ class NextLessonWidget : GlanceAppWidget() {
                             unsupported -> "обновите приложение"
                             broken -> if (editing) "правка ⟳" else "сбой ⟳"
                             done -> "обновлено"
-                            else -> formatFetchedShort(state?.fetchedAt ?: 0L) + " ⟳"
+                            else -> formatFetchedShort(state?.fetchedAt ?: 0L, millisOf(now)) + " ⟳"
                         },
                         style = TextStyle(
                             fontSize = 11.sp,
@@ -144,7 +144,7 @@ class NextLessonWidget : GlanceAppWidget() {
                 val unread = when {
                     next.unreadOn == null -> null
                     next.unreadOn == next.day -> "не прочитан"
-                    else -> formatDayTitleShort(next.unreadOn).substringBefore(",") + " не прочитан"
+                    else -> formatDayTitleShort(next.unreadOn, today).substringBefore(",") + " не прочитан"
                 }
                 // Календарный график — тихой пометкой и у дня с парой: сессия пар не отменяет.
                 val mark = schedule?.days?.firstOrNull { it.date == next.day.toString() }
@@ -207,8 +207,8 @@ class NextLessonWidget : GlanceAppWidget() {
                 if (!tight) Text(
                     when {
                         pair -> places(next)
-                        foreign -> "⚠ чужая ссылка · " + place(lesson).removeSuffix("  ⧉")
-                        else -> place(lesson)
+                        foreign -> "⚠ чужая ссылка · " + place(lesson)
+                        else -> place(lesson, copyable = true)
                     },
                     maxLines = 1,
                     style = TextStyle(
@@ -381,7 +381,7 @@ internal fun nextLessonWhen(day: LocalDate, now: java.time.LocalDateTime, ongoin
         }
         day == today -> "сегодня"
         day == today.plusDays(1) && !night -> "завтра"
-        else -> day.format(java.time.format.DateTimeFormatter.ofPattern("EEE, d MMMM", java.util.Locale.forLanguageTag("ru")))
+        else -> formatDayDate(day)
     }
 }
 
@@ -431,20 +431,20 @@ private const val CHAR_EM = 0.6f
  * с преподавателем: иначе не понять, чью сняли.
  */
 internal fun places(next: NextLesson): String =
-    next.lessons.joinToString(" / ") { place(it, withKind = false).removeSuffix("  ⧉") } +
+    next.lessons.joinToString(" / ") { place(it, withKind = false) } +
         next.off.joinToString("") { off ->
             val who = off.teachers.firstOrNull()?.takeIf { next.lessons.any { it.subject == off.subject } }
             " · отменена: " + off.subject + (who?.let { ", $it" } ?: "")
         }
 
-private fun place(lesson: LessonDto, withKind: Boolean = true): String = buildString {
+private fun place(lesson: LessonDto, withKind: Boolean = true, copyable: Boolean = false): String = buildString {
     // Замена — первым словом: другой предмет без пометки похож на ошибку виджета.
     if (lesson.replaces != null && !lesson.isCancelled) append("замена · ")
     // Место — первым, тип — после: строка обрезается справа.
     if (lesson.isOnline) {
         // Значок обещает копирование ссылки — только когда она есть.
         append(onlineLabel(lesson))
-        if (lesson.url != null) append("  ⧉")
+        if (copyable && lesson.url != null) append("  ⧉")
     } else {
         append(roomLabel(lesson.room) ?: "место не указано")
     }

@@ -12,6 +12,10 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val RU = Locale.forLanguageTag("ru")
+private val TIME = DateTimeFormatter.ofPattern("HH:mm", RU)
+private val DAY_DATE = DateTimeFormatter.ofPattern("EEE, d MMMM", RU)
+private val WEEK_DAY = DateTimeFormatter.ofPattern("EEE, d MMM", RU)
+private val DATE_TIME = DateTimeFormatter.ofPattern("d MMMM, HH:mm", RU)
 private val DAY_FORMAT = DateTimeFormatter.ofPattern("d MMMM, EEEE", RU)
 private val SHORT_DAY = DateTimeFormatter.ofPattern("d MMMM", RU)
 
@@ -25,6 +29,29 @@ val COLLEGE_ZONE: ZoneId = ZoneId.of("Asia/Novosibirsk")
 fun collegeNow(): LocalDateTime = LocalDateTime.now(COLLEGE_ZONE)
 
 fun collegeToday(): LocalDate = LocalDate.now(COLLEGE_ZONE)
+
+// Пропускаем время разбора и распределяем клиентов общего Wi-Fi по разным секундам.
+internal val refreshOffset = kotlin.random.Random.nextInt(15, 45)
+
+internal fun refreshDue(
+    bells: Map<String, List<String>>, now: LocalDateTime, last: Long, offset: Int,
+): Boolean {
+    val minute = Math.floorDiv(now.toLocalTime().toSecondOfDay() - offset, 60)
+    if (minute < 6 * 60) return false
+    var slot = minute - minute % 20
+    for (range in bells.values) {
+        val start = parseTime(range.firstOrNull())?.toSecondOfDay()?.div(60) ?: continue
+        for (delta in listOf(-20, -10, -5, 0, 5, 10)) {
+            if (start + delta in (slot + 1)..minute) slot = start + delta
+        }
+    }
+    val planned = millisOf(now.toLocalDate().atStartOfDay().plusMinutes(slot.toLong()))
+    // checked меняется в начале разбора, поэтому дожидаемся и возможного повтора службы.
+    val due = planned + offset * 1000L
+    val ms = millisOf(now)
+    return last > ms || last < due || (last < due + 120_000L && ms >= due + 120_000L) ||
+        ms - last >= 5 * 60_000L
+}
 
 /**
  * Ближайший момент, когда содержимое меняется само: звонок сегодня позже `now` или полночь с минутой.
@@ -56,12 +83,12 @@ fun dayPrefix(day: LocalDate, today: LocalDate = collegeToday()): String? = when
 fun formatDayTitleShort(day: LocalDate, today: LocalDate = collegeToday()): String {
     val prefix = dayPrefix(day, today)
     if (prefix != null) return "$prefix, " + day.format(SHORT_DAY)
-    return day.format(DateTimeFormatter.ofPattern("EEE, d MMMM", RU))
+    return formatDayDate(day)
 }
 
 /** Подпись дня в недельном виджете: «пн, 8 сент.». */
 fun formatWeekDay(day: LocalDate): String =
-    day.format(DateTimeFormatter.ofPattern("EEE, d MMM", RU))
+    day.format(WEEK_DAY)
 
 /** Заголовок недельного виджета: «Неделя 7–12 сент.». Месяц пишем один раз, если неделя его не пересекает. */
 fun formatWeekRange(from: LocalDate, to: LocalDate): String {
@@ -102,7 +129,7 @@ fun formatFetchedAt(millis: Long): String =
  */
 private fun checkedAt(millis: Long, bare: Boolean = false): String {
     val moment = LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), ZoneId.systemDefault())
-    val time = moment.format(DateTimeFormatter.ofPattern("HH:mm", RU))
+    val time = moment.format(TIME)
     return when (moment.toLocalDate()) {
         LocalDate.now() -> if (bare) time else "в $time"
         LocalDate.now().minusDays(1) -> "вчера в $time"
@@ -125,8 +152,8 @@ fun serviceLine(
         ?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
         ?.takeIf { it > 0 }
         ?.let { "Последняя проверка на сервере: " + checkedAt(it, bare = true) }
-    STATUS_EDITING -> sinceIso?.let { "Колледж правит таблицу " + sinceShort(it, today) }
-    "stale" -> sinceIso?.let { "Сервер не читает таблицу " + sinceShort(it, today) }
+    STATUS_EDITING -> sinceIso?.let { sinceShort(it, today) }?.let { "Колледж правит таблицу " + it }
+    "stale" -> sinceIso?.let { sinceShort(it, today) }?.let { "Сервер не читает таблицу " + it }
     else -> null
 }
 
@@ -135,14 +162,14 @@ fun sinceShort(iso: String, today: LocalDate = LocalDate.now()): String? {
     val since = runCatching { Instant.parse(iso) }.getOrNull() ?: return null
     val local = LocalDateTime.ofInstant(since, ZoneId.systemDefault())
     return when (local.toLocalDate()) {
-        today -> "с " + local.format(DateTimeFormatter.ofPattern("HH:mm", RU))
+        today -> "с " + local.format(TIME)
         today.minusDays(1) -> "со вчерашнего дня"
         else -> "с " + local.format(SHORT_DAY)
     }
 }
 
 /** «вс, 27 сентября» — день без «сегодня» и «завтра»: уведомления висят и после полуночи. */
-fun formatDayDate(day: LocalDate): String = day.format(DateTimeFormatter.ofPattern("EEE, d MMMM", RU))
+fun formatDayDate(day: LocalDate): String = day.format(DAY_DATE)
 
 /**
  * То же время, но коротко — для шапки виджета: «19:12», «вчера 21:40», «5 сен».
@@ -153,7 +180,7 @@ fun formatFetchedShort(millis: Long, nowMillis: Long = System.currentTimeMillis(
     val zone = ZoneId.systemDefault()
     val moment = LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), zone)
     val today = LocalDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), zone).toLocalDate()
-    val time = moment.format(DateTimeFormatter.ofPattern("HH:mm", RU))
+    val time = moment.format(TIME)
     return when (moment.toLocalDate()) {
         today -> time
         today.minusDays(1) -> "вчера $time"
@@ -300,7 +327,7 @@ fun plural(n: Int, one: String, few: String, many: String): String {
 fun formatSince(iso: String, now: Instant = Instant.now()): String {
     val since = runCatching { Instant.parse(iso) }.getOrNull() ?: return iso
     val local = LocalDateTime.ofInstant(since, ZoneId.systemDefault())
-    val when_ = local.format(DateTimeFormatter.ofPattern("d MMMM, HH:mm", Locale.forLanguageTag("ru")))
+    val when_ = local.format(DATE_TIME)
     val minutes = Duration.between(since, now).toMinutes().coerceAtLeast(0)
     val ago = when {
         minutes < 60 -> plural(minutes.toInt().coerceAtLeast(1), "минуту", "минуты", "минут")
@@ -314,7 +341,7 @@ fun formatSince(iso: String, now: Instant = Instant.now()): String {
 fun formatSinceMoment(iso: String): String {
     val since = runCatching { Instant.parse(iso) }.getOrNull() ?: return iso
     return LocalDateTime.ofInstant(since, ZoneId.systemDefault())
-        .format(DateTimeFormatter.ofPattern("d MMMM, HH:mm", Locale.forLanguageTag("ru")))
+        .format(DATE_TIME)
 }
 
 /** Сколько пар — по номерам, не по записям: блок пополам даёт две записи одного номера. */

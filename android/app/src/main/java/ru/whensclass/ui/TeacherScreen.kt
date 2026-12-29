@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -23,7 +24,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.foundation.gestures.draggable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,7 +35,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ru.whensclass.data.GroupDto
 import ru.whensclass.data.ScheduleDto
@@ -125,16 +124,17 @@ fun TeacherScreen(
             pickedName = teachers?.firstOrNull { it.id == openId }?.name.orEmpty()
         }
     }
+    fun restorePrevious() {
+        viaOpen = false
+        pickedId = beforeId
+        pickedName = beforeName
+        browsing = beforeBrowsing
+    }
     var handledEnter by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(enterKey) }
     LaunchedEffect(enterKey) {
         if (enterKey != handledEnter) {
             handledEnter = enterKey
-            if (viaOpen) {
-                viaOpen = false
-                pickedId = beforeId
-                pickedName = beforeName
-                browsing = beforeBrowsing
-            }
+            if (viaOpen) restorePrevious()
         }
     }
     if (ownSchedule != null && !browsing) {
@@ -178,19 +178,17 @@ fun TeacherScreen(
     // ⟳ не дошёл до сервера — на экране прежнее, как на сайте.
     var reloadFailed by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    // Список уходит из композиции на всё время просмотра расписания.
+    val listState = rememberLazyListState()
 
     // Открытый из «Пересдач» закрывают — вкладка возвращает своё, а человек — в «Пересдачи».
     fun close() {
+        schedule = null
         if (viaOpen) {
-            viaOpen = false
-            pickedId = beforeId
-            pickedName = beforeName
-            browsing = beforeBrowsing
-            schedule = null
+            restorePrevious()
             onLeaveOpened()
         } else {
             pick(null)
-            schedule = null
         }
     }
 
@@ -215,18 +213,16 @@ fun TeacherScreen(
         loading = false
     }
 
-    val chosen = picked
-    if (chosen != null) {
+    if (picked != null) {
         ChosenTeacher(
-            teacher = chosen,
-            schedule = schedule.takeIf { loadedFor == chosen.id },
+            teacher = picked,
+            schedule = schedule.takeIf { loadedFor == picked.id },
             loading = loading,
             reloadFailed = reloadFailed && !loading,
             failedCode = failedCode,
             unsupported = unsupported,
             teacherList = listName == "Список преподавателей",
             plates = plates,
-            today = now.toLocalDate(),
             now = now,
             subjects = subjects,
             compact = compact,
@@ -244,7 +240,10 @@ fun TeacherScreen(
     // Список отступает от клавиатуры.
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         plates?.invoke()
-        SearchField(query, { query = it }, searchLabel, Modifier.padding(horizontal = 16.dp))
+        SearchField(query, {
+            query = it
+            listState.requestScrollToItem(0)
+        }, searchLabel, Modifier.padding(horizontal = 16.dp))
 
         val list = teachers
         when {
@@ -258,29 +257,28 @@ fun TeacherScreen(
             }
 
             else -> {
-                val found = remember(list, query) {
-                    if (query.isBlank()) list
-                    else list.filter { matchesQuery(it.name, query) }
-                }
+                val found = remember(list, query) { list.search(query) }
                 // Закреплённые — отдельной группой сверху: видно, что закреплены, и при снятии не
                 // перелетают через весь список. Сам человек — отдельной строкой над всеми.
-                val self = remember(found, selfId) { found.firstOrNull { it.id == selfId } }
-                val favourites = remember(found, pinned, selfId) {
-                    found.filter { it.id in pinned && it.id != selfId }
-                }
-                val others = remember(found, pinned, selfId) {
-                    found.filter { it.id !in pinned && it.id != selfId }
+                val self = remember(found, selfId) { selfId?.let { id -> found.firstOrNull { it.id == id } } }
+                val (favourites, others) = remember(found, pinned, selfId) {
+                    val candidates = if (self == null) found else found.filterNot { it.id == selfId }
+                    if (pinned.isEmpty()) emptyList<GroupDto>() to candidates
+                    else candidates.partition { it.id in pinned }
                 }
 
                 // Без общего зазора: строки одной буквы — одна карточка ([lettered]); отдельные сверху отступают сами.
+                val separate = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surface)
                 LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
                 ) {
                     self?.let { own ->
                         item(key = "self-title") { SectionTitle("Ваше расписание") }
                         item(key = "self") {
                             TeacherRow(
-                                modifier = Modifier.padding(bottom = 6.dp),
+                                modifier = separate,
                                 teacher = own,
                                 pinned = own.id in pinned,
                                 isSelf = true,
@@ -297,10 +295,9 @@ fun TeacherScreen(
                             contentType = { "teacher" },
                         ) { teacher ->
                             TeacherRow(
-                                modifier = Modifier.padding(bottom = 6.dp),
+                                modifier = separate,
                                 teacher = teacher,
                                 pinned = true,
-                                isSelf = teacher.id == selfId,
                                 onOpen = { pick(teacher) },
                                 onTogglePin = { onTogglePin(teacher.id) },
                             )
@@ -321,14 +318,13 @@ fun TeacherScreen(
                         item(key = "others") { SectionTitle(othersTitle) }
                     }
                     // По буквам, как в «Найдите себя»: одна карточка на букву.
-                    lettered(others, name = { it.name }, key = { it.id }, onPick = { pick(it) }) { teacher ->
+                    lettered(others) { teacher, modifier ->
                         TeacherRow(
                             teacher = teacher,
                             pinned = false,
-                            isSelf = teacher.id == selfId,
                             onOpen = { pick(teacher) },
                             onTogglePin = { onTogglePin(teacher.id) },
-                            inCard = true,
+                            modifier = modifier,
                         )
                     }
                     if (query.isBlank()) {
@@ -336,111 +332,6 @@ fun TeacherScreen(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ChosenTeacher(
-    teacher: GroupDto,
-    schedule: ScheduleDto?,
-    loading: Boolean,
-    reloadFailed: Boolean,
-    failedCode: Int?,
-    unsupported: Boolean,
-    teacherList: Boolean,
-    plates: (@Composable () -> Unit)?,
-    today: java.time.LocalDate,
-    now: java.time.LocalDateTime,
-    subjects: ru.whensclass.data.SubjectNames,
-    compact: Boolean? = null,
-    onBack: () -> Unit,
-) {
-    // Палец на строке с именем листает список, как с полоски: в альбомной строка и полоска — почти
-    // весь экран над парами.
-    val dragSink = remember { mutableStateOf<((Float) -> Unit)?>(null) }
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (schedule == null || schedule.days.isEmpty()) plates?.invoke()
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp)
-                .draggable(
-                    androidx.compose.foundation.gestures.rememberDraggableState { dragSink.value?.invoke(it) },
-                    androidx.compose.foundation.gestures.Orientation.Vertical,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                // Открыт из «Пересдач», а списка преподавателей ещё нет — имя из ответа, как на сайте.
-                teacher.name.ifEmpty { schedule?.groupName.orEmpty() },
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = onBack) { Text("К списку", maxLines = 1, softWrap = false) }
-        }
-
-        if (reloadFailed && schedule != null) {
-            Text(
-                "Не обновилось — на экране прежнее.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
-            )
-        }
-        when {
-            // Обновление открытого — без крутилки на месте пар: прокрутка и прочитанное остаются, пока не пришло новое.
-            loading && schedule == null -> Centered { CircularProgressIndicator() }
-            schedule == null -> Centered {
-                Text(
-                    when {
-                        // Сервер ответил: такого нет — ссылка или имя устарели.
-                        failedCode == 404 && teacherList ->
-                            "Такого преподавателя нет в таблице. Найдите его в списке."
-                        failedCode == 404 -> "Такой группы нет в таблице. Найдите её в списке."
-                        unsupported || failedCode != null ->
-                            "Расписание не загрузилось. " + failureText(true, unsupported, "его")
-                        else -> "Расписание не загрузилось. Проверьте интернет и нажмите ⟳ вверху."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            // Дней нет — не пустой экран, а объяснение с выходом к таблице, как у своего расписания.
-            else -> if (!explainMissing(schedule, today, null)) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // «Сейчас» — над днями: искать сегодняшний день не надо. Только у преподавателя
-                    // из списка: открытый из «Пересдач» — не тот, о ком спрашивают.
-                    if (teacherList) teacherNow(schedule, now)?.let { TeacherNowCard(it) }
-                    ScheduleDays(
-                        modifier = Modifier.weight(1f),
-                        schedule = schedule,
-                        today = today,
-                        weekStrip = true,
-                        header = plates,
-                        dragSink = dragSink,
-                        subjects = subjects,
-                        compact = compact,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Что у преподавателя сейчас — строкой по расписанию и честной подписью под ней. */
-@Composable
-private fun TeacherNowCard(line: String) {
-    CardFrame(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Text(line, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(
-                "По расписанию — перемен и уходов не знаем.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }
@@ -461,59 +352,40 @@ private fun TeacherRow(
     pinned: Boolean,
     onOpen: () -> Unit,
     onTogglePin: () -> Unit,
-    modifier: Modifier = Modifier,
+    modifier: Modifier,
     isSelf: Boolean = false,
-    /** Строка внутри общей карточки буквы ([lettered]): своей подложки нет. */
-    inCard: Boolean = false,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = if (inCard) {
-            modifier.fillMaxWidth()
-        } else {
-            modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surface)
-        },
-    ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clickable(onClick = onOpen)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            ) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        val name = Modifier.weight(1f).heightIn(min = 48.dp)
+            .clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 12.dp)
+        if (isSelf) {
+            Column(name) {
                 Text(teacher.name, style = MaterialTheme.typography.bodyLarge)
-                // Себя человек ищет в списке первым делом — отмечаем.
-                if (isSelf) {
-                    Text(
-                        "это вы",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
+                Text("это вы", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
-            // Экранный чтец: что делает звёздочка и в каком она положении — символ «★» не объясняет.
-            Text(
-                if (pinned) "★" else "☆",
-                style = MaterialTheme.typography.titleMedium,
-                color = if (pinned) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .toggleable(value = pinned, role = Role.Checkbox, onValueChange = { onTogglePin() })
-                    .semantics {
-                        contentDescription = "Закрепить наверху списка"
-                        stateDescription = if (pinned) "закреплён" else "не закреплён"
-                    }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            )
+        } else {
+            Text(teacher.name, modifier = name, style = MaterialTheme.typography.bodyLarge)
+        }
+        // Экранный чтец: что делает звёздочка и в каком она положении — символ «★» не объясняет.
+        Text(
+            if (pinned) "★" else "☆",
+            style = MaterialTheme.typography.titleMedium,
+            color = if (pinned) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .toggleable(value = pinned, role = Role.Checkbox, onValueChange = { onTogglePin() })
+                .semantics {
+                    contentDescription = "Закрепить наверху списка"
+                    stateDescription = if (pinned) "закреплён" else "не закреплён"
+                }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        )
     }
 }
 
 @Composable
-private fun Centered(content: @Composable () -> Unit) {
+internal fun Centered(content: @Composable () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(32.dp),
         horizontalArrangement = Arrangement.Center,

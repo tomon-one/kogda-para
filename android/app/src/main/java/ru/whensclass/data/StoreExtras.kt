@@ -20,7 +20,7 @@ internal suspend fun ScheduleStore.putExtraSchedules(fresh: Collection<ScheduleD
     }
 }
 
-internal fun ScheduleStore.decodeExtraSchedules(body: String?): Map<String, ScheduleDto> {
+internal fun ScheduleStore.parseExtraSchedules(body: String?): Map<String, ScheduleDto> {
     val entries = body?.let { runCatching { json.decodeFromString<JsonObject>(it) }.getOrNull() }
     return buildMap {
         entries?.forEach { (id, value) ->
@@ -110,5 +110,9 @@ internal suspend fun ScheduleStore.editExtras(change: (List<ExtraGroup>) -> List
 }
 
 internal suspend fun ScheduleStore.editExtras(change: (List<ExtraGroup>, String?) -> List<ExtraGroup>) {
-    context.dataStore.edit { writeExtras(it, change(readExtras(it), it[KEY_GROUP_ID])) }
+    context.dataStore.edit { prefs ->
+        val before = readExtras(prefs)
+        val after = change(before, prefs[KEY_GROUP_ID])
+        if (before != after) writeExtras(prefs, after)
+    }
 }

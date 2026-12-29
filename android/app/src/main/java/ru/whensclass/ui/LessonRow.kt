@@ -1,5 +1,6 @@
 package ru.whensclass.ui
 
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import android.provider.Settings as SystemSettings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameMillis
@@ -31,7 +32,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.SpanStyle
@@ -50,6 +50,26 @@ import ru.whensclass.widget.onlineLabel
 import ru.whensclass.widget.roomLabel
 import ru.whensclass.widget.lessonTime
 import ru.whensclass.widget.shortenName
+
+internal val LocalShowAnthem = compositionLocalOf { false }
+
+// Номера главного корпуса в расписании. Кабинеты 55 и 55/… относятся ко второму входу.
+private val mainRoom = Regex("""(\d{3}|(?!55)\d{2})(/\d)?[А-Яа-яA-Za-z]?""")
+
+internal fun possibleAnthem(lesson: LessonDto, start: String?): Boolean =
+    lesson.number == 1 && start == "08:20" && !lesson.isOnline && !lesson.isCancelled &&
+        mainRoom.matches(lesson.room.orEmpty().trim())
+
+@Composable
+internal fun AnthemMark(lesson: LessonDto, start: String?) {
+    if (LocalShowAnthem.current && possibleAnthem(lesson, start)) {
+        Text(
+            "Возможен гимн",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.online,
+        )
+    }
+}
 
 /**
  * Ширина колонки времени: номер и начало пары; одна и со значками групп под ними: три номера в ряд
@@ -71,6 +91,14 @@ private const val COMPACT_BELOW_DP = 360f
 internal fun compactView(choice: Boolean?, widthDp: Float): Boolean =
     choice ?: (widthDp < COMPACT_BELOW_DP)
 
+@Composable
+internal fun scaledWidth(): Float = with(LocalDensity.current) {
+    LocalWindowInfo.current.containerSize.width.toDp().value / fontScale.coerceAtLeast(1f)
+}
+
+@Composable
+internal fun compactView(choice: Boolean?): Boolean = compactView(choice, scaledWidth())
+
 /**
  * Строка пары. Колонка времени одной ширины на все строки, чтобы взгляд находил начало следующей; в
  * тесноте время уходит строкой над названием.
@@ -87,23 +115,19 @@ internal fun LessonRow(
     saidAbove: Boolean = false,
     /** Название предмета как его показывать: короткое от службы или своё. */
     subject: String = lesson.subject,
-    /** Компактный вид: время одной строкой, подписи в одну строку, отступы меньше; null — по ширине. */
-    compact: Boolean? = null,
+    foreign: Boolean,
+    compact: Boolean,
 ) {
-    // Пара только у других выбранных групп: видна сразу — приглушённая строка на сером фоне и подпись.
-    val foreign = groups.isNotEmpty() && 0 !in lesson.slots
     val main = if (past || foreign) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
     // Колонка растёт со шрифтом: время в sp, колонка в dp.
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val timeColumn = TIME_COLUMN * scale
     // Тесно (крупный шрифт или масштаб) — время строкой над названием: сбоку названию остаётся
     // мало, и длинные слова рвутся.
-    val width = LocalConfiguration.current.screenWidthDp / scale
-    val stacked = width < STACK_BELOW_DP
-    val tight = compactView(choice = compact, widthDp = width)
+    val stacked = scaledWidth() < STACK_BELOW_DP
     // Пара — плитка внутри карточки дня: видно, где кончается одна и начинается другая.
     val background = Modifier
-        .padding(start = 6.dp, end = 6.dp, bottom = if (tight) 3.dp else 4.dp)
+        .padding(start = 6.dp, end = 6.dp, bottom = if (compact) 3.dp else 4.dp)
         .fillMaxWidth()
         // Скруглённый фон без обрезки: обрезка по форме на каждом кадре утяжеляла листание, а
         // содержимое за край плитки не выходит.
@@ -118,7 +142,8 @@ internal fun LessonRow(
             },
             RoundedCornerShape(14.dp),
         )
-    val subject: @Composable () -> Unit = {
+    val hasCredit = lesson.hasCredit
+    val content: @Composable () -> Unit = {
         Column {
             // Чья пара — первой строкой: сначала видно, что она не своя.
             if (foreign && !saidAbove) {
@@ -131,11 +156,11 @@ internal fun LessonRow(
                 )
             }
             Text(
-                if (lesson.hasCredit) withoutCredit(subject) else subject,
+                if (hasCredit) withoutCredit(subject) else subject,
                 // Перенос — по слогам с дефисом и по дефису в слове, а не посреди слова без знака.
                 style = MaterialTheme.typography.bodyLarge.copy(
                     // Компактно — на пункт меньше: строк в карточке помещается больше.
-                    fontSize = if (tight) 15.sp else MaterialTheme.typography.bodyLarge.fontSize,
+                    fontSize = if (compact) 15.sp else MaterialTheme.typography.bodyLarge.fontSize,
                     hyphens = Hyphens.Auto,
                     lineBreak = LineBreak.Paragraph,
                 ),
@@ -144,7 +169,7 @@ internal fun LessonRow(
                 textDecoration = if (lesson.isCancelled) TextDecoration.LineThrough else null,
             )
 
-            Spacer(Modifier.height(if (tight) 2.dp else 4.dp))
+            Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
             // Тип занятия и аудитория — то, ради чего сюда заглядывают: сразу под названием.
             val place: @Composable (Modifier) -> Unit = { placeModifier ->
                 if (lesson.isOnline) {
@@ -159,19 +184,19 @@ internal fun LessonRow(
             // Подпись группы — вместо преподавателя: в своём расписании преподавателю важно, кому читается пара.
             val who = lesson.groups?.let(::listOf) ?: lesson.teachers.map(::shortenName)
             // Тип занятия — через точку после последней подписи: рядом с длинным местом он висел бы посреди его строк.
-            val kind = if (lesson.hasCredit) "Зачёт" else kindName(lesson.kind)
+            val kind = if (hasCredit) "Зачёт" else kindName(lesson.kind)
             val kindColor = MaterialTheme.colorScheme.error
             val line = (who.ifEmpty { if (kind == null) emptyList() else listOf("") }).mapIndexed { index, name ->
                 buildAnnotatedString {
                     append(name)
                     if (kind != null && index >= who.lastIndex) {
                         if (name.isNotEmpty()) append(" · ")
-                        if (lesson.hasCredit) withStyle(SpanStyle(color = kindColor, fontWeight = FontWeight.SemiBold)) { append(kind) }
+                        if (hasCredit) withStyle(SpanStyle(color = kindColor, fontWeight = FontWeight.SemiBold)) { append(kind) }
                         else append(kind)
                     }
                 }
             }
-            if (tight) {
+            if (compact) {
                 // Тесно: место и подпись — одной строкой, а не столбиком; длинная переносится по словам.
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -203,6 +228,7 @@ internal fun LessonRow(
                 }
             }
 
+            AnthemMark(lesson, bells["1"]?.firstOrNull())
             lesson.url?.let { OnlineLink(it, muted = past) }
 
             if (lesson.isCancelled) {
@@ -225,110 +251,88 @@ internal fun LessonRow(
 
         }
     }
-    if (stacked) {
-        Column(modifier = background.padding(horizontal = if (tight) 8.dp else 16.dp, vertical = if (tight) 6.dp else 12.dp)) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(if (tight) 8.dp else 10.dp),
-                verticalArrangement = Arrangement.spacedBy(if (tight) 2.dp else 4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
+    val timing: @Composable () -> Unit = {
+        Text(
+            "${lesson.number} пара",
+            style = if (compact) MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)
+            else MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        if (stacked || compact) {
+            lessonTime(bells, lesson.number)?.let {
                 Text(
-                    "${lesson.number} пара",
-                    style = if (tight) MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)
-                    else MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    it,
+                    style = if (compact) MaterialTheme.typography.labelMedium
+                        .copy(fontSize = 11.sp, lineHeight = 14.sp)
+                    else MaterialTheme.typography.labelLarge,
+                    fontWeight = if (isNow) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isNow) MaterialTheme.colorScheme.primary else main,
                     maxLines = 1,
                 )
-                lessonTime(bells, lesson.number)?.let {
+            }
+        } else {
+            val times = bells[lesson.number.toString()]
+            // Начало крупно, конец под ним.
+            times?.getOrNull(0)?.takeIf { it.isNotEmpty() }?.let { start ->
+                Text(
+                    start,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, lineHeight = 22.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = if (isNow) MaterialTheme.colorScheme.primary else main,
+                    maxLines = 1,
+                )
+                times.getOrNull(1)?.takeIf { it.isNotEmpty() }?.let { end ->
                     Text(
-                        it,
-                        style = if (tight) MaterialTheme.typography.labelMedium
-                            .copy(fontSize = 11.sp, lineHeight = 14.sp)
-                        else MaterialTheme.typography.labelLarge,
-                        fontWeight = if (isNow) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isNow) MaterialTheme.colorScheme.primary else main,
+                        end,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
                 }
-                if (isNow) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        NowDot()
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            "идёт",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-                if (groups.isNotEmpty()) GroupMarks(lesson.slots, groups)
             }
-            Spacer(Modifier.height(if (tight) 4.dp else 6.dp))
-            subject()
+        }
+        if (isNow) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                NowDot()
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    "идёт",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        if (groups.isNotEmpty()) {
+            val marks = if (stacked) Modifier else Modifier.padding(top = if (compact) 4.dp else 6.dp)
+            GroupMarks(lesson.slots, groups, marks)
+        }
+    }
+    if (stacked) {
+        Column(modifier = background.padding(horizontal = if (compact) 8.dp else 16.dp, vertical = if (compact) 6.dp else 12.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                timing()
+            }
+            Spacer(Modifier.height(if (compact) 4.dp else 6.dp))
+            content()
         }
     } else {
         Row(
             modifier = background
-                .height(IntrinsicSize.Min)
-                .padding(horizontal = if (tight) 8.dp else 12.dp, vertical = if (tight) 6.dp else 10.dp),
+                .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 6.dp else 10.dp),
             verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.width(timeColumn)) {
-                Text(
-                    "${lesson.number} пара",
-                    style = if (tight) MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp)
-                    else MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-                if (tight) {
-                    // Компактно — одна строка «09:00–10:30» вместо начала крупно и конца под ним.
-                    lessonTime(bells, lesson.number)?.let {
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, lineHeight = 14.sp),
-                            fontWeight = if (isNow) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isNow) MaterialTheme.colorScheme.primary else main,
-                            maxLines = 1,
-                        )
-                    }
-                } else {
-                    // Начало крупно, конец под ним.
-                    bells[lesson.number.toString()]?.getOrNull(0)?.takeIf { it.isNotEmpty() }?.let { start ->
-                        Text(
-                            start,
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, lineHeight = 22.sp),
-                            fontWeight = FontWeight.Bold,
-                            color = if (isNow) MaterialTheme.colorScheme.primary else main,
-                            maxLines = 1,
-                        )
-                        bells[lesson.number.toString()]?.getOrNull(1)?.takeIf { it.isNotEmpty() }?.let { end ->
-                            Text(
-                                end,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-                if (isNow) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        NowDot()
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            "идёт",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-                if (groups.isNotEmpty()) GroupMarks(lesson.slots, groups, Modifier.padding(top = if (tight) 4.dp else 6.dp))
+                timing()
             }
 
-            Spacer(Modifier.width(if (tight) 8.dp else 10.dp))
+            Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
 
-            Box(modifier = Modifier.weight(1f)) { subject() }
+            Box(modifier = Modifier.weight(1f)) { content() }
         }
     }
 }

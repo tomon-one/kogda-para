@@ -15,7 +15,8 @@ import ru.whensclass.widget.roomLabel
  */
 fun teacherNow(schedule: ScheduleDto, now: LocalDateTime): String? {
     val today = now.toLocalDate()
-    val day = schedule.days.firstOrNull { it.date == today.toString() } ?: return "Сегодня пар нет"
+    val date = today.toString()
+    val day = schedule.days.firstOrNull { it.date == date } ?: return "Сегодня пар нет"
     // Что в этот день, служба не знает: «свободен» было бы выдумкой.
     if (day.unreadMark != null) return null
     if (day.absent) return "Сегодня выходной"
@@ -26,7 +27,7 @@ fun teacherNow(schedule: ScheduleDto, now: LocalDateTime): String? {
     currentLessonNumber(bells, today, now)?.let { current ->
         val at = lessons.filter { it.number == current }
         if (at.isNotEmpty()) {
-            val parts = mutableListOf("Сейчас " + pairLabel(current))
+            val parts = mutableListOf("Сейчас $current-я пара")
             placeOf(at)?.let(parts::add)
             groupsOf(at)?.let(parts::add)
             bells[current.toString()]?.getOrNull(1)?.let { parts.add("до $it") }
@@ -60,5 +61,3 @@ private fun placeOf(lessons: List<LessonDto>): String? {
 private fun groupsOf(lessons: List<LessonDto>): String? =
     lessons.mapNotNull { it.groups?.trim()?.takeIf(String::isNotEmpty) }
         .distinct().joinToString(", ").ifEmpty { null }
-
-private fun pairLabel(number: Int): String = "$number-я пара"

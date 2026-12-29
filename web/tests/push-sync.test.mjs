@@ -4,9 +4,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 let current = null;
-globalThis.location = { href: 'https://kogda-para-nsk.ru/' };
+globalThis.location = new URL('https://kogda-para-nsk.ru/');
 const registration = {
   scope: 'https://kogda-para-nsk.ru/',
+  active: { state: 'activated' },
   pushManager: {
     getSubscription: () => Promise.resolve(current),
     subscribe: () => Promise.resolve(current),
@@ -28,10 +29,14 @@ Object.defineProperty(globalThis, 'navigator', {
 let calls = [];
 let down = false;
 let extraGone = false;
-globalThis.fetch = (path, init) => {
+globalThis.fetch = (url, init) => {
+  const { origin, pathname: path } = new URL(url);
+  assert.equal(origin, 'https://api.kogda-para-nsk.ru');
+  assert.equal(init.credentials, 'omit');
+  assert.equal(init.redirect, 'error');
   calls.push({ path, body: init && init.body ? JSON.parse(init.body) : null });
   if (down) return Promise.reject(new TypeError('Failed to fetch'));
-  const body = path === '/v1/push/key' ? { key: 'AAAA', extraGone } : {};
+  const body = path === '/v2/push/key' ? { key: 'AAAA', extraGone } : {};
   return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(body) });
 };
 
@@ -55,14 +60,14 @@ test('выключили без сети — отписка у службы по
   calls = [];
   down = true;
   await push.disable();
-  assert.deepEqual(calls.map((c) => c.path), ['/v1/push/remove']);
+  assert.deepEqual(calls.map((c) => c.path), ['/v2/push/remove']);
   assert.equal(current, null, 'браузер отписан и без ответа службы');
 
   down = false;
   calls = [];
   assert.equal(await push.sync({ kind: 'group', id: 'isp-1' }), false);
   await tick();
-  assert.deepEqual(calls, [{ path: '/v1/push/remove', body: { endpoint: 'https://fcm.googleapis.com/a' } }]);
+  assert.deepEqual(calls, [{ path: '/v2/push/remove', body: { endpoint: 'https://fcm.googleapis.com/a' } }]);
   // Дошло — больше не повторяется.
   calls = [];
   await push.sync({ kind: 'group', id: 'isp-1' });
@@ -76,7 +81,7 @@ test('браузер сменил подписку сам — новый адр�
   current = browserSubscription('https://fcm.googleapis.com/new');
   calls = [];
   assert.equal(await push.sync({ kind: 'group', id: 'isp-1' }), true);
-  const sent = calls.filter((c) => c.path === '/v1/push/subscribe');
+  const sent = calls.filter((c) => c.path === '/v2/push/subscribe');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].body.endpoint, 'https://fcm.googleapis.com/new');
   assert.equal(store.get('push').endpoint, 'https://fcm.googleapis.com/new');
@@ -96,7 +101,7 @@ test('добавление и удаление группы обновляют �
   assert.equal(push.behind(withExtra), true);
   // Старый API принимает обычную подписку, список на него не уходит.
   assert.equal(await push.sync(withExtra), true);
-  assert.equal(calls.find((c) => c.path === '/v1/push/subscribe').body.extras, undefined);
+  assert.equal(calls.find((c) => c.path === '/v2/push/subscribe').body.extras, undefined);
   extraGone = true;
   store.remove('pushKeyAt');
   calls = [];
@@ -105,7 +110,7 @@ test('добавление и удаление группы обновляют �
   } finally {
     extraGone = false;
   }
-  assert.deepEqual(calls.filter((c) => c.path === '/v1/push/subscribe').map((c) => c.body.extras),
+  assert.deepEqual(calls.filter((c) => c.path === '/v2/push/subscribe').map((c) => c.body.extras),
     [withExtra.extras, {}]);
   assert.equal(push.behind(own), false);
   assert.equal(await push.sync(own), false);
@@ -123,6 +128,7 @@ test('служба сменила ключ — подписка обновляе
   registration.pushManager.subscribe = () => Promise.resolve(current = browserSubscription('https://fcm.googleapis.com/b'));
   try {
     assert.equal(await push.sync({ kind: 'group', id: 'isp-1' }), true);
+    assert.deepEqual(calls.map((c) => c.path), ['/v2/push/key', '/v2/push/subscribe']);
   } finally {
     registration.pushManager.subscribe = subscribe;
   }
@@ -141,14 +147,14 @@ test('если браузер уже потерял подписку, серве
   calls = [];
   down = false;
   await push.disable();
-  assert.deepEqual(calls, [{ path: '/v1/push/remove', body: { endpoint } }]);
+  assert.deepEqual(calls, [{ path: '/v2/push/remove', body: { endpoint } }]);
   assert.equal(store.get('push-remove'), null);
 });
 
 test('на /tested/ до своего воркера подписка основного сайта не трогается', async () => {
   // Пока воркер /tested/ не встал, браузер отдаёт регистрацию основного
   // сайта (scope /): выключение здесь не должно снимать её подписку.
-  globalThis.location = { href: 'https://kogda-para-nsk.ru/tested/' };
+  globalThis.location = new URL('https://kogda-para-nsk.ru/tested/');
   try {
     store.set('push', { changes: true, remind: 0, kind: 'group', id: 'isp-1', site: 'tested', sent: Date.now(),
       endpoint: 'https://fcm.googleapis.com/main', key: 'AAAA' });
@@ -159,6 +165,61 @@ test('на /tested/ до своего воркера подписка основ
     assert.deepEqual(calls, []);
     assert.notEqual(current, null, 'подписка основного сайта цела');
   } finally {
-    globalThis.location = { href: 'https://kogda-para-nsk.ru/' };
+    globalThis.location = new URL('https://kogda-para-nsk.ru/');
+  }
+});
+
+test('если ready уже указывает на корневой воркер, tested не меняет его подписку', async () => {
+  const worker = navigator.serviceWorker;
+  const pending = new EventTarget();
+  pending.state = 'installing';
+  const tested = browserSubscription('https://fcm.googleapis.com/tested');
+  const own = {
+    scope: registration.scope + 'tested/', installing: pending,
+    pushManager: { getSubscription: () => Promise.resolve(tested) },
+  };
+  const getRegistration = worker.getRegistration;
+  globalThis.location = new URL(own.scope);
+  worker.getRegistration = () => Promise.resolve(own);
+  current = browserSubscription('https://fcm.googleapis.com/main');
+  calls = [];
+  try {
+    const updating = push.update({ changes: true }, { kind: 'group', id: 'isp-1' });
+    await tick();
+    assert.deepEqual(calls, []);
+    pending.state = 'activated';
+    pending.dispatchEvent(new Event('statechange'));
+    await updating;
+    assert.equal(calls.find(c => c.path.endsWith('/subscribe')).body.endpoint, tested.endpoint);
+    assert.equal(current.endpoint, 'https://fcm.googleapis.com/main');
+  } finally {
+    worker.getRegistration = getRegistration;
+    globalThis.location = new URL(registration.scope);
+  }
+});
+
+test('повторная подписка ждёт окончания отложенной отписки', async () => {
+  const endpoint = 'https://fcm.googleapis.com/a';
+  const who = { kind: 'group', id: 'isp-1' };
+  store.set('push', {});
+  store.set('push-remove', endpoint);
+  current = browserSubscription(endpoint);
+  calls = [];
+  const request = globalThis.fetch;
+  let finish;
+  globalThis.fetch = (path, init) => path.endsWith('/remove')
+    ? new Promise((resolve) => { finish = () => resolve(request(path, init)); })
+    : request(path, init);
+  try {
+    const removing = push.sync(who);
+    const subscribing = push.update({ changes: true }, who);
+    await tick();
+    assert.deepEqual(calls, []);
+    finish();
+    await Promise.all([removing, subscribing]);
+    assert.deepEqual(calls.map((c) => c.path), ['/v2/push/remove', '/v2/push/key', '/v2/push/subscribe']);
+    assert.equal(store.get('push').endpoint, endpoint);
+  } finally {
+    globalThis.fetch = request;
   }
 });

@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date, timedelta
 
+from ..config import settings
 from ..domain.models import Snapshot
 from ..domain.teachers import TeacherIndex
 
@@ -24,6 +25,50 @@ ALMOST_ALL_SHARE = 0.9
 
 
 Filling = tuple[Counter[date], int]
+
+
+# Лист кончился больше этого назад — каникулы (канарейка — так же).
+HOLIDAY = timedelta(days=7)
+
+
+def health(snapshot: Snapshot | None, refresher, today: date) -> dict:
+    status = refresher.status
+    reason = note = None
+    if snapshot is None:
+        reason = "расписание ещё не загружено"
+    elif status != "ok":
+        reason = f"не обновляется: {refresher.last_error or status}"
+    else:
+        unread = snapshot.unread_from(today)
+        unexpected = {(gid, day) for gid, day in unread if gid not in settings.quiet_groups}
+        coverage = snapshot.coverage
+        busy, fullest = filling(snapshot)
+        if unexpected:
+            status = "stale"
+            reason = "не прочитаны дни: " + snapshot.unread_summary(unexpected)
+        elif coverage and today > coverage[1] + HOLIDAY:
+            # Лист кончился больше недели назад, а нового нет — каникулы, а не
+            # авария: 200, но с пометкой.
+            note = f"лист кончился {coverage[1]}, нового нет — похоже, каникулы"
+        # Воскресений в листах нет — это не повод для тревоги.
+        elif today.weekday() != 6 and coverage and not (coverage[0] <= today <= coverage[1]):
+            reason = f"лист покрывает {coverage[0]}—{coverage[1]}, а сегодня {today}"
+        elif today in snapshot.dates and busy[today] < FILLED_SHARE * fullest:
+            # Дата в листе есть, а пар почти ни у кого: каркас дат вписан
+            # заранее, а неделю колледж не дописал. Так же выглядит и праздник
+            # — пусть человек глянет.
+            reason = (
+                f"сегодня пары вписаны у {busy[today]} групп из {len(snapshot.groups)} — "
+                "лист на сегодня не дописан или праздник"
+            )
+        elif unread:
+            note = "не прочитаны дни известных групп: " + snapshot.unread_summary(unread)
+    body = {"ok": reason is None, "status": status}
+    if reason:
+        body["reason"] = reason
+    elif note:
+        body["note"] = note
+    return body
 
 
 def published(snapshot: Snapshot, today: date | None, counts: Filling | None = None) -> list[date]:
@@ -59,18 +104,6 @@ def published(snapshot: Snapshot, today: date | None, counts: Filling | None = N
 def filling(snapshot: Snapshot) -> Filling:
     """(у скольких групп в дне есть пары; столько же у самого полного дня)."""
     return snapshot.published_filling or snapshot.count_filling()
-
-
-def filled_until(snapshot: Snapshot) -> date | None:
-    """Последний день листа, дописанный хотя бы наполовину против самого
-    полного, — без пустого каркаса дат на месяц вперёд.
-
-    Колледж вписывает каркас дат на месяц вперёд: по последней дате память
-    поиска сочла бы лист покрывающим весь месяц и не прочла бы новую вкладку.
-    """
-    busy, fullest = filling(snapshot)
-    dates = sorted(snapshot.dates)
-    return next((d for d in reversed(dates) if busy[d] >= FILLED_SHARE * fullest), None)
 
 
 def _group_edge(

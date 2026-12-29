@@ -1,7 +1,18 @@
+mod status;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Target {
+    Group,
+    Teacher,
+    Home,
+}
+
 use crate::{
-    ByGroup, Date, Days, Snapshot,
-    api_home::{Encoding, Header, Home, PageGzip, State, V1, digest},
-    api_schedule::{Context, Query},
+    ByGroup, Date, Days,
+    api_home::{Encoding, Header, Home, PageGzip, V1, digest},
+    api_schedule::{Context, Query, TIMETABLE},
+    http::{FileCache, PreparedJson},
+    storage::Stored,
 };
 use axum::{
     body::Body,
@@ -15,53 +26,67 @@ use std::{
     collections::HashMap,
     fs::File,
     io::{BufReader, Read},
-    os::unix::fs::MetadataExt,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::SystemTime,
 };
 
-pub(crate) const SESSION_END: Date = Date::from_ymd_opt(2026, 12, 28).unwrap();
-pub(crate) const BREAK_END: Date = Date::from_ymd_opt(2027, 1, 11).unwrap();
-
-#[derive(Deserialize)]
-struct Stored {
+pub(crate) struct View {
     generated: DateTime<Utc>,
-    snapshot: Snapshot,
-}
-
-struct View {
-    generated: DateTime<Utc>,
-    context: Context,
-    teachers: crate::api_schedule::teachers::Index,
+    pub(crate) context: Context,
+    pub(crate) teachers: crate::api_schedule::teachers::Index,
+    teacher_list: std::sync::OnceLock<PreparedJson>,
     busy: Days<usize>,
     fullest: usize,
+    buildings: std::sync::OnceLock<Vec<Value>>,
 }
 
-type FileVersion = (u64, u64, i64, i64);
-
 #[derive(Default)]
-pub(crate) struct Schedule(Mutex<Option<(FileVersion, Arc<View>)>>);
+pub(crate) struct Schedule {
+    schedule: FileCache<View>,
+    calendar: FileCache<Calendar>,
+}
+
+impl View {
+    pub(crate) fn published(&self, today: Date) -> &[Date] {
+        self.context.sheet(today, &self.busy, self.fullest)
+    }
+
+    pub(crate) fn rooms(&self, today: Date, day: Date) -> Option<Value> {
+        self.context.rooms(
+            today,
+            day,
+            &self.busy,
+            self.fullest,
+            self.buildings
+                .get_or_init(|| crate::api_schedule::rooms::buildings(&self.context.snapshot)),
+        )
+    }
+
+    pub(crate) fn answer(&self, directory: &Path, query: &Query, kind: &str) -> Value {
+        if kind == "teacher" {
+            self.teachers
+                .answer(&self.context, query, &self.busy, self.fullest, || {
+                    let seen: Value = read(directory, "teachers_seen.json")?;
+                    let entry = seen.get(&query.group)?;
+                    let last = entry.get("seen")?.as_str()?.parse::<Date>().ok()?;
+                    if last < query.today - Duration::days(60) {
+                        return None;
+                    }
+                    entry.get("name")?.as_str().map(str::to_owned)
+                })
+        } else {
+            self.context.answer(query, &self.busy, self.fullest)
+        }
+    }
+}
 
 impl Schedule {
-    fn load(&self, directory: &Path) -> Option<Arc<View>> {
-        let mut cached = self.0.lock().ok()?;
-        for name in ["snapshot.json", "snapshot.prev.json"] {
-            let Ok(file) = File::open(directory.join(name)) else {
-                continue;
-            };
-            let Ok(info) = file.metadata() else { continue };
-            let key = (info.dev(), info.ino(), info.ctime(), info.ctime_nsec());
-            if let Some((old, view)) = cached.as_ref()
-                && *old == key
-            {
-                return Some(Arc::clone(view));
-            }
-            let Ok(data) = serde_json::from_reader::<_, Stored>(BufReader::new(file)) else {
-                continue;
-            };
+    pub(crate) fn load(&self, directory: &Path) -> Option<Arc<View>> {
+        self.schedule.snapshot(directory, |file| {
+            let data: Stored = serde_json::from_reader(BufReader::new(file)).ok()?;
             if data.snapshot.groups.is_empty() || data.snapshot.dates.is_empty() {
-                continue;
+                return None;
             }
             let sheet_id = std::env::var("WHENSCLASS_SPREADSHEET_ID")
                 .unwrap_or_else(|_| "1FiMov0r4UUDKT6A56NWMImpoUakDC2YDevgaOpJQ7Qc".into());
@@ -72,17 +97,81 @@ impl Schedule {
                 format!("https://docs.google.com/spreadsheets/d/{sheet_id}/edit"),
             );
             let (busy, fullest) = context.prepare();
-            let view = Arc::new(View {
+            Some(View {
                 generated: data.generated,
                 context,
                 teachers,
+                teacher_list: Default::default(),
                 busy,
                 fullest,
-            });
-            *cached = Some((key, Arc::clone(&view)));
-            return Some(view);
+                buildings: Default::default(),
+            })
+        })
+    }
+
+    fn read_calendar(&self, dir: &Path) -> Option<Arc<Calendar>> {
+        self.calendar.load(dir, &["calendar.json"], |file| {
+            serde_json::from_reader(BufReader::new(file)).ok()
+        })
+    }
+
+    fn calendar(&self, dir: &Path) -> Arc<Calendar> {
+        self.read_calendar(dir).unwrap_or_default()
+    }
+
+    // В чате нет отдельного индикатора сбоя. Сохраняем последнюю прочитанную версию.
+    pub(crate) fn group_states(&self, dir: &Path, id: &str) -> Days<String> {
+        self.read_calendar(dir)
+            .or_else(|| self.calendar.last())
+            .unwrap_or_default()
+            .states(id)
+    }
+
+    pub(crate) fn image(
+        &self,
+        directory: &Path,
+        group: String,
+        file: &str,
+        headers: &HeaderMap,
+        cache: &mut crate::day_image::Cache,
+    ) -> Response {
+        use super::http::error;
+        let Some(view) = self.load(directory) else {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "расписание ещё не загружено",
+            );
+        };
+        let missing = || error(StatusCode::NOT_FOUND, "этого дня нет в таблице");
+        let Some(raw) = file.strip_suffix(".png") else {
+            return missing();
+        };
+        let Some(day) = ["%Y-%m-%d", "%Y%m%d", "%G-W%V-%u"]
+            .iter()
+            .find_map(|fmt| Date::parse_from_str(raw, fmt).ok())
+        else {
+            return missing();
+        };
+        let today = (DateTime::<Utc>::from(SystemTime::now()) + Duration::hours(7)).date_naive();
+        let query = Query {
+            calendar: self.calendar(directory).states(&group),
+            group,
+            today,
+            start: day,
+            days: 1,
+            marks: true,
+            wire: None,
+            home: None,
+        };
+        let payload = view.context.answer(&query, &view.busy, view.fullest);
+        if payload.is_null() {
+            return error(StatusCode::NOT_FOUND, "группа не найдена");
         }
-        cached.as_ref().map(|(_, view)| Arc::clone(view))
+        let body = &payload["days"][0];
+        if !body["l"].is_array() || body["un"] == "missing" {
+            return missing();
+        }
+        cache.response(&payload, day, header_text(headers, header::IF_NONE_MATCH))
     }
 
     pub(crate) fn response(
@@ -91,12 +180,17 @@ impl Schedule {
         group: String,
         params: HashMap<String, String>,
         headers: HeaderMap,
-        home: bool,
+        target: Target,
     ) -> Response {
         use super::http::error;
         let now = DateTime::<Utc>::from(SystemTime::now());
         let today = (now + Duration::hours(7)).date_naive();
-        let kind = params.get("kind").map_or("group", String::as_str);
+        let home = target == Target::Home;
+        let kind = match target {
+            Target::Home => params.get("kind").map_or("group", String::as_str),
+            Target::Group => "group",
+            Target::Teacher => "teacher",
+        };
         let days = match params.get("days") {
             Some(raw) => raw
                 .parse::<u8>()
@@ -144,40 +238,25 @@ impl Schedule {
                 "расписание ещё не загружено",
             );
         };
-        let mut calendar: Calendar = read(&config.directory, "calendar.json").unwrap_or_default();
-        let mut states = calendar.groups.shift_remove(&group).unwrap_or_default();
-        let mut holiday = SESSION_END.succ_opt().unwrap();
-        while holiday <= BREAK_END {
-            states.insert(holiday, "holidays".into());
-            holiday = holiday.succ_opt().unwrap();
-        }
-        if states
-            .get(&SESSION_END)
-            .is_some_and(|state| state == "holidays")
-        {
-            states.remove(&SESSION_END);
-        }
-        let dec22 = Date::from_ymd_opt(2026, 12, 22).unwrap();
-        if states.get(&dec22).is_some_and(|state| state == "session") {
-            let dec21 = dec22.pred_opt().unwrap();
-            if states.get(&dec21).is_some_and(|state| state == "session") {
-                states.remove(&dec21);
-            }
-            states.insert(SESSION_END, "session".into());
-        }
+        let calendar = self.calendar(&config.directory);
         let query = Query {
+            calendar: if kind == "group" {
+                calendar.states(&group)
+            } else {
+                Days::new()
+            },
             group,
             today,
             start,
             days,
             marks: home || params.get("marks").is_some_and(|s| s == "1"),
-            calendar: states,
             wire: None,
             home: None,
         };
         let conditional = header_text(&headers, header::IF_NONE_MATCH);
         let accept = header_text(&headers, header::ACCEPT_ENCODING).unwrap_or_default();
         let respond = |head: Header<'_>, body: &[u8]| Ok(http_response(head, body, home));
+        let schedule = || view.answer(&config.directory, &query, kind);
         let result = if home {
             let revision = digest(
                 &serde_json::to_vec(&json!([
@@ -196,38 +275,7 @@ impl Schedule {
                     "снимок изменился, начните с первой страницы",
                 );
             }
-            let failing: Option<Value> = read(&config.directory, "failing.json");
-            let since = failing
-                .as_ref()
-                .and_then(|state| state["since"].as_str())
-                .and_then(|value| value.parse::<DateTime<Utc>>().ok())
-                .map(|value| value.to_rfc3339_opts(SecondsFormat::Secs, true));
-            let refresh: Option<Refresh> = read(&config.directory, "refresh-status.json");
-            let (status, checked, since) = match refresh {
-                Some(value) => (value.status, value.checked, value.since),
-                None => (
-                    if since.is_some() { "stale" } else { "ok" }.to_owned(),
-                    None,
-                    since,
-                ),
-            };
-            let editing = status != "ok"
-                && config
-                    .directory
-                    .join("college-editing")
-                    .metadata()
-                    .ok()
-                    .and_then(|meta| meta.modified().ok())
-                    .and_then(|modified| modified.elapsed().ok())
-                    .is_some_and(|age| age.as_secs() <= 12 * 3600);
-            let live = State {
-                status,
-                failing_since: since,
-                checked,
-                calendar: calendar.updated,
-                min_build: config.min_build,
-                editing,
-            };
+            let (live, _) = status::live(config, &calendar, true);
             let home = Home {
                 schedule: None,
                 state: live,
@@ -237,23 +285,19 @@ impl Schedule {
                 if_none_match: conditional.map(str::to_owned),
             };
             let meta = view.context.home_meta(&home.state, today);
-            let schedule = if kind == "teacher" {
-                view.teachers
-                    .answer(&view.context, &query, &view.busy, view.fullest, || {
-                        let seen: Value = read(&config.directory, "teachers_seen.json")?;
-                        let entry = seen.get(&query.group)?;
-                        let last = entry.get("seen")?.as_str()?.parse::<Date>().ok()?;
-                        if last < today - Duration::days(60) {
-                            return None;
-                        }
-                        entry.get("name")?.as_str().map(str::to_owned)
-                    })
-            } else {
-                view.context.answer(&query, &view.busy, view.fullest)
-            };
-            home.render(schedule, &meta, start, days, &mut PageGzip::new(), respond)
+            home.render(
+                schedule(),
+                &meta,
+                start,
+                days,
+                &mut PageGzip::new(),
+                respond,
+            )
         } else {
-            let schedule = view.context.answer(&query, &view.busy, view.fullest);
+            let schedule = schedule();
+            if target == Target::Teacher && schedule.is_null() {
+                return error(StatusCode::NOT_FOUND, "преподаватель не найден");
+            }
             V1 {
                 gzip: matches!(encoding(accept), Some(Encoding::Gzip)),
                 if_none_match: conditional.map(str::to_owned),
@@ -269,25 +313,61 @@ impl Schedule {
     }
 }
 
-#[derive(Deserialize)]
-struct Refresh {
-    status: String,
-    checked: Option<String>,
-    since: Option<String>,
-}
-
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct Calendar {
+pub(crate) struct Calendar {
     updated: Option<String>,
     groups: ByGroup<Days<String>>,
+}
+
+impl Calendar {
+    pub(crate) fn states(&self, group: &str) -> Days<String> {
+        let mut states = self.groups.get(group).cloned().unwrap_or_default();
+        let last = TIMETABLE.session_end;
+        let mut holiday = last.succ_opt().unwrap();
+        while holiday <= TIMETABLE.break_end {
+            states.insert(holiday, "holidays".into());
+            holiday = holiday.succ_opt().unwrap();
+        }
+        if states.get(&last).is_some_and(|state| state == "holidays") {
+            states.remove(&last);
+        }
+        let first = TIMETABLE.session_start;
+        if states.get(&first).is_some_and(|state| state == "session") {
+            let before = first.pred_opt().unwrap();
+            if states.get(&before).is_some_and(|state| state == "session") {
+                states.remove(&before);
+            }
+            states.insert(last, "session".into());
+        }
+        states
+    }
+}
+
+#[test]
+fn winter_session_and_break_boundaries() {
+    let day = |s: &str| s.parse::<Date>().unwrap();
+    let calendar: Calendar = serde_json::from_value(json!({"groups":{"a":{
+        "2026-12-21":"session","2026-12-22":"session","2026-12-28":"holidays"
+    },"c":{"2027-01-11":"practice"}}}))
+    .unwrap();
+    let states = calendar.states("a");
+    assert!(!states.contains_key(&day("2026-12-21")));
+    assert_eq!(states[&day("2026-12-22")], "session");
+    assert_eq!(states[&day("2026-12-28")], "session");
+    assert_eq!(states[&day("2026-12-29")], "holidays");
+    assert_eq!(states[&day("2027-01-10")], "holidays");
+    assert!(!states.contains_key(&day("2027-01-11")));
+    assert!(!states.contains_key(&day("2027-01-12")));
+    assert_eq!(calendar.states("c")[&day("2027-01-11")], "practice");
+    assert!(!calendar.states("b").contains_key(&day("2026-12-28")));
 }
 
 fn read<T: serde::de::DeserializeOwned>(dir: &Path, file: &str) -> Option<T> {
     serde_json::from_reader(BufReader::new(File::open(dir.join(file)).ok()?)).ok()
 }
 
-fn notice(dir: &Path, now: DateTime<Utc>) -> Option<Value> {
+pub(crate) fn notice(dir: &Path, now: DateTime<Utc>) -> Option<Value> {
     let mut buffer = Vec::new();
     File::open(dir.join("notice.json"))
         .ok()?
@@ -306,17 +386,32 @@ fn notice(dir: &Path, now: DateTime<Utc>) -> Option<Value> {
             DateTime::parse_from_str(raw, "%Y%m%dT%H%M%S%.f%#z").map(|dt| dt.with_timezone(&Utc))
         })
         .ok()?;
+    let until = DateTime::from_timestamp_micros(until.timestamp_micros())?;
     if !(1..=240).contains(&text.chars().count()) || until <= now {
         return None;
     }
-    Some(json!({"text": text, "until": until.to_rfc3339()}))
+    // У datetime.isoformat() дробной части либо нет, либо в ней ровно шесть цифр.
+    let precision = if until.timestamp_subsec_micros() == 0 {
+        SecondsFormat::Secs
+    } else {
+        SecondsFormat::Micros
+    };
+    let mut result = json!({"text": text, "until": until.to_rfc3339_opts(precision,false)});
+    for (field, limit) in [("id", 64), ("md", 480)] {
+        if let Some(value) = notice[field].as_str().map(str::trim)
+            && (1..=limit).contains(&value.chars().count())
+        {
+            result[field] = json!(value);
+        }
+    }
+    Some(result)
 }
 
 fn header_text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     headers.get(name)?.to_str().ok()
 }
 
-fn encoding(accept: &str) -> Option<Encoding> {
+pub(crate) fn encoding(accept: &str) -> Option<Encoding> {
     let mut qualities = HashMap::new();
     for token in accept.split(',') {
         let (name, parameter) = token.trim().split_once(';').unwrap_or((token, ""));

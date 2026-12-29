@@ -4,7 +4,7 @@ import datetime as dt
 import json
 
 from whensclass.api.payloads import schedule_payload
-from whensclass.domain.subjects import short_name, split_suffix
+from whensclass.domain.subjects import abbreviate, short_name, split_suffix
 from whensclass.parser.csv_schedule import FIXTURE
 from whensclass.parser.export import parse_csv
 
@@ -25,6 +25,9 @@ def test_длинные_названия_из_листа_сокращаются_
     )
     assert short_name("Технические средства контроля, видеонаблюдения и связи "
                       "в системе обеспечения общественной безопасности") == "технические средства"
+    assert short_name("Инженерно-техническая поддержка сопровождения ИС (Пр)") == "техподдержка ИС (Пр)"
+    assert short_name("Интеллектуальные системы и технологии") == "интеллектуальные системы"
+    assert short_name("Внедрение ИС") is None
 
 
 def test_регистр_и_ё_не_важны():
@@ -46,8 +49,8 @@ def test_незнакомое_длинное_обрубка_не_получае�
     assert short_name("Коррекционно-педагогические технологии по развитию речи и обучению "
                       "грамоте детей с ограниченными возможностями здоровья") is None
     # Профессия в кавычках длинна — тоже без короткого имени, а не первые слова.
-    assert short_name('Технология выполнения работ в должности "Специалист, участвующий '
-                      'в организации деятельности детского коллектива (вожатый)"') is None
+    assert short_name('Технология выполнения работ в должности "Специалист по организации '
+                      'школьных спортивных мероприятий"') is None
     assert short_name("Учебная графика") is None
     assert short_name("Математика") is None
 
@@ -63,6 +66,10 @@ def test_пометка_зачёта_остаётся_в_коротком_име
 def test_профессия_в_кавычках_остаётся_одна():
     assert short_name('Технология выполнения работ по профессии "Графический дизайнер"') == "Графический дизайнер"
     assert short_name('Технология выполнения работ в должности "Вожатый"') == "Вожатый"
+    name = ('Технология выполнения работ в должности "Специалист, участвующий '
+            'в организации деятельности детского коллектива (вожатый)"')
+    assert abbreviate(name) is None
+    assert short_name(name) == "Вожатый"
 
 
 def test_опечатки_колледжа_сводятся_к_тому_же_короткому():

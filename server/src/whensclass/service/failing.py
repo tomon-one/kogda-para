@@ -20,6 +20,50 @@ log = logging.getLogger(__name__)
 class Failing:
     """Состояние сбоя захода и тревоги о нём; методы `Refresher`."""
 
+    def _init_failing(self) -> None:
+        state_dir = self.state_dir
+        self.status = "empty"          # empty | ok | stale
+        # «Само исправилось» — только если починилось без рук: без рычага и
+        # без перезапуска (выкладки) посреди сбоя.
+        self._started = dt.datetime.now(dt.UTC)
+        self._lever_used = False
+        self.checked_at: dt.datetime | None = None
+        # С какого момента и почему не обновляемся. Лежит на диске: «лежим с
+        # четверга» должно пережить перезапуск при выкладке.
+        self._failing_path = state_dir / "failing.json"
+        self.failing_since: dt.datetime | None = None
+        self.last_error: str | None = None
+        self._alerted = False
+        # Сбой из одних сетевых чихов: такой наружу не показываем, пока не
+        # пролежал FETCH_GRACE, — как и тревогу владельцу.
+        self._fetch_only = True
+        # Тревога «диск» уже ушла: следующая — только после окна тишины
+        # (окна помнятся между перезапусками).
+        alerts.keep_in(state_dir / "alerts.json")
+        self._load_failing()
+        # Сколько заходов подряд начались и не кончились: служба умерла
+        # посреди разбора (память — MemoryMax) и перезапустилась. Без счётчика
+        # на диске перезапуск по systemd стирал бы это без следа.
+        self._running_path = state_dir / "refresh.running"
+
+        try:
+            self._crashes = int(self._running_path.read_text("utf-8").strip() or 0)
+        except (OSError, ValueError):
+            self._crashes = 0
+
+    def _publish_refresh_status(self) -> None:
+        try:
+            write_json(self.state_dir / "refresh-status.json", {
+                "status": self.status,
+                "error": self.last_error if self.status != "ok" else None,
+                "checked": self.checked_at.isoformat(timespec="seconds").replace("+00:00", "Z")
+                if self.checked_at else None,
+                "since": self.failing_since.isoformat(timespec="seconds").replace("+00:00", "Z")
+                if self.failing_since else None,
+            })
+        except OSError as exc:
+            log.warning("не удалось сохранить статус обновления: %s", exc)
+
     def _freeze(self) -> None:
         """Заморожено владельцем: прежний снимок, stale, в сеть не ходим."""
         self.checked_at = dt.datetime.now(dt.UTC)

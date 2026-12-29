@@ -12,6 +12,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +33,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -40,7 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -86,16 +92,8 @@ private val MOTION = spring<Float>(
     stiffness = Spring.StiffnessMediumLow,
 )
 
-/**
- * Тумблер: прямоугольный трек, квадратный бегунок. С [onCheckedChange] = null — только вид: так
- * внутри [SwitchRow], где нажимается вся строка.
- */
 @Composable
-fun MinimalSwitch(
-    checked: Boolean,
-    onCheckedChange: ((Boolean) -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
+internal fun MinimalSwitch(checked: Boolean) {
     // Одна доля пути на всё: сдвиг и цвет считаются из неё в фазах разметки и отрисовки, без пересборки.
     val progress by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
@@ -112,7 +110,7 @@ fun MinimalSwitch(
     val thumbOff = MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
-        modifier = modifier
+        modifier = Modifier
             .size(width = 42.dp, height = 24.dp)
             .drawBehind {
                 // Включённый проступает поверх выключенного: у «Стекла» выключенный почти
@@ -128,14 +126,6 @@ fun MinimalSwitch(
                     style = Stroke(width = 1.dp.toPx()),
                 )
             }
-            .then(
-                if (onCheckedChange == null) Modifier
-                else Modifier.toggleable(
-                    value = checked,
-                    onValueChange = onCheckedChange,
-                    role = Role.Switch,
-                ),
-            )
             .padding(3.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -208,6 +198,7 @@ fun <T> Segmented(
     ) {
         options.forEachIndexed { index, (label, value) ->
             val on = value == selected
+            val source = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -227,7 +218,11 @@ fun <T> Segmented(
                         if (on) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
                         else Modifier,
                     )
-                    .selectable(selected = on, role = Role.RadioButton, onClick = { onPick(value) }),
+                    .tabHighlight(source)
+                    .selectable(
+                        selected = on, interactionSource = source, indication = null,
+                        role = Role.RadioButton, onClick = { onPick(value) },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -362,7 +357,6 @@ fun SwitchRow(
     label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    enabled: Boolean = true,
     hint: String? = null,
     verticalPadding: Dp = 12.dp,
 ) {
@@ -371,9 +365,7 @@ fun SwitchRow(
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .toggleable(value = checked, onValueChange = onCheckedChange, role = Role.Switch, enabled = enabled)
-            // Недоступная — бледнее, как у Material.
-            .alpha(if (enabled) 1f else 0.38f)
+            .toggleable(value = checked, onValueChange = onCheckedChange, role = Role.Switch)
             .padding(vertical = verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -391,7 +383,7 @@ fun SwitchRow(
                 )
             }
         }
-        MinimalSwitch(checked = checked, onCheckedChange = null)
+        MinimalSwitch(checked = checked)
     }
 }
 
@@ -409,16 +401,36 @@ internal fun ClearSearch(query: String, onClear: () -> Unit) {
 
 /** Поле поиска списков: одно на все экраны, чтобы высота и скругление не расходились. */
 @androidx.compose.runtime.Composable
-internal fun SearchField(query: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier) =
+internal fun SearchField(query: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(14.dp)
+    val field = modifier.fillMaxWidth().padding(vertical = 8.dp)
+    // Первое создание редактора и подключение к клавиатуре задерживают открытие списка.
+    val restored = remember { query.isNotEmpty() }
+    var editing by remember { mutableStateOf(false) }
+    if (!restored && !editing && query.isEmpty()) {
+        Box(
+            field.border(1.dp, MaterialTheme.colorScheme.outline, shape)
+                .clip(shape).clickable(role = Role.Button) { editing = true }
+                .heightIn(min = 56.dp).padding(horizontal = 16.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
+
+    val focus = remember { FocusRequester() }
     androidx.compose.material3.OutlinedTextField(
         value = query,
         onValueChange = onChange,
-        label = { Text(label) },
+        placeholder = { Text(label) },
         trailingIcon = { ClearSearch(query) { onChange("") } },
         singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier.fillMaxWidth().padding(vertical = 8.dp),
+        shape = shape,
+        modifier = field.focusRequester(focus).semantics { contentDescription = label },
     )
+    if (editing) LaunchedEffect(focus) { focus.requestFocus() }
+}
 
 /** Крутилка, пока список грузится. */
 @androidx.compose.runtime.Composable

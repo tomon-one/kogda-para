@@ -1,13 +1,11 @@
 """Две подгруппы в одной ячейке «X (Пр)/Y (Пр)» — две пары одного номера."""
 
 import pytest
-
-from whensclass.parser.cells import parse_lesson
-from whensclass.parser.subgroups import split_subgroups
+from conftest import cell_lessons
 
 
 def lessons(subject, room, teacher):
-    return [parse_lesson(1, *cells) for cells in split_subgroups(subject, room, teacher) or [(subject, room, teacher)]]
+    return cell_lessons(1, subject, room, teacher)
 
 
 def test_cancellation_of_one_subgroup_stays_with_it():
@@ -39,7 +37,7 @@ def test_rooms_split_only_when_unambiguous(room, rooms):
     "Английский (Пр) https://a.ru/x/y (Лек)",
 ])
 def test_one_lesson_is_not_split(subject):
-    assert split_subgroups(subject, "200", "Миллер Д. Х.") is None
+    assert len(lessons(subject, "200", "Миллер Д. Х.")) == 1
 
 
 def test_teachers_that_do_not_split_in_two_go_to_both():

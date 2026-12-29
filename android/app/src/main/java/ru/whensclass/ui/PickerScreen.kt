@@ -1,6 +1,8 @@
 package ru.whensclass.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -94,10 +96,7 @@ fun PickerScreen(
 
                 else -> {
                     // Отбор — только при смене запроса или списка, не на каждую перекомпоновку.
-                    val filtered = remember(list, query) {
-                        if (query.isBlank()) list
-                        else list.filter { matchesQuery(it.name, query) }
-                    }
+                    val filtered = remember(list, query) { list.search(query) }
                     if (filtered.isEmpty()) {
                         Text(
                             "Ничего не нашлось",
@@ -113,7 +112,15 @@ fun PickerScreen(
                         onSwitchRole?.let { switchRole ->
                             item(key = "роль") { RoleSwitchRow(if (teachers) "Я студент" else "Я преподаватель", switchRole) }
                         }
-                        lettered(filtered, name = { it.name }, key = { it.id }, onPick = onPick)
+                        lettered(filtered) { entry, modifier ->
+                            Text(
+                                entry.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = modifier.heightIn(min = 48.dp)
+                                    .clickable { onPick(entry) }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                            )
+                        }
                         // Дно списка — для тех, кто листает, а не ищет.
                         if (query.isBlank()) {
                             item(key = "конец") {

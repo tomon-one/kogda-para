@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from collections import defaultdict
+from functools import lru_cache
 
 from ..domain.models import Snapshot
 from ..parser.groups import SUBGROUP_RE
@@ -32,6 +33,7 @@ _ENTRANCE_2 = re.compile(r"55(?:/\d)?[А-ЯA-Z]?", re.IGNORECASE)
 _VOSKHOD = re.compile(r"Восход\s+(\d{3})", re.IGNORECASE)
 
 
+@lru_cache(maxsize=1024)
 def room_of(raw: str | None) -> tuple[str, str] | None:
     """«269» -> (главный корпус, «269»), «55/1» -> (Вход 2, «55/1»), «Восход 222» -> (Восход, «Восход 222»); иное — None."""
     text = " ".join((raw or "").split())
@@ -44,7 +46,7 @@ def room_of(raw: str | None) -> tuple[str, str] | None:
     return None
 
 
-def _floor(building: str, room: str) -> str:
+def _floor(room: str) -> str:
     digits = re.sub(r"\D", "", room.split("/")[0])
     return digits[0] if len(digits) == 3 else ""
 
@@ -74,12 +76,15 @@ def rooms_payload(snapshot: Snapshot, day: dt.date, bells: dict[str, list[str]])
     # Встречи кабинета — разные (день, пара): общая пара нескольких групп —
     # одна ячейка листа, а не несколько.
     seen: dict[tuple[str, str], set] = defaultdict(set)
+    known = set()
     for by_date in snapshot.schedule.values():
         for day_, lessons in by_date.items():
             for x in lessons:
-                if not x.online and (place := room_of(x.room)):
-                    seen[place].add((day_, x.number))
-    known = {place for place, slots in seen.items() if len(slots) >= MIN_SEEN}
+                if x.online or not (place := room_of(x.room)) or place in known:
+                    continue
+                seen[place].add((day_, x.number))
+                if len(seen[place]) >= MIN_SEEN:
+                    known.add(place)
 
     names = {g.id: g.name for g in snapshot.groups}
     ids = {g.name: g.id for g in snapshot.groups}
@@ -139,7 +144,7 @@ def rooms_payload(snapshot: Snapshot, day: dt.date, bells: dict[str, list[str]])
         if rooms:
             buildings.append({
                 "name": building,
-                "rooms": [{"room": r, "floor": _floor(building, r)} for r in rooms],
+                "rooms": [{"room": r, "floor": _floor(r)} for r in rooms],
             })
     body = {
         "date": day.isoformat(),

@@ -20,6 +20,7 @@ from ..config import settings
 from ..parser import calendar as parser
 from ..sources import gsheets, sheet_index
 from ..storage.atomic import write_json
+from .bells import WINTER_BREAK_END, WINTER_SESSION_END, WINTER_SESSION_START
 
 log = logging.getLogger(__name__)
 
@@ -27,12 +28,10 @@ log = logging.getLogger(__name__)
 _IS_CALENDAR = re.compile(r"календарн", re.IGNORECASE)
 
 # В объявлении колледжа границы зимних периодов заданы по дням, в листе — по неделям.
-WINTER_SESSION_END = dt.date(2026, 12, 28)
-WINTER_BREAK_START = dt.date(2026, 12, 29)
-WINTER_BREAK_END = dt.date(2027, 1, 11)
+_PRE_SESSION = (WINTER_SESSION_START - dt.timedelta(days=1)).isoformat()
 _WINTER_BREAK = {
-    (WINTER_BREAK_START + dt.timedelta(days=offset)).isoformat(): parser.HOLIDAYS
-    for offset in range((WINTER_BREAK_END - WINTER_BREAK_START).days + 1)
+    (WINTER_SESSION_END + dt.timedelta(days=offset)).isoformat(): parser.HOLIDAYS
+    for offset in range(1, (WINTER_BREAK_END - WINTER_SESSION_END).days + 1)
 }
 
 
@@ -69,9 +68,9 @@ class CalendarSource:
         last_day = WINTER_SESSION_END.isoformat()
         if states.get(last_day) == parser.HOLIDAYS:
             del states[last_day]
-        if lesson_states.get("2026-12-22") == parser.SESSION:
-            if states.get("2026-12-21") == parser.SESSION:
-                del states["2026-12-21"]
+        if lesson_states.get(WINTER_SESSION_START.isoformat()) == parser.SESSION:
+            if states.get(_PRE_SESSION) == parser.SESSION:
+                del states[_PRE_SESSION]
             states[last_day] = parser.SESSION
         return states
 

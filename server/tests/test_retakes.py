@@ -259,7 +259,7 @@ def test_google_asking_to_slow_down_keeps_the_previous_list(source, monkeypatch)
     _book(monkeypatch, [SheetInfo("График пересдач октябрь 2026", "3")])
     source.refresh()
     before = source.payload
-    monkeypatch.setattr(retakes_service.gsheets, "_last_429", time.monotonic())
+    monkeypatch.setattr(retakes_service.gsheets, "_pause_until", time.monotonic() + 1800)
     _book(monkeypatch, [SheetInfo("График пересдач октябрь 2026", "3")], text="что-то другое")
     source.refresh()
     assert source.payload == before and source.sent == []

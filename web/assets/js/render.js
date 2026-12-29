@@ -1,19 +1,26 @@
-// Отрисовка: экран строится заново на каждое изменение — их немного: переход,
-// начало и конец обновления, звонок, полночь. Фокус, поиск и прокрутка при
-// этом сохраняются.
+// При перестройке экрана сохраняем фокус, поиск и прокрутку.
 
 import * as repo from './repo.js';
 import * as store from './store.js';
 import { h, clear, fitLabels, shiftBack } from './ui/dom.js';
-import { dayIndex } from './schedule.js';
-import { mainScreen, refreshButton } from './ui/today.js';
-import { forgetPick, headHeight, syncRow } from './ui/week.js';
+import { mainScreen, refreshButton, serviceLine } from './ui/today.js';
+import { dayCardAt, forgetPick, headHeight, syncRow } from './ui/week.js';
 import { pickerScreen } from './ui/lists.js';
 import { settingsScreen } from './ui/settings.js';
 import { welcomeScreen } from './ui/welcome.js';
 import { root, state, nav, app, OPENING } from './state.js';
 
 var appearAt = 0;
+var pendingFrame = null;
+
+/** Ответы нескольких запросов до ближайшего кадра требуют одной отрисовки. */
+export function renderSoon() {
+  if (pendingFrame !== null) return;
+  pendingFrame = window.requestAnimationFrame(function () {
+    pendingFrame = null;
+    render();
+  });
+}
 
 /**
  * Продолжить анимацию, начатую до перестройки экрана: тот же класс и сдвиг
@@ -35,15 +42,18 @@ function screenFor(route) {
 
 /**
  * Перестроить экран. `navigated` — сменился адрес: тогда прокрутка своя, а не
- * прежняя. Упало — не вешать страницу на «Загрузке…»: забыть сохранённое
- * (дальше его принесёт обновление) и сказать, что делать.
+ * прежняя. Ошибка в другом разделе не должна стирать офлайн-расписание.
  */
 export function render(navigated) {
+  if (pendingFrame !== null) {
+    window.cancelAnimationFrame(pendingFrame);
+    pendingFrame = null;
+  }
   try {
     renderScreen(navigated);
   } catch (error) {
     if (window.console) console.error(error);
-    repo.forgetSchedule();
+    if (app.route.screen === 'main' && !app.route.kind) repo.forgetSchedule();
     try {
       renderScreen(true);
     } catch (again) {
@@ -86,14 +96,10 @@ function findBySignature(signature) {
 
 /** Фокус — на кнопку с этим data-key, если она есть. */
 export function focusKey(key) {
-  var el = findBySignature({ key: key });
-  if (!el) return;
-  try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+  focusInPlace(findBySignature({ key: key }));
 }
 
-function restoreFocus(signature) {
-  if (!signature || (document.activeElement && document.activeElement !== document.body)) return;
-  var el = findBySignature(signature);
+function focusInPlace(el) {
   if (!el) return;
   try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
 }
@@ -107,9 +113,8 @@ function renderScreen(navigated) {
   var anchor = navigated ? null : scrollAnchor();
   var scrollY = window.pageYOffset;
   var hadCards = !!root.querySelector('[data-day]');
-  var hadPlates = plateTitles();
-  var oldPlates = root.querySelector('.plates');
-  var platesHigh = platesHeight(oldPlates);
+  var hadPlates = anchor ? plateTitles() : [];
+  var platesHigh = !navigated && !anchor && scrollY > 0 ? platesHeight(root.querySelector('.plates')) : 0;
 
   var screen = screenFor(app.route);
   if (navigated) {
@@ -137,18 +142,19 @@ function renderScreen(navigated) {
   }
   clear(root);
   root.appendChild(screen);
-  measureHead();
-  syncRow(navigated);
   fitLabels(screen);
-  if (focusKey && !navigated && document.activeElement !== active && root.contains(active)) active.focus();
-  if (!focusKey) restoreFocus(signature);
+  measureHead(navigated);
+  if (focusKey && !navigated && document.activeElement !== active && root.contains(active)) focusInPlace(active);
+  if (!focusKey && signature && (!document.activeElement || document.activeElement === document.body)) {
+    focusInPlace(findBySignature(signature));
+  }
   // Переход, а той же кнопки на новом экране нет — фокус на заголовок, а не
   // на body: иначе клавиатура и чтец начинают сначала.
   if (navigated && hadFocus && (!document.activeElement || document.activeElement === document.body)) {
     var heading = root.querySelector('h1, h2');
     if (heading) {
       heading.setAttribute('tabindex', '-1');
-      try { heading.focus({ preventScroll: true }); } catch (e) { heading.focus(); }
+      focusInPlace(heading);
     }
   }
 
@@ -207,6 +213,16 @@ function showNewPlate(had, anchor) {
   window.scrollTo(0, Math.max(0, top + window.pageYOffset - headHeight() - 8));
 }
 
+/** Когда расписание прежнее, достаточно обновить время проверки. */
+export function redrawChecked() {
+  var line = root.querySelector('.topbar .fetched');
+  if (!line) return;
+  var text = serviceLine(app);
+  if (line.textContent === text) return;
+  line.textContent = text;
+  measureHead();
+}
+
 /** Только ⟳ в шапке, без перестройки экрана (today.js, refreshButton). */
 export function redrawRefresh() {
   var old = root.querySelector('[data-key="refresh"]');
@@ -214,14 +230,13 @@ export function redrawRefresh() {
   var fresh = refreshButton(app);
   var focused = document.activeElement === old;
   old.parentNode.replaceChild(fresh, old);
-  if (focused) {
-    try { fresh.focus({ preventScroll: true }); } catch (e) { fresh.focus(); }
-  }
+  if (focused) focusInPlace(fresh);
 }
 
 /** Под шапкой прилипает полоска дней: высота шапки меняется и при смене ширины окна. */
-export function measureHead() {
+export function measureHead(navigated) {
   root.style.setProperty('--head-h', stuck(root.querySelector('.head')) + 'px');
+  syncRow(navigated);
   // Фокус с клавиатуры — ниже всего, что прилипло сверху (app.css, scroll-padding).
   document.documentElement.style.setProperty('--covered', headHeight() + 'px');
 }
@@ -265,19 +280,16 @@ function scrollToWanted() {
   // Звонки — пришедшего расписания: до него (выбрали группу) день открытия
   // вечером был бы сегодняшним.
   if (state.wanted === OPENING) state.wanted = repo.openingDate(app.route.id && state.other ? state.other.schedule : null);
-  var days = [];
-  for (var i = 0; i < cards.length; i++) days.push({ d: cards[i].getAttribute('data-day') });
-  var index = dayIndex(days, state.wanted);
   forgetPick();
-  var card = cards[index];
-  var hasWantedDay = days.some(function (d) { return d.d >= state.wanted; });
+  var card = dayCardAt(cards, state.wanted);
+  var hasWantedDay = card.getAttribute('data-day') >= state.wanted;
   // В старом окне предупреждение стоит над всем списком, в обычном — перед нужным днём.
   var previous = (hasWantedDay ? card : cards[0]).previousElementSibling;
   var target = previous && previous.className === 'plates' ? previous : card;
   // На 8 под полоской (как headHeight в приложении).
   var y = target.getBoundingClientRect().top + window.pageYOffset - headHeight();
   // Первый день — с самого верха, вместе со вкладками.
-  window.scrollTo(0, index === 0 && target === card ? 0 : Math.max(0, y));
+  window.scrollTo(0, card === cards[0] && target === card ? 0 : Math.max(0, y));
   if (hasWantedDay) state.wanted = null;
   return true;
 }

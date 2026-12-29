@@ -1,8 +1,6 @@
 package ru.whensclass.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,12 +16,33 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import ru.whensclass.data.ExamDayDto
 import ru.whensclass.data.ExamsDto
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val examDate = DateTimeFormatter.ofPattern("d MMMM, EEEE", Locale.forLanguageTag("ru"))
+
+internal fun filterExams(rows: List<ExamDayDto>, query: String, ownName: String, recipient: String): List<ExamDayDto> {
+    val q = query.trim()
+    if (q.isEmpty()) return rows
+    val own = q.equals(ownName, ignoreCase = true)
+    // У номера группы нет регистра. Отсеиваем строки без него до посимвольного сравнения.
+    val number = q.dropWhile { !it.isDigit() }.takeWhile { it.isDigit() }
+    fun matches(text: String) = (number.isEmpty() || number in text) && text.contains(q, ignoreCase = true)
+    return rows.mapNotNull { day ->
+        if (matches(day.group)) return@mapNotNull day
+        val events = day.events.filter { e ->
+            (own && recipient in e.audience) || matches(e.title) || e.details.any { matches(it) }
+        }
+        when {
+            events.isEmpty() -> null
+            events.size == day.events.size -> day
+            else -> day.copy(events = events)
+        }
+    }
+}
 
 @Composable
 internal fun ExamsScreen(ownName: String, recipient: String, published: ExamsDto?, load: suspend () -> ExamsDto?) {
@@ -47,13 +66,7 @@ internal fun ExamsScreen(ownName: String, recipient: String, published: ExamsDto
     }
     var query by rememberSaveable(ownName) { mutableStateOf(ownName) }
     val filtered = remember(query, rows, recipient, ownName) {
-        val q = query.trim()
-        rows.mapNotNull { day ->
-            if (day.group.contains(q, true)) day else {
-                val matches = day.events.filter { e -> (q.equals(ownName, true) && recipient in e.audience) || e.title.contains(q, true) || e.details.any { it.contains(q, true) } }
-                if (matches.isEmpty()) null else day.copy(events = matches)
-            }
-        }
+        filterExams(rows, query, ownName, recipient)
     }
     LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { SearchField(query, { query = it }, "Группа, преподаватель или предмет") }
@@ -67,15 +80,13 @@ internal fun ExamsScreen(ownName: String, recipient: String, published: ExamsDto
                     }
                     day.events.forEach { event ->
                         HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(event.time.ifBlank { "—" }, Modifier.widthIn(min = 45.dp),
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(assessmentTime(event.time).ifBlank { "Время не указано" },
                                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(event.caption(event.title).replaceFirstChar { it.titlecase() }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                event.links.forEach { OnlineLink(it, compact = true) }
-                                (event.details + event.place).map(event::caption).filter { it.isNotBlank() }.forEach {
-                                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                            Text(event.caption(event.title).replaceFirstChar { it.titlecase() }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            event.links.forEach { OnlineLink(it, compact = true) }
+                            (event.details + event.place).map(event::caption).filter { it.isNotBlank() }.forEach {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }

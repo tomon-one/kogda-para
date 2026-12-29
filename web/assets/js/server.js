@@ -6,13 +6,14 @@ import * as store from './store.js';
 
 /** Неудачи с таким перерывом — не одна цепочка (UNREACHABLE_STREAK_GAP приложения). */
 var UNREACHABLE_STREAK_GAP_MS = 3 * 60 * 60 * 1000;
+var UNREACHABLE_BROKEN_AFTER_MS = 30 * 60 * 1000;
 
 /** 404 подтверждается повтором не раньше чем через час: опечатку колледж чинит быстрее. */
 var GONE_CONFIRM_MS = 60 * 60 * 1000;
 
 export var STATUS_UNREACHABLE = 'unreachable';
 
-/** Автор сказал, что колледж правит таблицу (`refresh` в /v1/meta). */
+/** Автор сказал, что колледж правит таблицу (`refresh` в /v2/meta). */
 export var STATUS_EDITING = 'editing';
 
 /** {status, src_url, since} — как сервер сказал о себе в последний раз. */
@@ -44,7 +45,7 @@ export function health(meta) {
   return meta.refresh || meta.status;
 }
 
-export function putServerState(status, srcUrl, since, checked) {
+function putServerState(status, srcUrl, since, checked) {
   var old = serverState();
   var next = { status: status || 'ok' };
   // Адрес таблицы — только если пришёл: без него плашке сбоя некуда вести.
@@ -55,14 +56,31 @@ export function putServerState(status, srcUrl, since, checked) {
   store.set('server', next);
 }
 
-/** Отметить неудачу связи: начало цепочки неудач подряд и их число. */
-export function noteUnreachable(now) {
+/** Своё расписание тоже подтверждает связь, даже если meta не дошёл. */
+export function noteAnswer(meta) {
+  store.remove('unreachable');
+  store.set('lastOk', Date.now());
+  if (meta) {
+    var status = health(meta);
+    putServerState(status, meta.src_url, status === 'ok' ? null : meta.since, meta.checked);
+  } else if (serverState().status === STATUS_UNREACHABLE) {
+    putServerState('ok');
+  }
+}
+
+/** Нужны две неудачи подряд при живой сети и полчаса с последнего ответа. */
+export function noteUnreachable() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  var now = Date.now();
   var u = store.get('unreachable');
   // Вечерняя неудача и утренняя — не две подряд.
   var streak = !!u && now - (u.last || 0) < UNREACHABLE_STREAK_GAP_MS;
   var chain = { since: streak ? u.since : now, last: now, count: streak ? (u.count || 1) + 1 : 1 };
   store.set('unreachable', chain);
-  return chain;
+  var since = store.get('lastOk') || chain.since;
+  if (chain.count >= 2 && now - since >= UNREACHABLE_BROKEN_AFTER_MS) {
+    putServerState(STATUS_UNREACHABLE, null, new Date(since).toISOString());
+  }
 }
 
 /**
@@ -79,46 +97,22 @@ export function expectGone() {
 }
 
 /** Отметить 404; true — подтверждено повтором через час. */
-export function noteNotFound(key, now) {
-  var g = store.get(key);
-  var hint = key === 'gone' ? store.get('goneHint') : null;
+export function noteNotFound(now) {
+  var g = store.get('gone');
+  var hint = store.get('goneHint');
   if (hint != null) store.remove('goneHint');
-  if (hint != null && now - hint < 24 * 60 * 60 * 1000) {
-    store.set(key, { since: g ? g.since : now, confirmed: true });
-    return true;
-  }
-  if (!g) {
-    store.set(key, { since: now, confirmed: false });
-    return false;
-  }
-  if (now - g.since >= GONE_CONFIRM_MS) {
-    store.set(key, { since: g.since, confirmed: true });
-    return true;
-  }
-  return !!g.confirmed;
-}
-
-/**
- * 404 у одной из остальных групп; true — подтверждено повтором через час.
- * Список — из хранилища, мимо роли: extras() у преподавателя пуст, и 404,
- * пришедшее после переключения на «Я преподаватель», стёрло бы все группы.
- * Группы уже нет в списке — не писать.
- */
-export function noteExtraNotFound(id, now) {
-  var confirmed = false;
-  var list = store.get('extras');
-  if (!Array.isArray(list) || !list.some(function (g) { return g.id === id; })) return false;
-  store.set('extras', list.map(function (g) {
-    if (g.id !== id) return g;
-    if (g.goneSince == null) return Object.assign({}, g, { goneSince: now });
-    if (now - g.goneSince >= GONE_CONFIRM_MS) confirmed = true;
-    return g;
-  }));
+  var since = g ? g.since : now;
+  var confirmed = !!(g && g.confirmed) || now - since >= GONE_CONFIRM_MS ||
+    (hint != null && now - hint < 24 * 60 * 60 * 1000);
+  store.set('gone', { since: since, confirmed: confirmed });
   return confirmed;
 }
 
-export function online() {
-  return typeof navigator === 'undefined' || navigator.onLine !== false;
+/** Первое 404 у добавленной группы сохраняет её пары до подтверждения. */
+export function extraNotFound(group, now) {
+  if (group.goneSince == null) return Object.assign({}, group, { goneSince: now });
+  if (now - group.goneSince >= GONE_CONFIRM_MS) return Object.assign({}, group, { gone: true });
+  return group;
 }
 
 export function isNotFound(error) {

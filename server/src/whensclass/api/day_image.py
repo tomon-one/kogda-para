@@ -45,7 +45,7 @@ STATES = {
 # Версия раскладки входит в ключ кэша вместе с данными картинки.
 log = logging.getLogger(__name__)
 
-RENDER_VERSION = 6
+RENDER_VERSION = 7
 
 MAX_CARDS = 7
 CARD_PAD = 24
@@ -128,10 +128,8 @@ def _fit(draw: ImageDraw.ImageDraw, text: str, font, width: float,
 
 def _day_span(lessons: list[dict], bells: dict) -> tuple[str, str] | None:
     """Начало первой и конец последней пары дня по звонкам; None — не по чему считать."""
-    spans = [bells[str(l.get("n"))] for l in lessons
-             if not l.get("x") and isinstance(l.get("n"), int) and isinstance(bells.get(str(l.get("n"))), list)
-             and len(bells[str(l.get("n"))]) == 2]
-    if not spans:
+    spans = [bells.get(str(lesson.get("n"))) for lesson in lessons if not lesson.get("x")]
+    if not spans or any(not isinstance(s, list) or len(s) != 2 or not all(s) for s in spans):
         return None
     return min(span[0] for span in spans), max(span[1] for span in spans)
 

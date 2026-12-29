@@ -31,19 +31,15 @@ from ..domain.models import Snapshot
 from ..parser.dates import date_rows
 from ..parser.export import read_csv
 from ..parser.groups import split_group_names
-from ..parser.native import parse_teacher_sheet
+from ..parser.native import parse_auxiliary, parse_teacher_sheet
 from ..parser.teacher_sheet import TeacherPair, same_subject, sheet_week
 from ..sources import gsheets, sheet_index
 from ..storage.atomic import write_json
 from . import alerts
+from .clock import RefreshTimeout
 
 log = logging.getLogger(__name__)
 
-# Группа-день расходится, если пар для сверки хватает и сошлось меньше половины:
-# одна несошедшаяся пара — поздняя правка листа групп («Кураторский час»
-# вместо пары), а не сдвиг.
-MIN_PAIRS = 2
-MIN_SHARE = 0.5
 # Сдвиг колонки задевает весь день группы или соседние группы разом; одна
 # группа с двумя парами — обычно колледж поправил один лист без другого.
 # Такое приходит без звука.
@@ -72,36 +68,23 @@ def loud(found: list[Mismatch], fresh: list[Mismatch]) -> bool:
 
 
 def compare(snapshot: Snapshot, pairs: list[TeacherPair], today: dt.date) -> list[Mismatch]:
-    names = {g.id: g.name for g in snapshot.groups}
-    by_group_day: dict[tuple[str, dt.date], list[TeacherPair]] = defaultdict(list)
-    for p in pairs:
-        if p.day < today:
-            continue
-        for name in split_group_names(p.group):
-            try:
-                gid = group_id(name)
-            except ValueError:
-                continue
-            # Имя, которого нет в листе групп (прежнее имя в выгрузке), — не сверяем.
-            if gid in names:
-                by_group_day[(gid, p.day)].append(p)
+    # На сверку недели нужны только опубликованные даты и предметы, без всего семестра и ссылок.
+    days = {p.day for p in pairs if p.day >= today}.intersection(published(snapshot, today))
+    if not days:
+        return []
+    found = parse_auxiliary("--crosscheck", {
+        "names": {g.id: g.name for g in snapshot.groups},
+        "schedule": {
+            gid: {d.isoformat(): [(l.number, l.subject) for l in rows[d]] for d in days if d in rows}
+            for gid, rows in snapshot.schedule.items()
+        },
+        "pairs": [(p.day.isoformat(), p.number, p.subject, p.group) for p in pairs if p.day in days],
+    })
     out = []
-    # Только выложенные дни: дня нет в листе групп или там пустой каркас дат
-    # (следующий лист не дописан или не принят, недописанный хвост) — сверять
-    # не с чем, пустота тут не наша ошибка чтения.
-    days = set(published(snapshot, today))
-    for (gid, day), theirs in sorted(by_group_day.items(), key=lambda kv: (kv[0][1], names[kv[0][0]])):
-        if day not in days:
-            continue
-        ours = snapshot.schedule.get(gid, {}).get(day, [])
-        # У пары двух преподавателей в их листе две записи — это одна пара группы.
-        theirs = list({(p.number, p.subject): p for p in theirs}.values())
-        matched = sum(
-            1 for p in theirs
-            if any(x.number == p.number and same_subject(p.subject, x.subject) for x in ours)
-        )
-        if len(theirs) >= MIN_PAIRS and matched < MIN_SHARE * len(theirs):
-            out.append(Mismatch(names[gid], day, matched, len(theirs), day in snapshot.unread.get(gid, {})))
+    for item in found:
+        day = dt.date.fromisoformat(item["day"])
+        unread = day in snapshot.unread.get(item["id"], {})
+        out.append(Mismatch(item["group"], day, item["matched"], item["total"], unread))
     return out
 
 
@@ -111,6 +94,8 @@ def teacher_evidence(today: dt.date) -> Callable[[dt.date], list[TeacherPair]]:
     def weeks():
         try:
             sheets = sheet_index.list_sheets(max_age=dt.timedelta(hours=1))
+        except RefreshTimeout:
+            raise
         except Exception as exc:
             log.warning("сверка шапки: список листов не получен: %s", sheet_index.hide_key(exc))
             return []
@@ -125,6 +110,8 @@ def teacher_evidence(today: dt.date) -> Callable[[dt.date], list[TeacherPair]]:
             return []
         try:
             return parse_teacher_sheet(gsheets.fetch_sheet_csv(gid, title))
+        except RefreshTimeout:
+            raise
         except Exception as exc:
             log.warning("сверка шапки: лист %r не прочитан: %s", title, sheet_index.hide_key(exc))
             return []
@@ -135,12 +122,19 @@ def teacher_evidence(today: dt.date) -> Callable[[dt.date], list[TeacherPair]]:
         # Заголовок без года может совпасть у прошлогоднего листа.
         # Берём только те листы, где сама выгрузка содержит нужную дату.
         matching = []
+        signature = None
         for sheet, (start, end) in weeks():
             if start <= day <= end:
                 pairs = [pair for pair in load(sheet.gid, sheet.title) if pair.day == day]
                 if pairs:
-                    matching.append(pairs)
-        return matching[0] if len(matching) == 1 else []
+                    # Один день бывает в двух выгрузках. Копии не удваивают
+                    # доказательства, а между расходящимися листами не выбираем.
+                    current = {(p.group, p.number, p.subject) for p in pairs}
+                    if signature is not None and current != signature:
+                        return []
+                    signature = current
+                    matching = pairs
+        return matching
 
     return for_day
 
@@ -258,6 +252,7 @@ class CrossCheck:
         for sheet, week in weeks:
             try:
                 pairs = parse_teacher_sheet(gsheets.fetch_sheet_csv(sheet.gid, sheet.title))
+                found += compare(snap, pairs, today)
             except Exception as exc:
                 log.warning("сверка: лист %r не прочитан: %s", sheet.title, sheet_index.hide_key(exc))
                 failed.append(week)
@@ -265,7 +260,6 @@ class CrossCheck:
                     broken.append(sheet.title)
                 continue
             checked += len(pairs)
-            found += compare(snap, pairs, today)
         log.info("сверка с листами преподавателей: листов %d, пар %d, расхождений %d",
                  len(weeks), checked, len(found))
         # Непрочитанные дни уже в тревоге «не прочитаны» — второй раз о них не говорим.

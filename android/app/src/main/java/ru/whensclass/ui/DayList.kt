@@ -1,5 +1,6 @@
 package ru.whensclass.ui
 
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.runtime.derivedStateOf
@@ -27,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import kotlinx.coroutines.launch
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -38,14 +38,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import java.time.LocalDate
 import java.time.LocalDateTime
 import kotlinx.coroutines.delay
@@ -85,21 +84,18 @@ internal fun ScheduleDays(
 ) {
     val now = clock ?: rememberNow(schedule.bellsOn(collegeToday()))
     val days = remember(schedule, comparison) { comparison?.days?.takeIf { it.isNotEmpty() } ?: daysWithGaps(schedule) }
-    val tight = compactView(
-        choice = compact,
-        widthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp /
-            androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f),
-    )
+    val tight = compactView(compact)
 
     // Открываемся на сегодняшнем дне, а не на понедельнике: позиция задаётся при создании списка,
     // иначе прокрутка успела бы показать понедельник. Дня нет — ближайший ([dayIndex]). День из
     // виджета или напоминания остаётся и после того, как прошёл: прошедший не повод открываться на
     // нём.
     val target = startDay?.takeIf { it >= today.toString() } ?: openingDay(schedule.bellsOn(today), now).toString()
-    val rows = remember(days, target, header != null) {
-        DayRows(if (header != null && days.isNotEmpty()) dayIndex(days, target) else -1)
+    val initialDay = remember(days, target) { dayIndex(days, target) }
+    val rows = remember(initialDay, header != null, days.isEmpty()) {
+        DayRows(if (header != null && days.isNotEmpty()) initialDay else -1)
     }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = rows.toward(dayIndex(days, target)))
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = rows.toward(initialDay))
 
     // Поворот: в альбомной плашки уходят в список строкой ([header]), и номер строки из книжной
     // показал бы другой день. Помним день.
@@ -147,7 +143,10 @@ internal fun ScheduleDays(
     LaunchedEffect(wanted, days) {
         val want = wanted ?: return@LaunchedEffect
         if (days.isEmpty()) return@LaunchedEffect
-        listState.scrollToItem(rows.toward(dayIndex(days, want)))
+        val index = rows.toward(dayIndex(days, want))
+        if (listState.firstVisibleItemIndex != index || listState.firstVisibleItemScrollOffset != 0) {
+            listState.scrollToItem(index)
+        }
         if (days.any { it.date >= want }) wanted = null
     }
 
@@ -156,17 +155,19 @@ internal fun ScheduleDays(
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val visible = lifecycle.currentStateFlow.collectAsState().value
         .isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-    var touches by remember { mutableIntStateOf(0) }
+    var pressed by remember { mutableStateOf(false) }
     var idle by remember { mutableStateOf(false) }
-    LaunchedEffect(touches, visible) {
+    LaunchedEffect(visible) {
         idle = false
-        if (visible) {
-            kotlinx.coroutines.delay(IDLE_MILLIS)
-            idle = true
+        if (visible) snapshotFlow { pressed }.collectLatest { down ->
+            idle = false
+            if (!down) {
+                kotlinx.coroutines.delay(IDLE_MILLIS)
+                idle = true
+            }
         }
     }
 
-    // Какой день наверху — для выделения в полоске: первый, видимый хотя бы наполовину.
     val shownDay by remember(days, rows) {
         derivedStateOf {
             val info = listState.layoutInfo
@@ -206,34 +207,20 @@ internal fun ScheduleDays(
         }
     }
     val scope = rememberCoroutineScope()
-    // Дни всплывают по очереди один раз, когда список только появился (как на сайте), и только при
-    // первом открытии: иначе переключение вкладок подтормаживало.
-    val appearing = remember { mutableStateOf(!appearedOnce) }
-    // Номер первой видимой строки при появлении — один раз: слежение при листании перерисовывало бы каждую карточку.
-    val firstAtStart = remember { listState.firstVisibleItemIndex }
-    LaunchedEffect(Unit) {
-        appearedOnce = true
-        kotlinx.coroutines.delay(APPEAR_MILLIS)
-        appearing.value = false
-    }
-
     // «Стекло»: список уходит под полоску дней, и она размывает то, что под ней.
-    val canBlur = weekStrip && !rememberPowerSave()
     val defaultAmount = rememberUpdatedState(if (MaterialTheme.colorScheme.background.alpha < 1f) 1f else 0f)
     val glassAmount = LocalGlassAmount.current ?: defaultAmount
-    val blurLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
-    val darkGlass = MaterialTheme.colorScheme.isDark
-    val screen = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
-    val tabsBottom = if (underHead) LocalTabsBottom.current else null
-    // Сколько от верха списка до верха экрана: на столько список вытянут под вкладки и шапку.
-    // Только растёт: когда ряд вкладок уезжает, вытянутый край не должен отставать на кадр.
-    var reach by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    val source = remember(blurLayer, listState, darkGlass, screen, tabsBottom, glassAmount) {
-        GlassSource(blurLayer, darkGlass, androidx.compose.ui.geometry.Size(screen.width.toFloat(), screen.height.toFloat()), tabsBottom, glassAmount) {
-            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+    val source = if (weekStrip && !rememberPowerSave() && glassAmount.value > 0f) {
+        val blurLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+        val darkGlass = MaterialTheme.colorScheme.isDark
+        val screen = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+        val tabsBottom = if (underHead) LocalTabsBottom.current else null
+        remember(blurLayer, listState, darkGlass, screen, tabsBottom, glassAmount) {
+            GlassSource(blurLayer, darkGlass, androidx.compose.ui.geometry.Size(screen.width.toFloat(), screen.height.toFloat()), tabsBottom, glassAmount) {
+                listState.layoutInfo
+            }
         }
-    }
-    var stripHeight by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    } else null
     // Палец на полоске листает список той же цепочкой, что и сам список: иначе шапка и ряды вкладок
     // в альбомной не уезжают.
     val stripScroll = remember { androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher() }
@@ -247,10 +234,10 @@ internal fun ScheduleDays(
         stripScroll.dispatchPostScroll(Offset(0f, used), Offset(0f, left - used), source)
     }
     if (dragSink != null) androidx.compose.runtime.SideEffect { dragSink.value = drag }
-    val strip: @Composable (Modifier) -> Unit = { stripModifier ->
-        WeekStrip(
-            modifier = stripModifier.nestedScroll(stripConnection, stripScroll),
-            glass = source.takeIf { canBlur },
+    val controls: @Composable () -> Unit = {
+        if (weekStrip) WeekStrip(
+            modifier = Modifier.nestedScroll(stripConnection, stripScroll),
+            glass = source,
             // Лямбдой: день читается внутри полоски, и при листании перерисовывается только она.
             shownDay = { (picked ?: shownDay)?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: today },
             today = today,
@@ -275,51 +262,59 @@ internal fun ScheduleDays(
             onDrag = drag,
             hasPicker = groupPicker != null,
         )
+        if (groupPicker != null) {
+            Column(Modifier.background(MaterialTheme.colorScheme.background)) { groupPicker() }
+        }
     }
     val daySpacing = if (tight) 8.dp else 12.dp
-    val list: @Composable (Modifier, androidx.compose.ui.unit.Dp) -> Unit = { listModifier, top ->
+    val padding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp)
+    val list: @Composable (Modifier, PaddingValues) -> Unit = { listModifier, insets ->
     LazyColumn(
         state = listState,
         modifier = listModifier.fillMaxWidth().pointerInput(Unit) {
             awaitPointerEventScope {
                 while (true) {
-                    awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                    touches++
+                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    pressed = event.changes.any { it.pressed }
                 }
             }
         },
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = top, bottom = 24.dp),
+        contentPadding = insets,
         verticalArrangement = Arrangement.spacedBy(daySpacing),
     ) {
         days.forEachIndexed { index, day ->
-            val shareSlot = if (comparison == null && onImage != null) dayShareSlot(schedule, day) else null
             if (header != null && index == rows.headerAt) item(key = "header") { header() }
             item(key = day.date) {
-            // На стыке недель — тихая строка: искать понедельник глазами не надо.
-            val weekBreak = startsNextWeek(days.getOrNull(index - 1)?.date, day.date)
-            Column {
-            if (weekBreak) NextWeekMark(daySpacing)
-            Box(modifier = Modifier.appear(appearing.value, rows.of(index) - firstAtStart)) {
-            if (comparison != null) ComparisonDay(day, comparison, now, subjects, onImage, compact = tight)
-            else DayCard(
-                day, schedule.bellsOf(day), now, teacher = schedule.isTeacher,
-                groups = schedule.groupNames, subjects = subjects,
-                freePairStart = startsFreePair(day.date, days, schedule.groupNames),
-                idle = idle,
-                onImage = if (onImage != null && shareSlot != null) ({ onImage(day, shareSlot) }) else null,
-                imageGroup = shareSlot?.takeIf { it > 0 }?.let { schedule.groupNames.getOrNull(it) },
-                compact = tight,
-            )
-            }
-            }
+                val weekBreak = startsNextWeek(days.getOrNull(index - 1)?.date, day.date)
+                Column {
+                    if (weekBreak) NextWeekMark(daySpacing)
+                    if (comparison != null) {
+                        ComparisonDay(day, comparison, now, subjects, onImage, compact = tight)
+                    } else {
+                        val shareSlot = if (onImage != null) dayShareSlot(schedule, day) else null
+                        DayCard(
+                            day, schedule.bellsOf(day), now, teacher = schedule.isTeacher,
+                            groups = schedule.groupNames, subjects = subjects,
+                            freePairStart = startsFreePair(day.date, days, schedule.groupNames),
+                            idle = idle,
+                            onImage = if (onImage != null && shareSlot != null) ({ onImage(day, shareSlot) }) else null,
+                            imageGroup = shareSlot?.takeIf { it > 0 }?.let { schedule.groupNames.getOrNull(it) },
+                            compact = tight,
+                        )
+                    }
+                }
             }
         }
     }
     }
-    if (weekStrip || groupPicker != null) {
+    if (source != null) {
         Box(modifier = modifier.fillMaxSize()) {
+            var stripHeight by remember { mutableIntStateOf(0) }
+            // Сколько от верха списка до верха экрана: на столько список вытянут под вкладки и шапку.
+            // Только растёт: когда ряд вкладок уезжает, вытянутый край не должен отставать на кадр.
+            var reach by remember { mutableIntStateOf(0) }
             val density = androidx.compose.ui.platform.LocalDensity.current
-            val under = if (tabsBottom == null) Modifier else {
+            val under = if (source.head == null) Modifier else {
                 // Строки стоят там же, где без этого: на сколько список вытянут
                 // вверх, на столько больше отступ над первой строкой.
                 Modifier
@@ -330,44 +325,22 @@ internal fun ScheduleDays(
                         layout(placeable.width, constraints.maxHeight) { placeable.place(0, -reach) }
                     }
             }
-            val cover = if (canBlur) Modifier.glassSource(source) { (stripHeight + reach).toFloat() }
-            else Modifier.drawWithContent {
-                clipRect(top = (stripHeight + reach).toFloat()) { this@drawWithContent.drawContent() }
-            }
-            list(Modifier.fillMaxSize().then(under).then(cover), with(density) { (stripHeight + reach).toDp() })
-            Column(Modifier.onSizeChanged { stripHeight = it.height }) {
-                if (weekStrip) strip(Modifier)
-                if (groupPicker != null) {
-                    Column(Modifier.background(MaterialTheme.colorScheme.background)) { groupPicker() }
+            val cover = Modifier.glassSource(source) { (stripHeight + reach).toFloat() }
+            // Измеряем полоску до списка, чтобы уже в первом кадре учесть её высоту.
+            Column(Modifier.zIndex(1f).onSizeChanged { stripHeight = it.height }) { controls() }
+            val insets = remember(density) {
+                object : PaddingValues by padding {
+                    override fun calculateTopPadding() = with(density) { (stripHeight + reach).toDp() }
                 }
             }
+            list(Modifier.fillMaxSize().then(under).then(cover), insets)
         }
     } else {
-        list(modifier.fillMaxSize(), 0.dp)
-    }
-}
-
-/** Сколько длится всплытие дней при появлении списка. */
-private const val APPEAR_MILLIS = 700L
-
-/** Дни уже всплывали в этом запуске приложения. */
-private var appearedOnce = false
-
-/**
- * Всплытие карточки: снизу и из прозрачного, по очереди с шагом 45 мс (motion.css сайта,
- * `.days.appear`). Только видимые при появлении.
- */
-@Composable
-private fun Modifier.appear(active: Boolean, order: Int): Modifier {
-    if (!active || order < 0 || order > 6) return this
-    val progress = remember { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(order * 45L)
-        progress.animateTo(1f, androidx.compose.animation.core.tween(340, easing = androidx.compose.animation.core.FastOutSlowInEasing))
-    }
-    return graphicsLayer {
-        alpha = progress.value
-        translationY = (1f - progress.value) * 16.dp.toPx()
+        // Без размытия список не нужно продлевать под шапку и строить невидимые дни.
+        Column(modifier.fillMaxSize()) {
+            controls()
+            list(Modifier.weight(1f), padding)
+        }
     }
 }
 

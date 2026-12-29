@@ -1,18 +1,23 @@
 package ru.whensclass.ui
 
+import ru.whensclass.bestEffort
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
 import ru.whensclass.AppContainer
-import ru.whensclass.notify.LessonAlarms
+import ru.whensclass.WhensClassApp
+import kotlinx.coroutines.Dispatchers
 import ru.whensclass.notify.Notifications
 import ru.whensclass.work.SyncWorker
 
-class MainActivity : ComponentActivity() {
+class ScheduleActivity : ComponentActivity() {
+    internal var pendingIcon by mutableStateOf<LauncherIcon?>(null)
 
     // Разрешения и состояние телефона меняются в его настройках, за пределами приложения, — поэтому
     // перечитываются при каждом возвращении (onResume). Точное время напоминаний.
@@ -20,9 +25,6 @@ class MainActivity : ComponentActivity() {
 
     // Уведомления.
     private val notifications = mutableStateOf(true)
-
-    // Каналы, фон, пояс, разрешение на установку.
-    private val phone = mutableStateOf(ru.whensclass.notify.PhoneState())
 
     // Первый onResume идёт сразу за onCreate, где расписание уже запрошено: второй запрос подряд ни к чему.
     private var started = false
@@ -58,7 +60,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun countOpen() {
-        lifecycleScope.launch { runCatching { AppContainer.get(applicationContext).store.countOpen() } }
+        lifecycleScope.launch(Dispatchers.IO) {
+            bestEffort("Счётчик открытий") { AppContainer.store(applicationContext).countOpen() }
+        }
     }
 
     override fun onResume() {
@@ -69,18 +73,13 @@ class MainActivity : ComponentActivity() {
         if (started) SyncWorker.now(this)
         started = true
         notifications.value = Notifications.allowed(this)
-        phone.value = ru.whensclass.notify.PhoneState.read(this)
-        val allowed = LessonAlarms.exactAllowed(this)
-        if (allowed != exactAlarms.value) {
-            exactAlarms.value = allowed
-            // Разрешение сменилось — переставить и напоминания, и звонок для подсветки на виджетах.
-            LessonAlarms.reschedule(this)
-            lifecycleScope.launch { ru.whensclass.work.MidnightUpdater.schedule(applicationContext) }
-        }
+        exactAlarms.value = (application as WhensClassApp).refreshAlarms()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val savedIcon = savedInstanceState?.getString(KEY_ICON)
+        if (savedIcon != null) pendingIcon = LauncherIcon.entries.find { it.name == savedIcon }
         enableEdgeToEdge()
         // За свежим расписанием сходит сам экран (App): он же покажет результат.
         rotated = savedInstanceState != null
@@ -102,7 +101,6 @@ class MainActivity : ComponentActivity() {
                 openSeq = open.seq,
                 exactAlarms = exactAlarms.value,
                 notifications = notifications.value,
-                phone = phone.value,
             )
         }
     }
@@ -110,10 +108,21 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt(KEY_SEQ, opened.value.seq)
+        pendingIcon?.let { outState.putString(KEY_ICON, it.name) }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Android закрывает окно, запущенное через отключаемый ярлык.
+        if (isChangingConfigurations) return
+        val icon = pendingIcon ?: return
+        pendingIcon = null
+        applyLauncherIcon(this, icon)
     }
 
     companion object {
         private const val KEY_SEQ = "seq"
+        private const val KEY_ICON = "launcher_icon"
         const val EXTRA_DAY = "day"
         const val EXTRA_EXAMS = "exams"
         const val EXTRA_UPDATE = "update"

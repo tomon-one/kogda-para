@@ -1,11 +1,11 @@
 # /etc/systemd/system/whensclass-canary.timer — ставит владелец.
 [Unit]
-Description=WhensClass canary, daily at 04:30
+Description=WhensClass canary, daily at 06:10
 
 [Timer]
 # Пояс — явно: время не уедет, если у машины сменится пояс.
-OnCalendar=*-*-* 04:30:00 Asia/Novosibirsk
-Persistent=true
+OnCalendar=*-*-* 06:10:00 Asia/Novosibirsk
+Persistent=false
 
 [Install]
 WantedBy=timers.target

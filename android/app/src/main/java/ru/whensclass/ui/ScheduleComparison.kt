@@ -1,5 +1,6 @@
 package ru.whensclass.ui
 
+import ru.whensclass.data.ALL_GROUPS
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -68,7 +69,6 @@ import ru.whensclass.widget.roomLabel
 
 private val PAIR_COLUMN = 42.dp
 private val CELL_INSET = 8.dp
-internal const val ALL_GROUPS = ""
 
 internal class ScheduleComparison(
     val own: ScheduleDto,
@@ -300,14 +300,14 @@ internal fun ComparisonDay(day: DayDto, data: ScheduleComparison, now: LocalDate
                             color = lerp(colors.onSurfaceVariant, colors.onSurface, 0.22f)) }
                     }
                     if (common != null) {
-                        ComparisonCell(listOf(common), subjects, Modifier.weight(1f), compact, date < today, common = true)
+                        ComparisonCell(listOf(common), subjects, Modifier.weight(1f), compact, date < today, time = leftTime, common = true)
                     } else {
                         ComparisonCell(row.left, subjects, Modifier.weight(1f), compact, date < today,
                             empty = leftStatus.takeIf { leftAllDay && index == 0 } ?: if (leftStatus == null) "—" else "",
-                            time = leftTime.takeIf { split })
+                            time = leftTime, showTime = split)
                         ComparisonCell(row.right, subjects, Modifier.weight(1f), compact, date < today,
                             empty = rightStatus.takeIf { rightAllDay && index == 0 } ?: if (rightStatus == null) "—" else "",
-                            time = rightTime.takeIf { split })
+                            time = rightTime, showTime = split)
                     }
                 }
             }
@@ -336,14 +336,14 @@ private fun ComparisonLabel(
 @Composable
 private fun ComparisonCell(
     lessons: List<LessonDto>, subjects: SubjectNames, modifier: Modifier, compact: Boolean, past: Boolean,
-    common: Boolean = false, empty: String = "", time: List<String>? = null,
+    time: List<String>?, showTime: Boolean = false, common: Boolean = false, empty: String = "",
 ) {
     val titleStyle = MaterialTheme.typography.bodyMedium.copy(letterSpacing = 0.sp)
     Column(modifier.padding(horizontal = CELL_INSET),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 3.dp)) {
         if (empty.isNotEmpty() && lessons.isEmpty()) ComparisonLabel(empty, Modifier.fillMaxWidth(), compact)
-        if (!time.isNullOrEmpty()) ComparisonLabel(time.joinToString("–"), Modifier.fillMaxWidth(), compact)
+        if (showTime && !time.isNullOrEmpty()) ComparisonLabel(time.joinToString("–"), Modifier.fillMaxWidth(), compact)
         lessons.forEach { lesson ->
             Text(withoutCredit(subjects.text(lesson)), Modifier.fillMaxWidth(),
                 style = titleStyle,
@@ -352,6 +352,7 @@ private fun ComparisonCell(
                 textDecoration = if (lesson.isCancelled) TextDecoration.LineThrough else null)
             val details = comparisonDetails(lesson, common)
             if (details.isNotEmpty()) ComparisonLabel(details, Modifier.fillMaxWidth(), compact)
+            AnthemMark(lesson, time?.firstOrNull())
             lesson.note?.let { ComparisonLabel(it, Modifier.fillMaxWidth(), compact) }
             lesson.url?.let { OnlineLink(it, muted = past, narrow = true, compact = compact) }
         }

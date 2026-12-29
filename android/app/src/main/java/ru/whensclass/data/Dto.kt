@@ -175,8 +175,8 @@ data class LessonDto(
         get() = note?.split(";")?.map { it.trim() }?.firstOrNull { it.startsWith(INSTEAD) }
             ?.removePrefix(INSTEAD)?.trim()?.ifEmpty { null }
 
-    private companion object {
-        const val INSTEAD = "вместо: "
+    companion object {
+        private const val INSTEAD = "вместо: "
     }
 }
 
@@ -198,7 +198,7 @@ data class TeachersDto(
     @SerialName("teachers") val teachers: List<GroupDto>,
 )
 
-/** Кабинеты дня (docs/api.md, /v1/rooms): что занято на каждой паре, по корпусам, накладки. */
+/** Кабинеты дня (docs/api.md, /v2/rooms): что занято на каждой паре, по корпусам, накладки. */
 @Serializable
 data class RoomsDto(
     @SerialName("date") val date: String,
@@ -252,21 +252,13 @@ data class ExamEventDto(val title: String, val details: List<String>, val time: 
     fun caption(line: String): String = links.fold(line) { text, url -> text.replace(url, "") }.trim()
 }
 
-/** Лист пересдач колледжа (docs/api.md, /v1/retakes): по преподавателям, без групп. */
+/** Лист пересдач колледжа (docs/api.md, /v2/retakes): по преподавателям, без групп. */
 @Serializable
 data class RetakesDto(
     @SerialName("title") val title: String? = null,
     @SerialName("rows") val rows: List<RetakeDto> = emptyList(),
     @SerialName("redirects") val redirects: List<RetakeRedirectDto> = emptyList(),
-) {
-    /**
-     * Пересдачи идут: в листе есть дни не раньше [today] или даты, которые служба не разобрала (не
-     * знаем, что прошли).
-     */
-    fun activeOn(today: java.time.LocalDate): Boolean = rows.any { row ->
-        row.slots.isEmpty() || row.slots.any { it.to >= today.toString() }
-    }
-}
+)
 
 @Serializable
 data class RetakeDto(
@@ -297,7 +289,15 @@ data class RetakeRedirectDto(
 )
 
 @Serializable
-data class NoticeDto(val text: String, val until: String)
+data class NoticeDto(
+    val text: String,
+    val until: String,
+    val id: String? = null,
+    val md: String? = null,
+) {
+    val expiresAt: Long? get() = runCatching { java.time.Instant.parse(until).toEpochMilli() }.getOrNull()
+    val key: String get() = id?.takeIf(String::isNotBlank)?.let { "id:$it" } ?: "text:$text"
+}
 
 @Serializable
 data class MetaDto(

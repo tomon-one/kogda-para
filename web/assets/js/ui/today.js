@@ -1,59 +1,21 @@
 // Главный экран: шапка, вкладки, своё расписание и чужие (TodayScreen.kt,
 // TeacherScreen.kt).
 
-import { h, icon, actionButton, actionLink, dialog, closeDialog, spinner, shiftBack, standalone, isIos, installKind, loadFailed, loadSectionView } from './dom.js';
+import { h, icon, actionButton, actionLink, dialog, closeDialog, spinner, shiftBack, standalone, isIos, installKind, loadFailed, segmented, sectionView } from './dom.js';
 import { dayCards } from './days.js';
-import { comparisonDays, groupPicker } from './compare.js';
+import { comparisonView } from './compare.js';
 import { othersList } from './lists.js';
 import { weekStrip } from './week.js';
-import { formatCheckedAt, formatDurationLong, formatFetchedAt, formatSince, plural, sinceShort, tallySince } from '../time.js';
+import { assessment, formatCheckedAt, formatDurationLong, formatFetchedAt, formatSince, plural, sinceShort, tallySince } from '../time.js';
 import { sheetLink } from '../format.js';
-import { STATUS_UNREACHABLE, STATUS_EDITING, extraSchedule, openingDate } from '../repo.js';
+import { STATUS_UNREACHABLE, STATUS_EDITING, openingDate } from '../repo.js';
 import { teacherNow } from '../schedule.js';
-import { SECTIONS, isSection, tabOrder } from '../state.js';
-import * as store from '../store.js';
+import { isSection, tabOrder } from '../state.js';
 
 var CHANNEL_URL = 'https://t.me/kogda_para_news';
 
 /** Сколько секунд грузится таблица колледжа. */
 var SHEET_SECONDS = 8;
-
-/**
- * Пересдачи идут: лист есть и в нём есть дни не раньше сегодняшнего (или даты,
- * которые не разобрались, — про них не знаем, что прошли).
- */
-function retakesActive(data, today) {
-  if (!data || data === 'failed' || !data.rows || !data.rows.length) return false;
-  return data.rows.some(function (row) {
-    if (!row.slots || !row.slots.length) return true;
-    return row.slots.some(function (s) { return s.to >= today; });
-  });
-}
-
-var sectionContent = Object.create(null);
-
-function openSectionView(app, name) {
-  if (sectionContent[name] === 'loading') return;
-  sectionContent[name] = 'loading';
-  function ready(view) {
-    sectionContent[name] = view;
-    if (app.route.kind === name) app.render();
-  }
-  loadSectionView(name).then(ready, function () { ready('failed'); });
-}
-
-function sectionView(app, name) {
-  var view = sectionContent[name];
-  if (typeof view === 'function') return view(app);
-  if (view === 'failed') {
-    return loadFailed('Раздел не загрузился. Повторите попытку.', function () {
-      openSectionView(app, name);
-      app.render();
-    });
-  }
-  openSectionView(app, name);
-  return h('div', null, spinner(), h('p', { class: 'muted', role: 'status' }, 'Открываем раздел…'));
-}
 
 export function mainScreen(app) {
   var teacherMode = app.isTeacher();
@@ -68,42 +30,25 @@ export function mainScreen(app) {
   // Открытый из «Пересдач» — не память вкладки: её нажатие ведёт к тому, что
   // открывали на ней самой.
   var viaRetakes = route.kind === 'teachers' && route.id && app.state.viaRetakes === route.id;
-  if (!viaRetakes) app.state.viaRetakes = null;
-  if (!viaRetakes) app.state.opened[teacherMode + tab] = route.kind ? route.kind + (route.id ? '/' + route.id : '') : '';
+  if (!viaRetakes) {
+    app.state.viaRetakes = null;
+    app.state.opened[teacherMode + tab] = route.kind ? route.kind + (route.id ? '/' + route.id : '') : '';
+  }
 
-  // Пересдачи идут — их ряд не уезжает при листании и горит: о них должны
-  // узнать и те, кто вкладку не открывал.
   app.loadRetakes(false);
   app.loadExams(false);
-  var today = app.now().date;
-  var retakesLive = retakesActive(app.state.retakes, today);
-  var exams = app.state.exams;
-  var examsLive = !!(exams && exams.rows && exams.rows.some(function (row) { return row.date >= today; }));
-  var live = retakesLive || examsLive;
+  var now = app.now();
+  var session = assessment(app.state.exams, app.state.retakes, now.date);
+  app.state.assessment = session;
+  var live = session.live;
   // Полоска дней — у своего расписания, когда оно есть.
   // Дней нет (воскресенье до выкладки) — без полоски: нажимать некуда.
-  var comparison = null;
-  var picker = null;
-  var main = app.saved();
-  var available = !route.kind && !teacherMode && main ? app.extras().filter(function (g) { return g.id !== main.g; }) : [];
-  if (available.length) {
-    var pref = store.get('comparison');
-    var selected = pref ? pref.right : null;
-    var group = available.find(function (g) { return g.id === selected; });
-    if (selected !== '' && !group) group = available.find(function (g) { return !g.gone; }) || available[0];
-    if (group) {
-      var other = group.gone ? null : extraSchedule(group.id);
-      comparison = { main: main, group: group, other: other, days: comparisonDays(main, other, app.now().date) };
-    }
-    picker = groupPicker(main.gn, available, group ? group.id : '', function (id) {
-      store.set('comparison', { right: id });
-      app.state.comparisonAt = Date.now();
-      app.render();
-    });
-  }
-  var schedule = route.kind || comparison ? main : app.shown();
+  var view = !route.kind && !teacherMode ? comparisonView(app, now.date) : null;
+  var comparison = view && view.comparison;
+  var picker = view && view.picker;
+  var schedule = route.kind ? null : comparison ? comparison.main : app.shown();
   var ownDays = comparison ? comparison.days : schedule && schedule.days;
-  var strip = !route.kind && ownDays && ownDays.length ? weekStrip(app.scrollTarget(), app.now().date) : null;
+  var strip = ownDays && ownDays.length ? weekStrip(app.scrollTarget(), now.date) : null;
   if (strip && picker) {
     strip.classList.add('with-comparison');
     strip.appendChild(picker);
@@ -115,12 +60,12 @@ export function mainScreen(app) {
   var firstRow = tabs(app, tab, teacherMode);
   var head = h('div', { class: 'head' }, topbar(app, own), channelPlate(app),
     compact ? null : firstRow,
-    live && !compact ? secondTabs(app, tab, retakesLive, examsLive) : null);
+    live && !compact ? secondTabs(app, tab, session) : null);
   var content = h('main', { class: 'content' }, strip ? null : picker);
   // Страница открывается у сегодняшнего дня: над полоской ряд был бы выше экрана,
   // поэтому он прилипает и уходит при листании вниз, как в приложении. На своих
   // разделах ряд стоит: уходить некуда, он и есть переключатель.
-  var row = live && !compact ? null : secondTabs(app, tab, retakesLive, examsLive);
+  var row = live && !compact ? null : secondTabs(app, tab, session);
   // Открытый преподаватель или группа: ряд разделов — над именем, в шапке, как
   // в приложении и как при идущих пересдачах.
   if (row && !compact && route.kind && route.id) {
@@ -145,7 +90,7 @@ export function mainScreen(app) {
     // Имя — часть шапки: прилипает с ней и размывается с ней одним слоем.
     var box = chosenView(app, route.kind, route.id);
     head.appendChild(box.querySelector('.chosen-head'));
-    if (box.querySelector('[data-day]')) screen.insertBefore(weekStrip(app.now().date, app.now().date), content);
+    if (box.querySelector('[data-day]')) screen.insertBefore(weekStrip(now.date, now.date), content);
     content.appendChild(box);
   } else if (route.kind === 'teachers') {
     if (teacherMode) {
@@ -156,8 +101,23 @@ export function mainScreen(app) {
     content.appendChild(othersList(app, 'teachers', teacherMode && own ? own.id : null));
   } else if (route.kind === 'groups') {
     content.appendChild(othersList(app, 'groups', null));
-  } else if (isSection(route.kind)) {
-    content.appendChild(sectionView(app, route.kind));
+  } else if (tab === 'rooms') {
+    content.appendChild(sectionView(app, tab));
+  } else if (isSection(tab)) {
+    var other = tab === 'exams' ? app.state.retakes : app.state.exams;
+    var shown = app.state[tab];
+    if (shown && shown.rows && !shown.rows.length && other && other.rows && !other.rows.length) {
+      content.appendChild(explanation('Графиков пока нет', 'В таблице колледжа пока нет экзаменов и пересдач.'));
+    } else {
+      if (!other || !other.rows || other.rows.length) {
+        var pickerTabs = segmented([['Экзамены', 'exams'], ['Пересдачи', 'retakes']], tab, function (next) {
+          if (next !== tab) app.go(next, true);
+        });
+        pickerTabs.setAttribute('aria-label', 'Графики аттестации');
+        content.appendChild(pickerTabs);
+      }
+      content.appendChild(sectionView(app, tab));
+    }
   } else {
     ownView(app, content, comparison, schedule);
     if (teacherMode) {
@@ -181,8 +141,9 @@ export function refreshLabel(app) {
       : 'Не обновились группы ' + app.state.partial.join(', ');
   }
   if (app.gone()) return app.isTeacher() ? 'Вас нет в таблице' : 'Группы нет в таблице';
-  if (app.server().status === STATUS_UNREACHABLE) return 'Сервер расписания не отвечает';
-  if (app.server().status === STATUS_EDITING) return 'Колледж правит таблицу';
+  var status = app.server().status;
+  if (status === STATUS_UNREACHABLE) return 'Сервер расписания не отвечает';
+  if (status === STATUS_EDITING) return 'Колледж правит таблицу';
   if (app.serverBroken()) return 'Сервер не смог обновить расписание';
   return null;
 }
@@ -260,15 +221,15 @@ export function refreshButton(app) {
 }
 
 var TAB_NAMES = {
-  students: 'Студентам', teachers: 'Преподавателям', retakes: 'Пересдачи', rooms: 'Аудитории', exams: 'Экзамены',
+  students: 'Студентам', teachers: 'Преподавателям', rooms: 'Аудитории',
 };
 
 /** Кнопка вкладки; [extra] — свои атрибуты поверх (подсветка идущих пересдач). */
-function tabButton(tab, on, onclick, extra) {
+function tabButton(tab, on, onclick, extra, title) {
   return h('button', Object.assign({
     type: 'button', class: 'tab' + (on ? ' on' : ''), 'aria-current': on ? 'page' : null, 'data-key': 'tab:' + tab,
     onclick: function () { if (!on) onclick(); },
-  }, extra || {}), h('span', { class: 'tab-label' }, TAB_NAMES[tab]));
+  }, extra || {}), h('span', { class: 'tab-label' }, title || TAB_NAMES[tab]));
 }
 
 function tabs(app, current, teacherMode) {
@@ -279,25 +240,19 @@ function tabs(app, current, teacherMode) {
       var mine = teacherMode ? tab === 'teachers' : tab === 'students';
       var opened = app.state.opened[teacherMode + tab];
       var path = opened != null ? opened : mine ? '' : teacherMode ? 'groups' : 'teachers';
-      // К открытому из списка — через список, как шли в первый раз: «К списку»
-      // и «назад» ведут к нему, а не к своему расписанию.
-      if (path.indexOf('/') > 0) {
-        app.state.restoreTop = app.state.openedTop[path] || null;
-        app.go(path.split('/')[0]);
-      }
-      app.go(path);
+      app.state.restoreTop = app.state.openedTop[path] || null;
+      app.openTab(path);
     });
   }));
 }
 
-function secondTabs(app, current, retakesLive, examsLive) {
-  return h('nav', { class: 'tabs soon', 'aria-label': 'Другие разделы' }, SECTIONS.map(function (tab) {
-    // Пересдачи идут — вкладка горит и говорит об этом чтецу.
-    var label = tab === 'retakes' && retakesLive ? 'Пересдачи идут'
-      : tab === 'exams' && examsLive ? 'Экзамены: график опубликован' : '';
-    var extra = label ? { class: 'tab' + (current === tab ? ' on' : '') + ' live', title: label, 'aria-label': label } : null;
-    return tabButton(tab, tab === current, function () { app.go(tab); }, extra);
-  }));
+function secondTabs(app, current, session) {
+  var selected = current === 'retakes' || current === 'exams';
+  var label = session.title + ' — график опубликован';
+  var extra = session.live ? { class: 'tab live' + (selected ? ' on' : ''), title: label, 'aria-label': label } : null;
+  return h('nav', { class: 'tabs soon', 'aria-label': 'Другие разделы' },
+    tabButton('assessment', selected, function () { app.go(session.first); }, extra, session.title),
+    tabButton('rooms', current === 'rooms', function () { app.go('rooms'); }));
 }
 
 /**
@@ -351,18 +306,17 @@ function plates(app) {
       h('div', { class: 'plate-title' }, 'Нет сети'),
       h('div', { class: 'plate-text' }, 'Расписание не обновляется. На экране — последнее, что было скачано.')));
   }
-  if (app.server().status === STATUS_EDITING) {
+  var server = app.server();
+  if (server.status === STATUS_EDITING) {
     // Автор сказал: таблицу правит колледж — не сбой сервера, а ожидание.
-    var edited = app.server();
-    var source = sheetLink(app.saved(), app.now().date, edited.src_url);
+    var source = sheetLink(app.saved(), app.now().date, server.src_url);
     out.push(h('div', { class: 'plate' },
       h('div', { class: 'plate-title plate-quiet' }, 'Колледж правит таблицу'),
       h('div', { class: 'plate-text' }, 'Расписание обновится само, когда правка закончится. Пары могли поменяться.'),
-      edited.since ? h('div', { class: 'plate-since' },
-        'С ' + formatSince(edited.since) + '. На экране — таблица, какой она была до правки.') : null,
+      server.since ? h('div', { class: 'plate-since' },
+        'С ' + formatSince(server.since) + '. На экране — таблица, какой она была до правки.') : null,
       source ? actionLink('Открыть таблицу колледжа', source) : null));
   } else if (app.serverBroken()) {
-    var server = app.server();
     var unreachable = server.status === STATUS_UNREACHABLE;
     var link = sheetLink(app.saved(), app.now().date, server.src_url);
     var receivedAt = unreachable ? app.fetchedAt() : null;

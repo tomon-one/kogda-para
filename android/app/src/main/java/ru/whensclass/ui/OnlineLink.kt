@@ -36,14 +36,14 @@ internal fun OnlineLink(url: String, muted: Boolean = false, narrow: Boolean = f
         // Куда ведёт кнопка: ссылку вписывает руками любой, кто правит таблицу. Хост не с площадки
         // вебинаров колледжа — предупреждаем прямо.
         val known = remember(url) { ru.whensclass.data.isKnownWebinar(url) }
-        val color = if (known) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
+        val color = MaterialTheme.colorScheme.error
         // Адрес — только чужой, как предупреждение. Хост ужимается, хвост — нет: ради последних цифр он и показан.
         if (!known) Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = if (narrow) Arrangement.Center else Arrangement.Start,
         ) {
             Text(
-                if (known) host(url) else "чужой адрес: " + host(url),
+                "чужой адрес: " + host(url),
                 style = MaterialTheme.typography.bodySmall,
                 color = color,
                 maxLines = 1,
@@ -74,8 +74,8 @@ internal fun OnlineLink(url: String, muted: Boolean = false, narrow: Boolean = f
             }
         } else Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
             // Прошедшая пара: ссылка ещё работает, но не зовёт.
-            LinkButton("Открыть", openColor) { openLink(context, url) }
-            LinkButton("Копировать", copyColor) { copyLink(context, url) }
+            LinkButton("Открыть", openColor, compact) { openLink(context, url) }
+            LinkButton("Копировать", copyColor, compact) { copyLink(context, url) }
         }
     }
 }
@@ -96,7 +96,7 @@ private fun host(url: String): String =
     runCatching { url.toUri().host }.getOrNull()?.removePrefix("www.") ?: url
 
 @Composable
-private fun LinkButton(label: String, color: Color, compact: Boolean = false, onClick: () -> Unit) {
+private fun LinkButton(label: String, color: Color, compact: Boolean, onClick: () -> Unit) {
     TextButton(
         onClick = onClick,
         // Поля и высота меньше обычных, чтобы пара с вебинаром не распухала; область нажатия

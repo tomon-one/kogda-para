@@ -35,7 +35,7 @@ internal class GlassSource(
     val head: androidx.compose.runtime.State<Float>?,
     val amount: State<Float>,
     /** Читается при отрисовке: список перерисовывает стекло на каждом шаге листания. */
-    val moved: () -> Any?,
+    val moved: () -> Unit,
 ) {
     /** Где список на экране. */
     var origin = androidx.compose.ui.geometry.Offset.Zero
@@ -60,11 +60,11 @@ internal fun Modifier.glassSource(source: GlassSource, clearTop: () -> Float): M
             }
             source.moved()
             if ((source.head?.value ?: 0f) > 0f) {
-                // Шапка, вкладки и полоска — прямоугольник во всю ширину от верха экрана до низа
-                // полоски (в щели между ними чёткий список был бы виден). Чёткий список — только
+                // Под неделей может быть ещё строка выбора групп. Размываем до нижней
+                // границы всей закреплённой области. Чёткий список — только
                 // ниже: здесь размытая копия, а сквозь неё свет за экраном; закрывать список листом
                 // на всю шапку стоило рывка на каждом кадре.
-                val window = androidx.compose.ui.geometry.Rect(0f, -source.origin.y, size.width, strip.bottom)
+                val window = androidx.compose.ui.geometry.Rect(0f, -source.origin.y, size.width, maxOf(strip.bottom, clearTop()))
                 clipRect(top = window.bottom) { this@drawWithContent.drawContent() }
                 // Под шапкой плашки и подписи: список там смазан сильнее и проступает слабее, иначе
                 // текст поверх плохо читается.

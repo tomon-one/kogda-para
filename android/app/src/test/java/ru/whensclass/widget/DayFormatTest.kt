@@ -189,6 +189,8 @@ class DayFormatTest {
         // Сбоя нет, времени чтения нет — сказать нечего.
         assertNull(serviceLine("ok", null, null))
         assertNull(serviceLine("ok", "не дата", null))
+        assertNull(serviceLine("stale", checked, "не дата"))
+        assertNull(serviceLine("editing", checked, "не дата"))
         // Сервер не отвечает телефону или сборка не та — тоже нечего: останется время телефона.
         assertNull(serviceLine("unreachable", checked, "2026-09-11T04:00:00Z"))
         assertNull(serviceLine("unsupported", checked, "2026-09-11T04:00:00Z"))

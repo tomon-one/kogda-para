@@ -1,47 +1,33 @@
 // Вкладка «Пересдачи»: лист пересдач колледжа списком с поиском. Лист ведётся
 // по преподавателям, без групп и предметов; даты служба разбирает по дням, а что
-// преподаватель ведёт сейчас, берёт из расписания (docs/api.md, /v1/retakes).
+// преподаватель ведёт сейчас, берёт из расписания (docs/api.md, /v2/retakes).
 
 import { h, clear, spinner, loadFailed, searchField, failureText, registerSectionView } from './dom.js';
-import { matchesQuery } from '../search.js';
-import { dayRange, plural } from '../time.js';
+import { queryMatcher } from '../search.js';
+import { assessmentTime, dayRange, plural } from '../time.js';
 
 var KEY = 'retakes';
+var RETAKES_HELP = 'С вопросами обратитесь к куратору, декану, руководителю направления или в учебный офис (каб. 320).';
 
 function line(label, text, cls) {
-  return text ? h('div', { class: 'retake-line' + (cls ? ' ' + cls : '') }, h('span', { class: 'muted' }, label + ' '), text) : null;
+  return text ? h('div', { class: 'retake-line' + (cls ? ' ' + cls : '') }, label ? h('span', { class: 'muted' }, label + ' ') : null, text) : null;
 }
 
 function slotLines(row, today) {
   if (!row.slots || !row.slots.length) {
     // Даты не разобрались — как в таблице.
-    return [line('Дата:', row.dates), line('Время:', row.time)];
+    return [line('Дата:', row.dates), line('', assessmentTime(row.time))];
   }
   return row.slots.map(function (s) {
     var past = s.to < today;
     return h('div', { class: 'retake-slot' + (past ? ' past' : '') },
       h('span', { class: 'retake-day' }, dayRange(s.from, s.to)),
-      s.time ? h('span', { class: 'retake-time' }, s.time) : null,
+      s.time ? h('span', { class: 'retake-time' }, assessmentTime(s.time)) : null,
       past ? h('span', { class: 'retake-past' }, 'прошло') : null);
   });
 }
 
-/**
- * Имя полностью — из списка преподавателей по id: в листе пересдач колледж
- * пишет «Фамилия И.О.», и инициалы читаются хуже. Нет в списке — как в листе.
- */
-function fullName(app, row) {
-  return teacherName(app, row.teacher_id, row.teacher);
-}
-
-function teacherName(app, id, written) {
-  var list = Array.isArray(app.state.teachers) ? app.state.teachers : [];
-  for (var i = 0; i < list.length; i++) if (id && list[i].id === id) return list[i].name;
-  return written;
-}
-
-function retakeCard(app, row, today) {
-  var full = fullName(app, row);
+function retakeCard(app, row, today, full) {
   var name = row.teacher_id
     ? h('button', {
       type: 'button', class: 'retake-name link', title: 'Расписание преподавателя',
@@ -55,17 +41,17 @@ function retakeCard(app, row, today) {
     row.subjects && row.subjects.length ? line('Ведёт сейчас:', row.subjects.slice(0, 3).join('; '), 'subjects') : null);
 }
 
-function redirectCard(app, m) {
+function redirectCard(m) {
   return h('div', { class: 'retake' },
-    h('div', { class: 'retake-name' }, teacherName(app, m.id, m.name)),
-    h('div', { class: 'retake-line' }, h('span', { class: 'muted' }, 'Долги принимает '), teacherName(app, m.toId, m.to)));
+    h('div', { class: 'retake-name' }, m.full),
+    line('Долги принимает', m.toName));
 }
 
 function memo() {
   return h('div', { class: 'retake-memo' },
     h('p', null, 'График составлен по преподавателям: найдите того, у кого долг, и приходите строго в указанное время.'),
     h('p', null, 'По прошедшим датам колледж договаривался с каждым отдельно.'),
-    h('p', null, 'Вопросы — куратору, декану или руководителю направления, в учебный офис (каб. 267).'));
+    h('p', null, RETAKES_HELP));
 }
 
 export function retakesView(app) {
@@ -74,17 +60,11 @@ export function retakesView(app) {
   var data = app.state.retakes;
   var today = app.now().date;
 
-  if (data === null || data === undefined) {
-    app.loadRetakes(false);
-    wrap.appendChild(spinner());
-    return wrap;
-  }
+  if (!data) return spinner();
   if (data === 'failed') {
-    wrap.appendChild(loadFailed('Пересдачи не загрузились. ' + failureText(app.state.failedBy.retakes),
-      function () { app.loadRetakes(true); }));
-    return wrap;
+    return loadFailed('Пересдачи не загрузились. ' + failureText(app.state.failedBy.retakes),
+      function () { app.loadRetakes(true); });
   }
-  app.loadRetakes(false);
   if (!data.rows || !data.rows.length) {
     wrap.appendChild(h('div', { class: 'explanation' },
       h('h2', null, 'Пересдач нет'),
@@ -92,20 +72,23 @@ export function retakesView(app) {
     return wrap;
   }
 
+  // В листе часто только инициалы. Имена для карточек и поиска берём из списка один раз.
+  var names = new Map((app.state.teachers || []).map(function (t) { return [t.id, t.name]; }));
+  function fullName(row) { return names.get(row.teacher_id) || row.teacher; }
+
   // Ищут того, у кого долг: если его долги принимает другой, найдётся и строка
   // «долги принимает», и сам принимающий.
   var redirects = [];
   (data.redirects || []).forEach(function (r) {
     var ids = r.teacher_ids || [];
+    var acceptsName = queryMatcher(r.to);
+    function accepts(row) {
+      return r.to_id && row.teacher_id ? r.to_id === row.teacher_id : acceptsName(row.teacher);
+    }
     r.teachers.forEach(function (name, i) {
-      redirects.push({ name: name, id: ids[i], to: r.to, toId: r.to_id });
+      redirects.push({ name: name, full: names.get(ids[i]) || name, toName: names.get(r.to_id) || r.to, accepts: accepts });
     });
   });
-
-  function matches(row, query) {
-    return matchesQuery(row.teacher, query) || matchesQuery(fullName(app, row), query) ||
-      (row.subjects || []).some(function (s) { return matchesQuery(s, query); });
-  }
 
   function fill() {
     clear(results);
@@ -113,27 +96,26 @@ export function retakesView(app) {
     var rows = data.rows;
     var moved = [];
     if (query) {
-      moved = redirects.filter(function (r) {
-        return matchesQuery(r.name, query) || matchesQuery(teacherName(app, r.id, r.name), query);
-      });
+      var matches = queryMatcher(query);
+      moved = redirects.filter(function (r) { return matches(r.name) || matches(r.full); });
       rows = rows.filter(function (r) {
-        return matches(r, query) || moved.some(function (m) { return matchesQuery(r.teacher, m.to); });
+        return matches(r.teacher) || matches(fullName(r)) || (r.subjects || []).some(matches) ||
+          moved.some(function (m) { return m.accepts(r); });
       });
     }
     if (!rows.length && !moved.length) {
-      results.appendChild(h('p', { class: 'nothing' }, 'Ничего не нашлось. Вопросы — куратору, декану или руководителю направления, в учебный офис (каб. 267).'));
+      results.appendChild(h('p', { class: 'nothing' }, 'Ничего не нашлось. ' + RETAKES_HELP));
       return;
     }
-    var cards = moved.map(function (m) { return redirectCard(app, m); })
-      .concat(rows.map(function (r) { return retakeCard(app, r, today); }));
+    var cards = moved.map(redirectCard)
+      .concat(rows.map(function (r) { return retakeCard(app, r, today, fullName(r)); }));
     results.appendChild(h('div', { class: 'list-card' }, cards));
     if (!query) {
       results.appendChild(h('p', { class: 'list-end' }, 'Всё. ' +
         plural(data.rows.length, 'преподаватель', 'преподавателя', 'преподавателей') + '.'));
       if (redirects.length) {
         results.appendChild(h('h3', { class: 'section-title' }, 'Долги принимает другой преподаватель'));
-        results.appendChild(h('div', { class: 'list-card' },
-          redirects.map(function (m) { return redirectCard(app, m); })));
+        results.appendChild(h('div', { class: 'list-card' }, redirects.map(redirectCard)));
       }
     }
   }

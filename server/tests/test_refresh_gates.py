@@ -9,9 +9,9 @@ ok, а прочерк вместо имени группы — выглядет�
 import datetime as dt
 
 import pytest
+from conftest import parse_lesson, split_teachers
 from test_refresh_failures import TODAY, a_teacher
 
-from whensclass.parser import cells
 from whensclass.parser.csv_schedule import FIXTURE
 from whensclass.parser.export import parse_csv, read_csv
 from whensclass.service import gates, levers
@@ -34,12 +34,12 @@ def _csv(rows) -> str:
 
 @pytest.mark.parametrize("junk", ["-", "—", "?", ".", "..."])
 def test_punctuation_is_not_a_teacher(junk):
-    assert cells.split_teachers(junk) == ()
-    assert cells.split_teachers(f"Миллер Д. Х., {junk}") == ("Миллер Д. Х.",)
+    assert split_teachers(junk) == ()
+    assert split_teachers(f"Миллер Д. Х., {junk}") == ("Миллер Д. Х.",)
 
 
 def test_dash_under_empty_subject_is_no_lesson():
-    assert cells.parse_lesson(1, "", "", "-") is None
+    assert parse_lesson(1, "", "", "-") is None
 
 
 def test_punctuation_teacher_does_not_freeze_snapshot(tmp_path, sheet, sent, fixture_csv):
@@ -414,37 +414,40 @@ def test_cleared_today_is_refused_and_a_week_of_days_waits_one_hour():
     assert asked == days
 
 
-def test_day_cleared_everywhere_is_accepted_after_an_hour_and_the_count_restarts(tmp_path, monkeypatch):
-    """Служба пропускает день, пустой у всех, только когда он пуст подряд не
-    меньше часа; вернулись пары хоть у одной группы — отсчёт сначала."""
-    from whensclass.service import refresher as refresher_mod
-
-    now = [dt.datetime(2026, 11, 5, 3, 0, tzinfo=dt.UTC)]
+def test_day_cleared_everywhere_is_accepted_after_an_hour_and_the_count_restarts(tmp_path, monkeypatch, sheet, sent):
+    """Два будущих дня должны отсчитывать час одновременно, даже при отказе на первом."""
+    now = dt.datetime(2026, 11, 5, 3, 0, tzinfo=dt.UTC)
 
     class Clock(dt.datetime):
         @classmethod
         def now(cls, tz=None):
-            return now[0]
+            return now
 
     monkeypatch.setattr(refresher_mod.dt, "datetime", Clock)
-    r = refresher_mod.Refresher.__new__(refresher_mod.Refresher)
-    r._cleared_since = {}
-    r._suspicions = []
-    day = dt.date(2026, 11, 5)
+    header = ["", ""] + [cell for i in range(25) for cell in (f"Дисциплина Преподаватель Г-{i}", "", "", "Ауд.")]
+    lessons = [cell for i in range(25) for cell in (f"Физика {i}", "", "", str(200 + i))]
+    full = [["05.11.2026", "1", *lessons], ["", ""], ["06.11.2026", "1", *lessons], ["", ""],
+            ["07.11.2026", "1", *lessons], ["", ""]]
+    normal = _csv([header, *full])
+    empty = _csv([header, *full[:2], *[row[:2] for row in full[2:]]])
+    r = Refresher(SnapshotStore(tmp_path), tmp_path)
 
-    def ask(cleared: bool) -> bool:
-        held = r._cleared_held()  # раз на разбор, как в службе
-        return held(day) if cleared else False
+    def update(text):
+        sheet["text"] = text
+        return r.refresh(today=now.date(), force=True)
 
-    assert not ask(True)
-    now[0] += dt.timedelta(minutes=40)
-    assert not ask(True)
-    now[0] += dt.timedelta(minutes=20)
-    assert ask(True)
-    assert len(r._suspicions) == 1 and "принят как выходной" in r._suspicions[0]
-    assert not ask(False)
-    now[0] += dt.timedelta(minutes=20)
-    assert not ask(True)
+    assert update(normal)
+    before = r.store.snapshot
+    assert not update(empty)
+    assert r.store.snapshot is before
+    now += dt.timedelta(minutes=40)
+    assert not update(empty)
+    now += dt.timedelta(minutes=20)
+    assert update(empty)
+    assert len([w for w in r._suspicions if "принят как выходной" in w]) == 2
+    assert update(normal)
+    now += dt.timedelta(minutes=20)
+    assert not update(empty)
 
 
 def test_day_cut_out_with_its_date_is_rejected_but_a_cut_tail_is_not():
