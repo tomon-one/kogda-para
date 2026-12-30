@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate as flush, setTimeout as wait } from 'node:timers/promises';
 
 import * as repo from '../assets/js/repo.js';
 import * as store from '../assets/js/store.js';
@@ -232,4 +233,91 @@ test('непрочитанные дни: прежним версиям stale, с
   await repo.refresh(true);
   assert.equal(repo.serverBroken(), true);
   assert.equal(repo.serverState().since, '2026-09-28T01:00:00Z');
+});
+
+// Проверяем состояние открытого раздела до отрисовки кадра.
+globalThis.window = { addEventListener() {}, requestAnimationFrame: () => 1 };
+globalThis.document = { getElementById: () => null };
+const { app, state } = await import('../assets/js/state.js');
+const data = await import('../assets/js/data.js');
+
+test('заполненные списки после обрыва: просроченные обновляются сами, свежие — по кнопке', async () => {
+  app.route = { screen: 'main', kind: 'teachers' };
+  let row = { id: 'a', name: 'А' };
+  const lists = () => [200, { groups: [row], teachers: [row] }];
+  mock.server = lists;
+  data.loadLists(false);
+  await flush();
+  mock.clock += 13 * HOUR;
+  mock.server = () => 'down';
+  data.loadLists(false);
+  await flush();
+  assert.equal(state.teachers[0].id, 'a');
+  row = { id: 'b', name: 'Б' };
+  mock.server = lists;
+  mock.requests = [];
+  data.refreshOpenSection(false);
+  await flush();
+  assert.equal(state.teachers[0].id, 'b');
+  data.refreshOpenSection(false);
+  assert.deepEqual(mock.requests, ['/v2/groups', '/v2/teachers']);
+  row = { id: 'c', name: 'В' };
+  data.refreshOpenSection(true);
+  await flush();
+  assert.equal(state.groups[0].id, 'c');
+});
+
+test('сеть вернулась до ошибки запроса: один повтор для карточки и списков, закрытую не трогаем', async () => {
+  app.route = { screen: 'main', kind: 'teachers', id: 't' };
+  mock.server = () => 'down';
+  data.loadLists(false);
+  data.loadOther('teachers', 't');
+  data.refreshOpenSection(false);
+  data.refreshOpenSection(false);
+  mock.server = url => url.startsWith('/v2/teacher/') ? [200, schedule('t', 'Вектор', 'G1')]
+    : [200, { groups: [{ id: 'g', name: 'Г' }], teachers: [{ id: 't', name: 'Вектор' }] }];
+  await flush();
+  assert.equal(state.other.schedule.gen, 'G1');
+  assert.equal(state.teachers[0].id, 't');
+  assert.equal(mock.requests.length, 6);
+  mock.requests = [];
+  mock.server = () => 'down';
+  data.loadOther('teachers', 't', true);
+  data.refreshOpenSection(false);
+  app.route = { screen: 'main' };
+  await flush();
+  assert.equal(mock.requests.length, 1);
+});
+
+test('после смены сети повтор чужого расписания тоже сорвался — остаётся прежнее без третьей попытки', async () => {
+  app.route = { screen: 'main', kind: 'groups', id: 'g' };
+  mock.server = () => [200, schedule('g', 'Г', 'G1')];
+  data.loadOther('groups', 'g');
+  await flush();
+  mock.server = url => url.startsWith('/v2/schedule/') ? 'down' : [200, { groups: [], teachers: [] }];
+  data.loadOther('groups', 'g', true);
+  data.refreshOpenSection(false);
+  await flush();
+  assert.equal(state.other.schedule.gen, 'G1');
+  assert.equal(state.other.failed, true);
+  assert.equal(mock.requests.filter(url => url.startsWith('/v2/schedule/')).length, 3);
+});
+
+test('аудитории: после смены сети повторяем обрыв только для открытого дня', async () => {
+  app.route = { screen: 'main', kind: 'rooms' };
+  const date = '2026-09-28';
+  for (const change of [true, false]) {
+    mock.requests = [];
+    mock.server = () => 'down';
+    state.roomsUi = { date };
+    data.loadRooms(date, false);
+    data.refreshOpenSection(false);
+    if (change) state.roomsUi.date = '2026-09-29';
+    mock.server = () => [200, { date, buildings: [] }];
+    await flush();
+    await wait(0);
+    assert.equal(mock.requests.length, change ? 1 : 2);
+    mock.clock += HOUR;
+  }
+  assert.equal(state.rooms[date].date, date);
 });

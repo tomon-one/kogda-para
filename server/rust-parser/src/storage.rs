@@ -38,8 +38,14 @@ pub(crate) fn replace(
     Ok(())
 }
 
-fn validate(bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn validate(bytes: &[u8]) -> io::Result<()> {
     let data: Stored = serde_json::from_slice(bytes)?;
+    if data.snapshot.groups.is_empty() || data.snapshot.dates.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "нет групп или дат",
+        ));
+    }
     if data.snapshot.sheet_title.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -228,8 +234,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("snapshot.prev.json");
         let main = dir.path().join("snapshot.json");
-        let valid = br#"{"generated":"2026-09-10T00:00:00Z","snapshot":{"sheet_title":"test","groups":[],"dates":[],"schedule":{}}}"#;
+        let empty = br#"{"generated":"2026-09-10T00:00:00Z","snapshot":{"sheet_title":"test","groups":[],"dates":[],"schedule":{}}}"#;
+        let valid = br#"{"generated":"2026-09-10T00:00:00Z","snapshot":{"sheet_title":"test","groups":[{"id":"a","name":"A","column":2}],"dates":["2026-09-10"],"schedule":{}}}"#;
         fs::write(&old, b"old").unwrap();
+        fs::write(&main, empty).unwrap();
+        assert!(publish(dir.path(), empty).is_err());
         publish(dir.path(), valid).unwrap();
         assert!(
             publish(

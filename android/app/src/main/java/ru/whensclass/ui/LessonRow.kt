@@ -367,7 +367,7 @@ private fun NowDot() {
         SystemSettings.Global.getFloat(context.contentResolver, SystemSettings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
     val color = MaterialTheme.colorScheme.primary
-    if (still) {
+    if (still || !LocalTabActive.current.value) {
         Box(Modifier.size(6.dp).background(color, CircleShape))
         return
     }

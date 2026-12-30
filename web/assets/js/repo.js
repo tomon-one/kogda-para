@@ -183,20 +183,20 @@ var shownMemo = { key: undefined, value: null };
 /** Сохранённое расписание, приведённое к форме; испорченное — забыть. */
 export function saved() {
   var raw = store.raw('schedule');
-  if (raw === savedMemo.raw) return savedMemo.value;
-  var body = store.get('schedule');
-  var value = null;
-  if (body) {
+  if (raw !== savedMemo.raw) {
+    var value = null;
     try {
-      value = cleanSchedule(body);
+      if (raw) value = cleanSchedule(JSON.parse(raw));
     } catch (e) {
       forgetSchedule();
-      savedMemo = { raw: store.raw('schedule'), value: null };
-      return null;
+      raw = store.raw('schedule');
     }
+    savedMemo = { raw: raw, value: value };
   }
-  savedMemo = { raw: raw, value: value };
-  return value;
+  // Выбор и снимок — разные записи. Между ними вкладку могли закрыть.
+  var snapshot = savedMemo.value;
+  var own = chosen();
+  return snapshot && own && snapshot.g === own.id && (snapshot.kind === 'teacher') === isTeacher() ? snapshot : null;
 }
 
 export function fetchedAt() {
@@ -213,7 +213,8 @@ function extraSchedules() {
   var out = Object.create(null);
   Object.keys(body).forEach(function (id) {
     try {
-      out[id] = cleanSchedule(body[id]);
+      var schedule = cleanSchedule(body[id]);
+      if (schedule.g === id && schedule.kind !== 'teacher') out[id] = schedule;
     } catch (e) { /* испорченный — как не пришедший */ }
   });
   extraMemo = { raw: raw, value: out };
@@ -250,7 +251,7 @@ export function subjectCatalog(custom) {
  */
 export function shown() {
   var main = saved();
-  var key = [savedMemo.raw, store.raw('extras'), store.raw('extraSchedules'), isTeacher()];
+  var key = [main, store.raw('extras'), store.raw('extraSchedules'), isTeacher()];
   var same = shownMemo.key && key.every(function (part, i) { return part === shownMemo.key[i]; });
   if (same) return shownMemo.value;
   shownMemo = { key: key, value: shownOf(main) };
@@ -397,7 +398,7 @@ async function refreshOnce(force, showOwn) {
   if (blocked && !early) return { kind: 'failed', error: blocked };
 
   var others = extras();
-  if (!force && previous && meta && meta.gen === store.get('gen') &&
+  if (!force && previous && meta && previous.gen && previous.gen === meta.gen && meta.gen === store.get('gen') &&
       (meta.calendar || null) === store.get('scheduleCalendar') &&
       store.get('window') === windowMark(from) && coversDay(previous, today) &&
       !goneSuspected() && !extrasMissing(others, from)) {

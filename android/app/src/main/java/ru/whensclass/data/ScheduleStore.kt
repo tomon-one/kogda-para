@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import ru.whensclass.BuildConfig
+import ru.whensclass.widget.WidgetUpdates
 
 // Испорченный файл настроек — начать с пустого: иначе каждый старт падает на CorruptionException.
 internal val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
@@ -134,17 +135,7 @@ class ScheduleStore(internal val context: Context) {
     }
 
     suspend fun setGlow(on: Boolean) {
-        context.dataStore.edit {
-            it[KEY_GLOW] = if (on) "1" else "0"
-            if (on) it[KEY_VICE] = "0"
-        }
-    }
-
-    suspend fun setVice(on: Boolean) {
-        context.dataStore.edit {
-            it[KEY_VICE] = if (on) "1" else "0"
-            if (on) it[KEY_GLOW] = "0"
-        }
+        context.dataStore.edit { it[KEY_GLOW] = if (on) "1" else "0" }
     }
 
     suspend fun setRowStays(on: Boolean) {
@@ -165,15 +156,19 @@ class ScheduleStore(internal val context: Context) {
         return Subject(teacher, prefs[if (teacher) KEY_TEACHER_ID else KEY_GROUP_ID], readExtras(prefs).map { it.id })
     }
 
-    /** Всё, что нужно виджету, за одно чтение: по чтению на поле переключение дня тормозило. */
-    suspend fun widgetState(): WidgetState = widgetStates.first()
+    // Напоминания и переключение дня всегда читают свежий снимок, даже поверх открытого расписания.
+    private val snapshots = context.dataStore.data.map(::toWidgetState)
+        .distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    suspend fun widgetState(): WidgetState = snapshots.first()
+
+    internal val widgetUpdates = WidgetUpdates()
 
     /**
      * То же потоком — за ним следит разметка виджета. Разовое чтение годится только на создание
      * сессии: код до `provideContent` больше не выполняется, и после смены роли виджет рисовал бы прежнюю.
      */
-    val widgetStates: Flow<WidgetState> = context.dataStore.data.map(::toWidgetState)
-        .distinctUntilChanged().flowOn(Dispatchers.Default)
+    val widgetStates: Flow<WidgetState> = widgetUpdates.visible(snapshots)
 
     internal fun toWidgetState(prefs: Preferences): WidgetState {
         val teacher = prefs[KEY_ROLE] == "teacher"

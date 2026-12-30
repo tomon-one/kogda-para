@@ -29,6 +29,13 @@ class DaysWithGapsTest {
     private fun dates(days: List<DayDto>) = days.map { it.date }
 
     @Test
+    fun `ошибка года не добавляет сотни пустых дней`() {
+        val dates = listOf("2025-12-30", "2027-01-02")
+        val broken = schedule(dates, dates.first(), dates.last())
+        assertEquals(broken.days, daysWithGaps(broken))
+    }
+
+    @Test
     fun `воскресенье внутри листа появляется пустым днём`() {
         val week = schedule(
             listOf("2026-09-02", "2026-09-12"),

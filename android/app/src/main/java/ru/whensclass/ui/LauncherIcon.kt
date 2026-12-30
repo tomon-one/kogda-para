@@ -3,6 +3,7 @@ package ru.whensclass.ui
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
 import android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED
 import android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
 import android.content.pm.PackageManager.DONT_KILL_APP
@@ -51,12 +52,15 @@ internal enum class LauncherIcon(
 }
 
 // Состояние ярлыков хранит сам Android, в том числе при обновлении приложения.
-private fun selectedIcon(context: Context): LauncherIcon {
-    val pm = context.packageManager
-    return LauncherIcon.entries.firstOrNull {
-        it != LauncherIcon.DEFAULT && pm.getComponentEnabledSetting(it.component(context)) == COMPONENT_ENABLED_STATE_ENABLED
-    } ?: LauncherIcon.DEFAULT
-}
+private fun LauncherIcon.isEnabled(context: Context): Boolean =
+    when (context.packageManager.getComponentEnabledSetting(component(context))) {
+        COMPONENT_ENABLED_STATE_DEFAULT -> this == LauncherIcon.DEFAULT
+        COMPONENT_ENABLED_STATE_ENABLED -> true
+        else -> false
+    }
+
+private fun selectedIcon(context: Context): LauncherIcon =
+    LauncherIcon.entries.firstOrNull { it != LauncherIcon.DEFAULT && it.isEnabled(context) } ?: LauncherIcon.DEFAULT
 
 internal fun notificationIcon(context: Context): Int =
     if (runCatching { selectedIcon(context).nostalgia }.getOrDefault(false)) R.drawable.ic_notification_0900
@@ -64,31 +68,39 @@ internal fun notificationIcon(context: Context): Int =
 
 internal fun applyLauncherIcon(context: Context, new: LauncherIcon) {
     try {
-        val old = selectedIcon(context)
-        if (old != new) changeIcon(context, old, new)
+        changeIcon(context, new)
     } catch (_: RuntimeException) {
         Toast.makeText(context, "Не удалось изменить лого", Toast.LENGTH_SHORT).show()
     }
 }
 
-private fun changeIcon(context: Context, old: LauncherIcon, new: LauncherIcon) {
+private fun changeIcon(context: Context, new: LauncherIcon) {
     val pm = context.packageManager
+    // После прерванной смены могут остаться включёнными сразу несколько ярлыков.
+    val needsEnable = !new.isEnabled(context)
+    val others = LauncherIcon.entries.filter { it != new && it.isEnabled(context) }
+    if (!needsEnable && others.isEmpty()) return
     val enable = new.component(context)
-    val disable = old.component(context)
     if (Build.VERSION.SDK_INT >= 33) {
         pm.setComponentEnabledSettings(
-            listOf(
-                PackageManager.ComponentEnabledSetting(enable, COMPONENT_ENABLED_STATE_ENABLED, DONT_KILL_APP),
-                PackageManager.ComponentEnabledSetting(disable, COMPONENT_ENABLED_STATE_DISABLED, DONT_KILL_APP),
-            ),
+            buildList {
+                if (needsEnable) add(PackageManager.ComponentEnabledSetting(enable, COMPONENT_ENABLED_STATE_ENABLED, DONT_KILL_APP))
+                for (other in others) {
+                    add(PackageManager.ComponentEnabledSetting(other.component(context), COMPONENT_ENABLED_STATE_DISABLED, DONT_KILL_APP))
+                }
+            },
         )
     } else {
         // Без атомарной смены сначала оставляем рабочий вход в приложение.
-        pm.setComponentEnabledSetting(enable, COMPONENT_ENABLED_STATE_ENABLED, DONT_KILL_APP)
+        if (needsEnable) pm.setComponentEnabledSetting(enable, COMPONENT_ENABLED_STATE_ENABLED, DONT_KILL_APP)
         try {
-            pm.setComponentEnabledSetting(disable, COMPONENT_ENABLED_STATE_DISABLED, DONT_KILL_APP)
+            for (other in others) {
+                pm.setComponentEnabledSetting(other.component(context), COMPONENT_ENABLED_STATE_DISABLED, DONT_KILL_APP)
+            }
         } catch (error: RuntimeException) {
-            pm.setComponentEnabledSetting(enable, COMPONENT_ENABLED_STATE_DISABLED, DONT_KILL_APP)
+            if (needsEnable && others.any { it.isEnabled(context) }) {
+                pm.setComponentEnabledSetting(enable, COMPONENT_ENABLED_STATE_DISABLED, DONT_KILL_APP)
+            }
             throw error
         }
     }
@@ -116,7 +128,7 @@ internal fun LauncherIconPicker() {
                     .background(if (active) colors.primary.copy(alpha = 0.1f) else colors.surfaceVariant)
                     .then(if (active) Modifier.border(1.dp, colors.primary, shape) else Modifier)
                     .selectable(selected = active, role = Role.RadioButton) {
-                        activity.pendingIcon = icon.takeUnless { it == current }
+                        activity.pendingIcon = icon
                     }
                     .padding(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

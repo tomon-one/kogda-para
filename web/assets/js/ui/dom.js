@@ -112,6 +112,7 @@ export function snackbar(text) {
       if (el.parentNode) el.parentNode.removeChild(el);
     }, 200);
   }, 4000);
+  return el;
 }
 
 
@@ -234,7 +235,7 @@ export function dialog(title, body, buttons, opts) {
     var first = items[0];
     var last = items[items.length - 1];
     // Фокус ушёл из окна (щелчок по тексту окна) — вернуть внутрь.
-    if (!card.contains(document.activeElement)) {
+    if (document.activeElement === card || !card.contains(document.activeElement)) {
       e.preventDefault();
       (e.shiftKey ? last : first).focus();
     } else if (e.shiftKey && document.activeElement === first) {
@@ -433,8 +434,8 @@ export function shiftBack(el, since) {
   if (since > 0) el.style.setProperty('--shift', -since + 'ms');
 }
 
-export function segmented(options, selected, onPick) {
-  var group = h('div', { class: 'segmented', role: 'radiogroup' });
+export function segmented(options, selected, onPick, label) {
+  var group = h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': label });
   group.addEventListener('keydown', function (event) {
     var step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
     if (!step) return;

@@ -153,7 +153,7 @@
 
 /* В em, а не px: с крупным шрифтом «09:00–10:30» должно помещаться, как в
    приложении, где колонка растёт с масштабом шрифта. */
-.lesson-time { width: 4.5em; flex: none; }
+.lesson-time { width: 4.5em; min-width: min-content; flex: none; }
 .pair { font-size: 11px; line-height: 16px; color: var(--muted); }
 .time { white-space: nowrap; }
 .time-start { display: block; font-size: 18px; font-weight: 700; line-height: 22px; }
@@ -204,7 +204,8 @@
 /* Названиями — сколько влезет в колонку; длинное — многоточием. */
 /* Отступ справа у значка — промежуток до соседа; у края колонки он не нужен,
    значок занимает её всю, как в приложении. */
-.marks.names { width: auto; margin-right: -4px; }
+/* Колонку расширяет время пары, длинное имя группы остаётся внутри неё. */
+.marks.names { width: auto; margin-right: -4px; contain: inline-size; }
 .marks.names .mark { max-width: calc(100% - 4px); overflow: hidden; text-overflow: ellipsis; }
 
 /* Пара только у других групп: видно сразу, а не только по значкам. */
@@ -290,16 +291,15 @@
    отличают чужую ссылку, а многоточие на узком экране оставило бы «my.…». */
 .link-where {
   font-size: 12px;
-  line-height: 16px;
+  line-height: 1.333;
   color: var(--muted);
   overflow-wrap: break-word;
   word-wrap: break-word;
 }
 
 .link-where.foreign { color: var(--primary); }
-.link-host, .link-end { white-space: nowrap; }
-/* Чужой хост бывает любой длины: рвётся, только если не влез в строку целиком. */
-.link-where.foreign .link-host { white-space: normal; overflow-wrap: anywhere; }
+.link-host, .link-end { overflow-wrap: anywhere; }
+.link-end { display: inline-block; max-width: 100%; }
 
 .link-buttons { margin: 6px 0 0; }
 

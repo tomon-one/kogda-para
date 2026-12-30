@@ -39,7 +39,7 @@ object LessonAlarms {
      * То же, но с ожиданием конца — для приёмника будильника: без `goAsync` процесс могли убить
      * раньше, чем будильники переставлены.
      */
-    suspend fun rescheduleNow(context: Context) {
+    suspend fun rescheduleNow(context: Context, receivedKey: String? = null) {
         val app = context.applicationContext
         val store = AppContainer.store(app)
         // Вечерняя сводка — своя настройка: переставляется и тогда, когда напоминаний нет.
@@ -58,17 +58,19 @@ object LessonAlarms {
             return
         }
         val schedule = state.schedule
-        // Висит напоминание о паре, которую отменили или убрали, — снять: рядом с «отменили N пару»
-        // оно звало бы на неё.
-        Notifications.shownLessonKey(app)?.let { key ->
-            if (!stillOn(schedule, key)) {
-                Notifications.lessonGone(app)
-            } else {
-                Notifications.updateLesson(app, key, joinUrl(lessonsOf(schedule, key)),
-                    currentText(schedule, key, minutes, state.subjects))
-            }
+        val now = ru.whensclass.widget.collegeNow()
+        val shown = Notifications.shownLessonKey(app)
+        // Пока будильник ждал доставки, пару могли отменить, перенести или сменить кабинет.
+        val due = receivedKey?.let { currentAlarm(schedule, it, minutes, state.subjects) }
+            ?.takeIf { !now.isBefore(it.at) && it.end?.let { end -> now < end } != false }
+        if (due != null && shown?.substringBefore('|') != due.start.toString()) {
+            Notifications.lessonSoon(app, due)
+        } else if (shown != null) {
+            val current = due ?: currentAlarm(schedule, shown, minutes, state.subjects)
+            if (current == null) Notifications.lessonGone(app)
+            else Notifications.lessonSoon(app, current, previousKey = shown)
         }
-        plan(schedule, minutes, names = state.subjects)
+        plan(schedule, minutes, now, state.subjects)
             // Две пары в одно время — одно напоминание.
             .distinctBy { it.at }
             .take(MAX_ALARMS)
@@ -81,16 +83,17 @@ object LessonAlarms {
      */
     internal fun stillOn(schedule: ScheduleDto, key: String): Boolean = lessonsOf(schedule, key).isNotEmpty()
 
-    /** Текст напоминания о паре из ключа — каким он был бы по нынешнему снимку и с теми же именами. */
-    internal fun currentText(
+    /** По прежнему ключу ищем сохранившуюся часть пары, затем берём весь номер из нового снимка. */
+    internal fun currentAlarm(
         schedule: ScheduleDto,
         key: String,
         minutes: Int,
         names: ru.whensclass.data.SubjectNames,
-    ): String? {
+    ): Alarm? {
+        if (!stillOn(schedule, key)) return null
         val start = runCatching { LocalDateTime.parse(key.substringBefore('|')) }.getOrNull() ?: return null
         return plan(schedule, minutes, now = start.minusMinutes(minutes.toLong() + 1), names = names)
-            .firstOrNull { it.start == start }?.let { text(it) }
+            .firstOrNull { it.start == start }
     }
 
     /** Неотменённые пары из ключа напоминания. */
@@ -183,6 +186,7 @@ object LessonAlarms {
         val start: LocalDateTime get() = at.plusMinutes(minutes.toLong())
 
         val lessons: List<LessonDto> get() = listOf(lesson) + also
+        val key: String get() = "$start|" + lessons.joinToString(KEY_SEPARATOR) { it.subject }
 
         /** Для заголовка: «Немецкий / Английский»; одинаковые — один раз. */
         val subject: String get() = joinSubjects(distinctSubjects(lessons, names))
@@ -191,14 +195,10 @@ object LessonAlarms {
     private fun schedule(context: Context, index: Int, alarm: Alarm) {
         val manager = context.getSystemService(AlarmManager::class.java) ?: return
         val intent = Intent(context, LessonAlarmReceiver::class.java)
-            // Предмет и время начала, а не готовый заголовок: см. title().
+            // Содержимое напоминания берётся при срабатывании из актуального расписания.
             .putExtra(EXTRA_SUBJECT, alarm.subject)
             .putExtra(EXTRA_KEY, alarm.lessons.joinToString(KEY_SEPARATOR) { it.subject })
             .putExtra(EXTRA_START, alarm.start.toString())
-            .putExtra(EXTRA_TEXT, text(alarm))
-            .putExtra(EXTRA_DAY, alarm.day)
-            .putExtra(EXTRA_END, alarm.end?.toString())
-            .putExtra(EXTRA_URL, joinUrl(alarm.lessons))
         val pending = PendingIntent.getBroadcast(
             context,
             index,
@@ -306,37 +306,18 @@ object LessonAlarms {
     const val EXTRA_KEY = "key"
     private const val KEY_SEPARATOR = "\u001f"
     const val EXTRA_START = "start"
-    const val EXTRA_TEXT = "text"
-    const val EXTRA_DAY = "day"
-    const val EXTRA_END = "end"
-    const val EXTRA_URL = "url"
 }
 
 /** Показывает напоминание и заодно переставляет будильники на следующие пары. */
 class LessonAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        val subject = intent?.getStringExtra(LessonAlarms.EXTRA_SUBJECT) ?: return
-        val start = intent.getStringExtra(LessonAlarms.EXTRA_START)
-            ?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() } ?: return
-        val text = intent.getStringExtra(LessonAlarms.EXTRA_TEXT).orEmpty()
-        val end = intent.getStringExtra(LessonAlarms.EXTRA_END)
-            ?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() }
-        // Будильник опоздал дальше конца пары (неточный, телефон спал): «Пара уже идёт» была бы
-        // ложью — не показывать, следующие переставить.
-        val over = end != null && !LocalDateTime.now(ru.whensclass.widget.COLLEGE_ZONE).isBefore(end)
-        if (!over) Notifications.lessonSoon(
-            context,
-            LessonAlarms.title(subject, start),
-            text,
-            intent.getStringExtra(LessonAlarms.EXTRA_DAY),
-            until = end?.let { ru.whensclass.widget.millisOf(it) },
-            key = "$start|" + (intent.getStringExtra(LessonAlarms.EXTRA_KEY) ?: subject),
-            join = intent.getStringExtra(LessonAlarms.EXTRA_URL),
-        )
+        val start = intent?.getStringExtra(LessonAlarms.EXTRA_START) ?: return
+        val subjects = intent.getStringExtra(LessonAlarms.EXTRA_KEY)
+            ?: intent.getStringExtra(LessonAlarms.EXTRA_SUBJECT) ?: return
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
             try {
-                LessonAlarms.rescheduleNow(context)
+                LessonAlarms.rescheduleNow(context, "$start|$subjects")
             } finally {
                 pending.finish()
             }

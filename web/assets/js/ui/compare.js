@@ -145,7 +145,11 @@ export function comparisonCard(day, now, sources, subject, share, link, anthem) 
     }) : h('span', { class: 'compare-meta' }, empty));
   }
 
+  var names = [sources.main.gn, sources.group.name];
   var table = h('table', { class: 'compare-table' }, h('colgroup', null, h('col', { class: 'compare-pair-col' }), h('col'), h('col')),
+      h('thead', { class: 'sr-only' }, h('tr', null, ['Пара'].concat(names).map(function (name) {
+        return h('th', { scope: 'col' }, name);
+      }))),
       h('tbody', null,
         leftNote || rightNote ? h('tr', null,
           !rows.length && leftNote === rightNote ? statusCell(leftNote, 'compare-day-status', 3) : [
@@ -166,7 +170,6 @@ export function comparisonCard(day, now, sources, subject, share, link, anthem) 
                 : cell(row.right, 'compare-right', rightStatus ? '' : '—', row.number, split ? rightTime : ''),
             ]);
         })));
-  var names = [sources.main.gn, sources.group.name];
   var title = dayTitle(day.d);
   return h('section', { class: 'day compare-day' + (day.d === now.date ? ' today' : day.d < now.date ? ' past' : ''), 'data-day': day.d },
     h('div', { class: 'day-title' }, h('div', { class: 'day-heading' },
@@ -233,7 +236,7 @@ export function comparisonImage(title, names, table) {
     addRow(['Пара'].concat(names).map(function (name, i) {
       return { from: i, to: i + 1, span: 1, lines: linesFor(name, widths[i], i === 0, true, false) };
     }));
-    Array.prototype.forEach.call(table.rows, function (row, index) {
+    Array.prototype.forEach.call(table.tBodies[0].rows, function (row, index) {
       var col = 0;
       var cells = Array.prototype.map.call(row.cells, function (cell) {
         while (occupied[col] > index) col++;

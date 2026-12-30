@@ -20,6 +20,13 @@ class WhensClassApp : Application(), Configuration.Provider {
     private val background = CoroutineScope(Dispatchers.Default)
     private var scheduledExact: Boolean? = null
 
+    internal fun coverWidgets(covered: Boolean) {
+        if (container.store.widgetUpdates.cover(covered)) {
+            // Корутину экрана Android отменит при закрытии приложения.
+            background.launch { container.repository.redrawWidgets() }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         Notifications.ensureChannels(this)

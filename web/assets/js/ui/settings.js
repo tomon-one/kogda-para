@@ -235,7 +235,7 @@ function siteSettings(app) {
 
   return h('div', null,
     section('Оформление', [
-      segmented([['Системная', 'system'], ['Тёмная', 'dark'], ['Светлая', 'light']], app.theme(), app.setTheme),
+      segmented([['Системная', 'system'], ['Тёмная', 'dark'], ['Светлая', 'light']], app.theme(), app.setTheme, 'Тема оформления'),
       viceToggle(app),
       glassToggle(app),
       h('div', { class: 'appearance-options' },

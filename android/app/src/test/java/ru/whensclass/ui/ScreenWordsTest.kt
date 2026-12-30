@@ -16,6 +16,30 @@ import ru.whensclass.data.RetakesDto
 class ScreenWordsTest {
 
     @Test
+    fun `аудитории — при входе используем ответ предзагрузки ровно пять минут`() {
+        val memory = RoomsMemory()
+        val day = "сегодня 2027-01-11"
+        assertEquals(true, memory.beginLoad(day, 0, false, 1000L))
+        memory.loadedAt = 1500L
+        memory.loadedFor = day
+        memory.loadedRetry = 0
+        assertEquals(false, memory.beginLoad(day, 0, true, 301499L))
+        assertEquals(true, memory.beginLoad(day, 0, true, 301500L))
+        assertEquals(true, memory.beginLoad("сегодня 2027-01-12", 0, false, 301501L))
+    }
+
+    @Test
+    fun `сбой предзагрузки — скрытая вкладка ждёт, открытая пробует снова`() {
+        val memory = RoomsMemory()
+        val day = "сегодня 2027-01-11"
+        assertEquals(true, memory.beginLoad(day, 0, false, 1000L))
+        assertEquals(false, memory.beginLoad(day, 0, false, 2000L))
+        assertEquals(true, memory.beginLoad(day, 0, true, 3000L))
+        assertEquals(true, memory.beginLoad(day, 1, true, 4000L))
+        assertEquals(true, memory.beginLoad(day, 1, false, 304000L))
+    }
+
+    @Test
     fun `503 — расписания ещё нет, а не «сервер занят»`() {
         assertEquals("Сервер занят, попробуйте через минуту", refreshFailure(HttpFailure(429, "/v1/meta")))
         assertEquals(

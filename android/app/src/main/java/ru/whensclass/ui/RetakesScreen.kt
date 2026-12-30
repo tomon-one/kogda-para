@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -90,7 +91,13 @@ internal fun RetakesScreen(
         }
     }
 
-    LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
+    val list = rememberLazyListState()
+    val showRows = list.showRowsAfterHeader()
+    LazyColumn(
+        state = list,
+        modifier = preloadedList(list),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
+    ) {
         item(key = "заголовок") {
             Text(
                 retakes.title ?: "Пересдачи",
@@ -99,6 +106,7 @@ internal fun RetakesScreen(
                 modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
             )
         }
+        if (!showRows) return@LazyColumn
         item(key = "памятка") { Memo() }
         item(key = "поиск") {
             SearchField(query, { query = it }, "Фамилия или предмет")

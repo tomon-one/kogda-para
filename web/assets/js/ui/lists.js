@@ -143,17 +143,16 @@ export function othersList(app, kind, selfId) {
           type: 'button', class: 'pin-star' + (on ? ' on' : '') + (item.id === popped ? ' pop' : ''),
           'aria-pressed': on ? 'true' : 'false', 'aria-label': 'Закрепить наверху списка: ' + item.name,
           'data-key': 'star:' + item.id,
-          onclick: function () {
+          onclick: function (event) {
             app.togglePin(kind, item.id);
             popped = item.id;
             fill();
             popped = null;
-            // Список перестроен — фокус на ту же звезду, а не на body.
-            // Без прокрутки: снятая звезда переезжает вниз списка, и страница
-            // уехала бы за ней.
+            // С клавиатуры следуем за фокусом. При касании сохраняем место списка.
             var star = results.querySelector('[data-key="star:' + item.id + '"]');
             if (star) {
               try { star.focus({ preventScroll: true }); } catch (e) { star.focus(); }
+              if (event.detail === 0) star.scrollIntoView({ block: 'center' });
             }
           },
         }, on ? '★' : '☆'));

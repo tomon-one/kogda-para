@@ -1,5 +1,5 @@
 use crate::api_home::{Encoding, etag, matches};
-use crate::http_schedule::{Target, encoding};
+use crate::http_schedule::{Target, conditional, encoding};
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -32,15 +32,6 @@ impl<T> Default for FileCache<T> {
 impl<T> FileCache<T> {
     pub(crate) fn last(&self) -> Option<Arc<T>> {
         self.0.lock().ok()?.as_ref().map(|(_, view)| view.clone())
-    }
-
-    pub(crate) fn snapshot(
-        &self,
-        dir: &Directory,
-        parse: impl Fn(File) -> Option<T>,
-    ) -> Option<Arc<T>> {
-        self.load(dir, &["snapshot.json", "snapshot.prev.json"], parse)
-            .or_else(|| self.last())
     }
 
     pub(crate) fn load(
@@ -98,6 +89,14 @@ pub(crate) fn error(status: StatusCode, text: &str) -> Response {
     json_body(status, serde_json::to_vec(&json!({"error":text})).unwrap())
 }
 
+pub(crate) fn not_acceptable() -> Response {
+    Response::builder()
+        .status(StatusCode::NOT_ACCEPTABLE)
+        .header(header::VARY, "Accept-Encoding")
+        .body(Body::empty())
+        .unwrap()
+}
+
 pub(crate) struct PreparedJson {
     raw: Bytes,
     tag: String,
@@ -116,42 +115,31 @@ impl PreparedJson {
 
     pub(crate) fn response(&self, headers: &HeaderMap, cache: bool) -> Response {
         let tag = self.tag.as_str();
-        if matches(
-            headers
-                .get(header::IF_NONE_MATCH)
-                .and_then(|h| h.to_str().ok()),
-            tag,
-        ) {
-            return Response::builder()
-                .status(304)
-                .header(header::ETAG, tag)
-                .body(Body::empty())
-                .unwrap();
-        }
+        let (coding, identity_allowed) = encoding(headers);
+        let Some(coding) = coding else {
+            return not_acceptable();
+        };
         let mut builder = Response::builder()
             .header(header::ETAG, tag)
-            .header(header::CONTENT_TYPE, "application/json; charset=utf-8");
+            .header(header::VARY, "Accept-Encoding");
         if cache {
             builder = builder.header(header::CACHE_CONTROL, "public, no-cache");
         }
-        if self.raw.len() >= 500 {
-            builder = builder.header(header::VARY, "Accept-Encoding");
-            if headers
-                .get(header::ACCEPT_ENCODING)
-                .and_then(|h| h.to_str().ok())
-                .is_some_and(|s| matches!(encoding(s), Some(Encoding::Gzip)))
-            {
-                let gzip = self.gzip.get_or_init(|| {
-                    let mut codec =
-                        flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-                    codec.write_all(&self.raw).unwrap();
-                    codec.finish().unwrap().into()
-                });
-                return builder
-                    .header(header::CONTENT_ENCODING, "gzip")
-                    .body(Body::from(gzip.clone()))
-                    .unwrap();
-            }
+        if matches(conditional(headers).as_deref(), tag) {
+            return builder.status(304).body(Body::empty()).unwrap();
+        }
+        builder = builder.header(header::CONTENT_TYPE, "application/json; charset=utf-8");
+        if matches!(coding, Encoding::Gzip) && (!identity_allowed || self.raw.len() >= 500) {
+            let gzip = self.gzip.get_or_init(|| {
+                let mut codec =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                codec.write_all(&self.raw).unwrap();
+                codec.finish().unwrap().into()
+            });
+            return builder
+                .header(header::CONTENT_ENCODING, "gzip")
+                .body(Body::from(gzip.clone()))
+                .unwrap();
         }
         builder.body(Body::from(self.raw.clone())).unwrap()
     }
@@ -428,7 +416,7 @@ pub(crate) async fn listen(
         .route("/rooms", get(report))
         .route("/meta", get(report))
         .route("/app", get(release))
-        .route("/groups", get(catalog))
+        .route("/groups", get(report))
         .route("/retakes", get(catalog))
         .route("/exams", get(catalog))
         .route("/push/subscribe", post(crate::push::subscribe))

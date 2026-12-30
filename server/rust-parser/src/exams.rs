@@ -41,7 +41,10 @@ struct Event {
 
 fn events(parts: &[Part]) -> Vec<Event> {
     let mut events = Vec::<Event>::new();
-    for part in parts {
+    let time = re!(
+        r"^([01]?[0-9]|2[0-3])[:-]([0-5][0-9])(?:\s*[-–—]\s*(?:[01]?[0-9]|2[0-3])[:-][0-5][0-9])?(?:[,\s]+|$)"
+    );
+    for (i, part) in parts.iter().enumerate() {
         let mut lines = part
             .text
             .split([
@@ -51,11 +54,18 @@ fn events(parts: &[Part]) -> Vec<Event> {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let mut place = part.place.trim();
-        let clock = re!(r"^([01]?[0-9]|2[0-3])[:-]([0-5][0-9])(?:[,\s]+|$)").captures(place);
+        let clock = time.captures(place);
         // Время иногда стоит строкой ниже предмета, рядом с преподавателем.
+        let below = place.is_empty()
+            && parts.get(i + 1).is_some_and(|next| {
+                time.is_match(next.place.trim())
+                    && crate::cells::fio()
+                        .find(next.text.trim().lines().next().unwrap_or_default())
+                        .is_some_and(|m| m.start() == 0)
+            });
         if events
             .last()
-            .is_none_or(|e| clock.is_some() && !e.time.is_empty())
+            .is_none_or(|e| (clock.is_some() || below) && !e.time.is_empty())
         {
             events.push(Event {
                 title: lines.next().unwrap_or_default().into(),
@@ -287,6 +297,42 @@ pub(crate) fn new_links(old: &Value, new: &Value, today: Date) -> Vec<ExamLink> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ranges_and_times_below_subjects_keep_exam_links_separate() {
+        let date = "2027-01-11".parse().unwrap();
+        for pair in [
+            "А-101,\"Физика\nРомб Р.Р.\",9:05-10:35 403\n,\"Биология\nСпектр С.С.\",11:20–12:50 https://example.invalid/b",
+            "А-101,Физика,\n,Ромб Р.Р.,9-05 403\n,Биология,\n,Спектр С.С.,11:20 https://example.invalid/b",
+            "А-101,Физика,9:05 403\n,Ромб Р.Р.,\n,\"Биология\nСпектр С.С.\",11:20 https://example.invalid/b",
+        ] {
+            let csv = format!("Группа,11.01.2027,\n,Предмет,Аудитория\n{pair}");
+            let data = payload(Some(csv), date, None).unwrap();
+            let events = data["rows"][0]["events"].as_array().unwrap();
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0]["time"], "09:05");
+            assert_eq!(events[0]["place"], "403");
+            assert_eq!(events[0]["details"], json!(["Ромб Р.Р."]));
+            assert!(events[0].get("links").is_none());
+            assert_eq!(events[1]["title"], "Биология");
+            assert_eq!(events[1]["time"], "11:20");
+            assert_eq!(events[1]["links"], json!(["https://example.invalid/b"]));
+            assert_eq!(
+                events[1]["audience"],
+                json!(["group:a-101", "teacher:spektr-s-s"])
+            );
+        }
+    }
+
+    #[test]
+    fn full_name_under_a_timed_subject_belongs_to_that_subject() {
+        let csv = "Группа,11.01.2027,\n,Предмет,Аудитория\nА-101,Физика,9:05\n,Ромб Р.Р.,\n,\"Биология\nСпектр Сергей Сергеевич\",11:20";
+        let rows = parse(Source::Sheet(csv.into())).unwrap();
+        let events = &rows[0].events;
+        assert_eq!(events[0].details, ["Ромб Р.Р."]);
+        assert_eq!(events[1].title, "Биология");
+        assert_eq!(events[1].details, ["Спектр Сергей Сергеевич"]);
+    }
+
     #[test]
     fn legacy_parts_and_delayed_clock_match_the_sheet() {
         let text = "Группа,21.12.2026,\n,Предмет,Аудитория\nА-123,Физика,\n,Лектор,\"9-05, дистанционно\"\n,Химия,10:20";

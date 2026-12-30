@@ -14,6 +14,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import java.time.LocalDate
 import ru.whensclass.ui.notificationIcon
 import ru.whensclass.ui.ScheduleActivity
 import ru.whensclass.widget.millisOf
@@ -87,50 +88,43 @@ object Notifications {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    /** `until` — конец пары: к нему напоминание снимается само. */
-    fun lessonSoon(
-        context: Context, title: String, text: String, day: String?, until: Long? = null,
-        /** Какая пара: «2026-09-29T21:47|Физика» — чтобы снять, если её отменят. */
-        key: String? = null,
-        /** Ссылка на вебинар — кнопка «Войти»; только известные сервисы ([LessonAlarms.joinUrl]). */
-        join: String? = null,
-    ) {
+    // Система может ещё не вернуть только что отправленное уведомление в activeNotifications.
+    private var lastLessonKey: String? = null
+    private var lastDigestDay: String? = null
+
+    /** Заголовок, текст, ссылка и ключ меняются вместе, в том числе при замене половины пары. */
+    @Synchronized
+    fun lessonSoon(context: Context, alarm: LessonAlarms.Alarm, previousKey: String? = null) {
+        val key = alarm.key
+        if (previousKey == null && lastLessonKey == key) return
+        if (channelOff(context, CHANNEL_LESSON)) return
+        val title = LessonAlarms.title(alarm.subject, alarm.start)
+        val text = LessonAlarms.text(alarm)
+        val join = LessonAlarms.joinUrl(alarm.lessons)
+        val until = alarm.end?.let(::millisOf)
+        if (until != null && until <= System.currentTimeMillis()) {
+            if (previousKey != null) lessonGone(context)
+            return
+        }
+        if (previousKey != null) {
+            val old = active(context, ID_LESSON)?.extras ?: return
+            if (old.getString(EXTRA_LESSON_KEY) != previousKey) return
+            if (previousKey == key && old.getString(EXTRA_LESSON_URL) == join &&
+                old.getLong(EXTRA_LESSON_UNTIL) == (until ?: 0L) &&
+                old.getCharSequence(Notification.EXTRA_TITLE)?.toString() == title &&
+                old.getCharSequence(Notification.EXTRA_TEXT)?.toString() == text
+            ) return
+        }
         val extras = android.os.Bundle().apply {
-            key?.let { putString(EXTRA_LESSON_KEY, it) }
+            putString(EXTRA_LESSON_KEY, key)
             join?.let { putString(EXTRA_LESSON_URL, it) }
             until?.let { putLong(EXTRA_LESSON_UNTIL, it) }
         }
-        show(context, CHANNEL_LESSON, ID_LESSON, title, text, day, until = until, extras = extras, join = join)
-    }
-
-    /** Обе правки отправляем одним обновлением: повторный показ старого текста мог вернуть прежнюю ссылку. */
-    @android.annotation.SuppressLint("MissingPermission")
-    fun updateLesson(context: Context, key: String, url: String?, text: String?) {
-        if (!allowed(context)) return
-        bestEffort("Обновление напоминания") {
-            val shown = activeLesson(context) ?: return
-            val extras = shown.extras
-            if (extras.getString(EXTRA_LESSON_KEY) != key) return
-            val until = extras.getLong(EXTRA_LESSON_UNTIL)
-            val left = until - System.currentTimeMillis()
-            if (until > 0 && left <= 0) {
-                lessonGone(context)
-                return
-            }
-            val changeUrl = url != extras.getString(EXTRA_LESSON_URL)
-            val changeText = text != null && text != extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-            if (!changeUrl && !changeText) return
-            val builder = Notification.Builder.recoverBuilder(context, shown).setOnlyAlertOnce(true)
-            if (changeUrl) {
-                builder.setActions()
-                url?.let { builder.addAction(Notification.Action.Builder(null, JOIN, joinIntent(context, it)).build()) }
-                builder.addExtras(android.os.Bundle().apply { putString(EXTRA_LESSON_URL, url) })
-            }
-            if (changeText) builder.setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
-            // Android отсчитывает срок заново при каждом показе.
-            if (until > 0) builder.setTimeoutAfter(left)
-            NotificationManagerCompat.from(context).notify(ID_LESSON, builder.build())
-        }
+        val sent = show(
+            context, CHANNEL_LESSON, ID_LESSON, title, text, alarm.day,
+            until = until, extras = extras, join = join, silentUpdate = previousKey != null,
+        )
+        if (sent) lastLessonKey = key
     }
 
     private const val JOIN = "Войти"
@@ -168,18 +162,54 @@ object Notifications {
      * Вечерняя сводка: куда идти завтра. Живёт до начала описанного дня — в полночь «завтра»
      * становится «сегодня», и строка начинала бы врать.
      */
-    fun digest(context: Context, title: String, text: String, day: String?): Boolean {
-        val until = day?.let { runCatching { millisOf(java.time.LocalDate.parse(it).atStartOfDay()) }.getOrNull() }
-        return show(context, CHANNEL_DIGEST, ID_DIGEST, title, text, day, until = until) &&
-            !channelOff(context, CHANNEL_DIGEST)
+    @Synchronized
+    fun digest(context: Context, title: String, text: String, day: LocalDate) {
+        val date = day.toString()
+        if (lastDigestDay == date || active(context, ID_DIGEST)?.extras?.getString(EXTRA_DIGEST_DAY) == date) return
+        if (channelOff(context, CHANNEL_DIGEST)) return
+        val extras = android.os.Bundle().apply { putString(EXTRA_DIGEST_DAY, date) }
+        val sent = show(
+            context, CHANNEL_DIGEST, ID_DIGEST, title, text, date,
+            until = millisOf(day.atStartOfDay()), extras = extras,
+        )
+        if (sent) lastDigestDay = date
+    }
+
+    private const val EXTRA_DIGEST_DAY = "ru.whensclass.digest.day"
+
+    /** Если первая пара изменилась, старая сводка не должна остаться рядом с отменой. */
+    @Synchronized
+    fun checkDigest(context: Context, expected: (LocalDate) -> Pair<String, String>?) {
+        val old = active(context, ID_DIGEST)?.extras ?: return
+        val day = old.getString(EXTRA_DIGEST_DAY)?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        val current = day?.let(expected)
+        if (current == null || old.getCharSequence(Notification.EXTRA_TITLE)?.toString() != current.first ||
+            old.getCharSequence(Notification.EXTRA_TEXT)?.toString() != current.second
+        ) digestGone(context)
     }
 
     private fun cancel(context: Context, id: Int) = bestEffort("Снятие уведомления") {
         NotificationManagerCompat.from(context).cancel(id)
     }
 
-    /** Снять сводку: настройку выключили. */
-    fun digestGone(context: Context) = cancel(context, ID_DIGEST)
+    fun changesGone(context: Context) {
+        cancel(context, ID_CHANGES)
+        cancel(context, ID_EXAMS)
+    }
+
+    fun choiceGone(context: Context) {
+        changesGone(context)
+        cancel(context, ID_SUBGROUP)
+        digestGone(context)
+        lessonGone(context)
+    }
+
+    /** Снять сводку при отключении или смене расписания. */
+    @Synchronized
+    fun digestGone(context: Context) {
+        lastDigestDay = null
+        cancel(context, ID_DIGEST)
+    }
 
     fun noticeGone(context: Context) = cancel(context, ID_NOTICE)
 
@@ -195,17 +225,21 @@ object Notifications {
 
     private const val EXTRA_LESSON_KEY = "ru.whensclass.lesson"
 
-    private fun activeLesson(context: Context): Notification? =
+    private fun active(context: Context, id: Int): Notification? = runCatching {
         context.getSystemService(NotificationManager::class.java)?.activeNotifications
-            ?.firstOrNull { it.id == ID_LESSON }?.notification
-
-    /** Какую пару называет висящее напоминание ([lessonSoon], `key`). */
-    fun shownLessonKey(context: Context): String? = runCatching {
-        activeLesson(context)?.extras?.getString(EXTRA_LESSON_KEY)
+            ?.firstOrNull { it.id == id }?.notification
     }.getOrNull()
 
+    /** Какую пару называет висящее напоминание. */
+    fun shownLessonKey(context: Context): String? =
+        active(context, ID_LESSON)?.extras?.getString(EXTRA_LESSON_KEY)
+
     /** Снять напоминание о паре: её отменили или убрали. */
-    fun lessonGone(context: Context) = cancel(context, ID_LESSON)
+    @Synchronized
+    fun lessonGone(context: Context) {
+        lastLessonKey = null
+        cancel(context, ID_LESSON)
+    }
 
     /** Висит ли непрочитанное «Расписание изменилось». */
     fun changesShown(context: Context): Boolean = shown(context, ID_CHANGES)
@@ -244,6 +278,7 @@ object Notifications {
         until: Long? = null,
         extras: android.os.Bundle? = null,
         join: String? = null,
+        silentUpdate: Boolean = false,
     ): Boolean {
         if (!allowed(context)) return false
 
@@ -264,9 +299,9 @@ object Notifications {
         )
 
         val builder = NotificationCompat.Builder(context, channel)
-        if (id == ID_NOTICE) builder.setOnlyAlertOnce(true)
+        if (id == ID_NOTICE || silentUpdate) builder.setOnlyAlertOnce(true)
         until?.let {
-            val minimum = if (id == ID_NOTICE) 1L else 60_000L
+            val minimum = if (id == ID_NOTICE || id == ID_LESSON) 1L else 60_000L
             builder.setTimeoutAfter((it - System.currentTimeMillis()).coerceAtLeast(minimum))
         }
         extras?.let { builder.addExtras(it) }

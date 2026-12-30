@@ -100,6 +100,17 @@ def test_same_slot_in_different_states_stays_apart():
     assert {e.column for e in entries} == {2, 6}
 
 
+def test_common_link_does_not_merge_webinar_and_classroom():
+    from whensclass.domain.models import Lesson
+
+    name = "Факел Ф.Ф."
+    common = {"number": 2, "subject": "Физика", "teachers": (name,), "room": "55",
+              "url": "https://example.invalid/j"}
+    snapshot, day = _two_groups(Lesson(**common, online=True), Lesson(**common))
+    entries = build_index(snapshot).days(teacher_id(name))[day]
+    assert {(e.group_name, e.lesson.online) for e in entries} == {("А-1", True), ("А-2", False)}
+
+
 def test_same_lesson_for_two_groups_is_still_one_entry():
     from whensclass.domain.models import Lesson
 

@@ -322,6 +322,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--sheets") => {
             serde_json::to_writer(&mut out, &sheets::run(serde_json::from_slice(&bytes)?))?
         }
+        Some("--check-snapshot") => storage::validate(&bytes)?,
         Some("--publish") => {
             let directory = args.next().ok_or("нужен каталог состояния")?;
             storage::publish(std::path::Path::new(&directory), &bytes)?;

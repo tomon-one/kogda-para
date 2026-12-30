@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -49,7 +50,7 @@ internal fun ExamsScreen(ownName: String, recipient: String, published: ExamsDto
     var attempt by remember { mutableIntStateOf(0) }
     var data by remember { mutableStateOf<ExamsDto?>(null) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(attempt) {
+    if (LocalTabActive.current.value) LaunchedEffect(attempt) {
         failed = false
         data = load()
         failed = data == null
@@ -64,12 +65,23 @@ internal fun ExamsScreen(ownName: String, recipient: String, published: ExamsDto
         Explanation("Графика пока нет", "Действующего графика экзаменов в таблице колледжа нет.")
         return
     }
-    var query by rememberSaveable(ownName) { mutableStateOf(ownName) }
-    val filtered = remember(query, rows, recipient, ownName) {
+    // Пустой запрос открывает весь список. До первого ввода достаточно показать свой фильтр без редактора.
+    var entered by rememberSaveable(ownName) { mutableStateOf<String?>(null) }
+    val query = entered ?: ownName
+    val list = rememberLazyListState()
+    val filtered = if (!list.showRowsAfterHeader()) null else remember(query, rows, recipient, ownName) {
         filterExams(rows, query, ownName, recipient)
     }
-    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { SearchField(query, { query = it }, "Группа, преподаватель или предмет") }
+    LazyColumn(
+        state = list,
+        modifier = preloadedList(list),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item {
+            SearchField(query, { entered = it }, "Группа, преподаватель или предмет", prefilled = entered == null)
+        }
+        if (filtered == null) return@LazyColumn
         if (filtered.isEmpty()) item { Text("По этому запросу записей нет. Измените или очистите поиск.") }
         items(filtered, key = { it.date + ":" + it.group }) { day ->
             Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {

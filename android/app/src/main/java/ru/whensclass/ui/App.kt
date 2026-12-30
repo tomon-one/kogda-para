@@ -1,8 +1,10 @@
 package ru.whensclass.ui
 
+import android.view.ViewTreeObserver
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -12,6 +14,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -32,6 +35,7 @@ import ru.whensclass.data.removeExtraGroup
 import ru.whensclass.data.GroupDto
 import ru.whensclass.data.subgroupsOf
 import ru.whensclass.data.RefreshResult
+import ru.whensclass.data.ScreenState
 import ru.whensclass.data.setNotifyChanges
 import ru.whensclass.data.setNotifyGroupsGone
 import ru.whensclass.data.setNotifyServer
@@ -50,6 +54,7 @@ internal enum class Screen { WELCOME, GROUPS, TODAY, SETTINGS, SUBJECTS }
 
 @Composable
 internal fun App(
+    snapshot: ScreenState?,
     startDay: String? = null,
     openUpdate: Boolean = false,
     openExams: Boolean = false,
@@ -62,21 +67,38 @@ internal fun App(
     val container = remember { AppContainer.get(context) }
     val scope = rememberCoroutineScope()
 
+    val roomsMemory = androidx.compose.runtime.retain.retain { RoomsMemory() }
     AskNotificationPermission(notifications)
 
     // До чтения хранилища неизвестны и выбранная роль, и тема.
-    val state = container.store.screen.collectAsState(initial = null).value ?: return
+    if (snapshot == null) {
+        // Если чтение ещё идёт, оставляем стартовое окно на один кадр вместо отрисовки пустого экрана.
+        val view = LocalView.current
+        DisposableEffect(view) {
+            val observer = view.viewTreeObserver
+            val skipEmpty = object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    observer.removeOnPreDrawListener(this)
+                    return false
+                }
+            }
+            observer.addOnPreDrawListener(skipEmpty)
+            onDispose { if (observer.isAlive) observer.removeOnPreDrawListener(skipEmpty) }
+        }
+        return
+    }
+    val state = snapshot
     val main = state.main
     val teacherMode = state.teacherMode
     val groupId = state.groupId
     val teacherId = state.teacherId
     val extraGroups = state.extraGroups
-    val subjects = main.subjects
+    // При новой отметке времени хранилище заново создаёт словарь. Сохраняем прежний, пока сокращения те же.
+    val subjects = remember(main.subjects) { main.subjects }
     val schedule = main.schedule
     val latestSchedule by rememberUpdatedState(schedule)
     val serverStatus = state.serverStatus
-    val vice = viceActive(state.vice, ru.whensclass.widget.collegeToday())
-    val glass = state.glass && !vice
+    val glass = state.glass
 
     // Тема применяется сразу, не ожидая круга через хранилище: его задерживает перерисовка виджетов.
     var chosenTheme by remember { mutableStateOf<ThemeChoice?>(null) }
@@ -105,7 +127,6 @@ internal fun App(
         if (screen == Screen.TODAY) container.repository.exams()
     }
     val rt = rememberRetakesUi(container, screen)
-    val roomsMemory = remember { RoomsMemory() }
     // Какой список показывать на экране выбора: null — по текущей роли.
     var pickTeacher by rememberSaveable { mutableStateOf<Boolean?>(null) }
     // Тот же экран, но выбирают не свою группу, а ещё одну к ней.
@@ -124,10 +145,20 @@ internal fun App(
         }
     }
 
-    // Навигация своя: системному «назад» о ней надо сказать, иначе оно закрывает приложение с любого экрана.
-    BackHandler(enabled = screen != Screen.TODAY) {
+    // Кого показываем — зависит от роли: группу или самого преподавателя.
+    val chosenName = main.groupName
+    val current = when {
+        !state.welcomeSeen -> Screen.WELCOME
+        // К обновлению и без выбора: сборка, которую сервер не обслуживает, списка групп не получит.
+        chosenName == null && screen != Screen.SETTINGS -> Screen.GROUPS
+        else -> screen
+    }
+
+    // При первом выборе на экране уже список, хотя в screen ещё TODAY.
+    val switchingRole = current == Screen.GROUPS && !pickExtra && pickTeacher != null && pickTeacher != teacherMode
+    BackHandler(enabled = screen != Screen.TODAY || switchingRole) {
         // Сменили роль кнопкой на экране выбора — назад к прежнему выбору, как стрелка.
-        if (screen == Screen.GROUPS && !pickExtra && pickTeacher != null && pickTeacher != teacherMode) {
+        if (switchingRole) {
             pickTeacher = null
             return@BackHandler
         }
@@ -199,15 +230,6 @@ internal fun App(
     LaunchedEffect(Unit) {
         try { container.repository.refresh() } finally { opening = false }
     }
-    // Кого показываем — зависит от роли: группу или самого преподавателя.
-    val chosenName = main.groupName
-    val current = when {
-        !state.welcomeSeen -> Screen.WELCOME
-        // К обновлению и без выбора: сборка, которую сервер не обслуживает, списка групп не получит.
-        chosenName == null && screen != Screen.SETTINGS -> Screen.GROUPS
-        else -> screen
-    }
-
     LaunchedEffect(lifecycle, current) {
         if (current != Screen.TODAY) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -225,7 +247,7 @@ internal fun App(
         }
     }
 
-    AppTheme(theme, glass, vice) {
+    AppTheme(theme, glass) {
         ScreenTransition(current) { target ->
             when (target) {
                 Screen.WELCOME -> WelcomeScreen(
@@ -279,8 +301,6 @@ internal fun App(
                     theme = theme,
                     glow = glass,
                     onGlow = { on -> scope.launch { container.store.setGlow(on) } },
-                    vice = vice,
-                    onVice = { on -> scope.launch { container.store.setVice(on) } },
                     rowStays = state.rowStays,
                     onRowStays = { on -> scope.launch { container.store.setRowStays(on) } },
                     compact = state.compact,
@@ -428,10 +448,10 @@ internal fun App(
                     startKey = openSeq,
                     groupName = chosenName.orEmpty(),
                     teacherMode = teacherMode,
-                    teachers = lists.teachers,
+                    teachers = { lists.teachers },
                     loadTeacherSchedule = { container.repository.teacherSchedule(it) },
                     loadGroupSchedule = { container.repository.groupSchedule(it) },
-                    groups = lists.groups,
+                    groups = { lists.groups },
                     pinnedGroups = state.pinnedGroups,
                     onTogglePinnedGroup = { id ->
                         scope.launch { container.store.togglePinnedGroup(id) }
@@ -453,7 +473,7 @@ internal fun App(
                     fetchedAt = main.fetchedAt,
                     hasUpdate = upd.update != null,
                     refreshing = refreshing,
-                    loading = opening,
+                    loading = state.shownSchedule == null && opening,
                     refreshFailed = refreshFailed,
                     refreshError = refreshError,
                     onErrorShown = { refreshError = null },

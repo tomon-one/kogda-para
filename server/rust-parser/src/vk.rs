@@ -13,7 +13,7 @@ use crate::{
     http_schedule::{Schedule, notice},
 };
 use chrono::{DateTime, Duration, Utc};
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use ring::hmac;
 use serde_json::{Value, json};
 use std::{io::BufReader, path::PathBuf, time::Instant};
@@ -179,6 +179,7 @@ struct Bot {
     retakes: FileCache<Value>,
     secret: hmac::Key,
     offers: IndexMap<[u8; 32], Offer>,
+    recent_events: IndexSet<String>,
 }
 
 impl Bot {
@@ -192,6 +193,7 @@ impl Bot {
             retakes: FileCache::default(),
             secret: hmac::Key::new(hmac::HMAC_SHA256, &bytes),
             offers: IndexMap::new(),
+            recent_events: IndexSet::new(),
         })
     }
 
@@ -275,6 +277,15 @@ impl Bot {
             );
             (kind, "both", query)
         };
+        // Повторная доставка старого запроса не должна менять текущее уточнение.
+        if let Some(id) = update["event_id"].as_str().filter(|s| !s.is_empty()) {
+            if !self.recent_events.insert(id.to_owned()) {
+                return None;
+            }
+            if self.recent_events.len() > 1024 {
+                self.recent_events.shift_remove_index(0);
+            }
+        }
         self.expire();
         let key = hmac::sign(&self.secret, &peer.to_be_bytes())
             .as_ref()
@@ -314,15 +325,27 @@ impl Bot {
         if view == "teachers" {
             return Reply::buttons(TEACHER_HELP.into(), kind, subject);
         }
-        let Some(data) = self.schedule.load(&self.dir) else {
+        let (Some(data), backup) = self.schedule.with_source(&self.dir) else {
             return Reply::plain("Расписание ещё не загружено.");
         };
+        let warn = |mut reply: Reply| {
+            if backup {
+                reply.text.insert_str(
+                    0,
+                    "Показана сохранённая копия. Расписание могло измениться.\n\n",
+                );
+            }
+            reply
+        };
         if kind == "room" || kind == "rooms" || view == "rooms" {
-            return sections::rooms(&data, now, kind, view, subject, note);
+            return warn(sections::rooms(&data, now, kind, view, subject, note));
         }
         let list = &data.context.snapshot.groups;
         let mut id = subject;
         if !clicked {
+            if is_subgroup(subject) && self.offers.get(&key).is_none_or(|o| o.kind != "group") {
+                return Reply::plain("Напишите группу целиком, например «ИСП-924/2».");
+            }
             let mut found = vec![];
             if let Some(offer) = self.offers.get(&key) {
                 if offer.kind == "group" {
@@ -411,6 +434,6 @@ impl Bot {
             }
             render::schedule(&body, now, view, note)
         };
-        Reply::buttons(text, kind, body["g"].as_str().unwrap_or(id))
+        warn(Reply::buttons(text, kind, body["g"].as_str().unwrap_or(id)))
     }
 }

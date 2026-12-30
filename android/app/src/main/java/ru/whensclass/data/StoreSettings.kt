@@ -37,8 +37,13 @@ suspend fun ScheduleStore.notifyChangesEnabled(): Boolean = context.dataStore.da
 suspend fun ScheduleStore.setNotifyChanges(enabled: Boolean) {
     context.dataStore.edit { prefs ->
         prefs[KEY_NOTIFY_CHANGES] = if (enabled) "1" else "0"
-        if (!enabled) prefs.remove(KEY_EXAM_LINKS)
+        if (!enabled) {
+            prefs.remove(KEY_EXAM_LINKS)
+            prefs.remove(KEY_PENDING_CHANGES)
+            prefs.remove(KEY_CHANGES_HELD)
+        }
     }
+    if (!enabled) ru.whensclass.notify.Notifications.changesGone(context)
 }
 
 suspend fun ScheduleStore.notifyServerEnabled(): Boolean = context.dataStore.data.first().notifyServer

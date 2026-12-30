@@ -42,7 +42,8 @@ class LessonTextTest {
             schedule, minutes = 15, now = LocalDateTime.of(2026, 10, 5, 13, 0), names = names,
         ).single()
         val key = alarm.start.toString() + "|" + alarm.lessons.joinToString("\u001f") { it.subject }
-        assertEquals(LessonAlarms.text(alarm), LessonAlarms.currentText(schedule, key, 15, names))
+        val current = requireNotNull(LessonAlarms.currentAlarm(schedule, key, 15, names))
+        assertEquals(LessonAlarms.text(alarm), LessonAlarms.text(current))
     }
 
     @Test

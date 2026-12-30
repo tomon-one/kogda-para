@@ -167,6 +167,11 @@ export function closeStaleChanges(today) {
   });
 }
 
-export function closeReminders() {
-  return closeNotifications('lesson');
+export function closeReminders(previous) {
+  // В уведомлениях старой версии получателя нет.
+  return Promise.all(['lesson', 'digest', 'changes'].map(function (tag) {
+    return closeNotifications(tag, function (n) {
+      return !previous || !n.data || !n.data.who || n.data.who === previous;
+    });
+  }));
 }

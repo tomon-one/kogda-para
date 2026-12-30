@@ -110,18 +110,25 @@ self.addEventListener('install', function (event) {
 var OLD_PAGES = new URL('__old-pages__', self.registration.scope).href;
 var oldPages = null;
 
+// При откате кэш используют повторно. Порядок создания уже не говорит,
+// какой воркер обслуживал открытые страницы перед обновлением.
+async function cachePriority(name) {
+  var cache = await caches.open(name);
+  if (!await cache.match(COMPLETE)) return -1;
+  var memo = await cache.match(OLD_PAGES);
+  if (!memo) return 0;
+  var data = await memo.json().catch(function () { return null; });
+  if (!data || data.active === false) return 0;
+  // Старый воркер записывает список без active. Если он сменил новый
+  // воркер, то не мог снять с него отметку об активности.
+  return data.active ? 1 : 2;
+}
+
 self.addEventListener('activate', function (event) {
   event.waitUntil(caches.keys().then(function (keys) {
     var others = keys.filter(function (k) { return k.indexOf(PREFIX) === 0 && k !== CACHE; });
-    // Кэши — в порядке создания: последний собранный целиком чужой — прежней,
-    // работавшей сборки. Огрызок сорвавшейся установки — не он: иначе кэш
-    // работающей удалился бы. Кэши без отметки — берётся последний.
-    return Promise.all(others.map(function (k) {
-      return caches.open(k).then(function (c) { return c.match(COMPLETE); }).then(function (r) { return !!r; });
-    })).then(function (complete) {
-      var whole = others.filter(function (k, i) { return complete[i]; });
-      var pool = whole.length ? whole : others;
-      return pool.length ? pool[pool.length - 1] : null;
+    return Promise.all(others.map(cachePriority)).then(function (ranks) {
+      return others[ranks.lastIndexOf(Math.max.apply(null, ranks))] || null;
     });
   }).then(function (prev) {
     return caches.keys().then(function (keys) {
@@ -130,11 +137,14 @@ self.addEventListener('activate', function (event) {
       return Promise.all(stale.map(function (k) { return caches.delete(k); }));
     })
       .then(function () { return self.clients.matchAll({ type: 'window', includeUncontrolled: true }); })
-      .then(function (list) {
-        oldPages = { cache: prev, ids: prev ? list.map(function (c) { return c.id; }) : [] };
-        return caches.open(CACHE).then(function (cache) {
-          return cache.put(OLD_PAGES, new Response(JSON.stringify(oldPages), { headers: { 'Content-Type': 'application/json' } }));
-        });
+      .then(async function (list) {
+        oldPages = { active: true, cache: prev, ids: prev ? list.map(function (c) { return c.id; }) : [] };
+        var cache = await caches.open(CACHE);
+        await cache.put(OLD_PAGES, new Response(JSON.stringify(oldPages), { headers: { 'Content-Type': 'application/json' } }));
+        if (prev) {
+          var previous = await caches.open(prev);
+          await previous.put(OLD_PAGES, new Response('{"active":false,"cache":null,"ids":[]}'));
+        }
       });
   }).then(function () { return self.clients.claim(); }));
 });
@@ -275,7 +285,7 @@ function showChanges(data) {
   }, function () {
     return show(data.title || 'Расписание изменилось', data.body, 'changes', { lines: fresh, who: who });
   });
-  return Promise.all([shown, closeChangedReminders(fresh)]);
+  return Promise.all([shown, closeChangedReminders(fresh, who)]);
 }
 
 function showLesson(data) {
@@ -290,7 +300,8 @@ function showLesson(data) {
     // «Войти» — ссылка на вебинар, если она есть у пары (служба кладёт только
     // известные площадки). Кнопки у уведомлений есть не везде (на айфоне,
     // похоже, нет) — тогда нажатие ведёт на сайт.
-    return show(title || 'Скоро пара', data.body, 'lesson', { end: data.end, join: data.join || null, n: data.n || null },
+    return show(title || 'Скоро пара', data.body, 'lesson',
+      { end: data.end, join: data.join || null, n: data.n || null, who: data.who || '', subject: data.subject },
       data.join ? [{ action: 'join', title: 'Войти' }] : null);
   });
 }
@@ -300,21 +311,35 @@ function showLesson(data) {
  * напоминание прочь: строка об изменении пришла рядом, а «Войти» вёл бы на
  * старую комнату (приложение так же снимает или переписывает своё).
  */
-function closeChangedReminders(lines) {
+function closeChangedReminders(lines, who) {
   var today = collegeDay(0);
-  var numbers = [];
+  var changes = [];
   lines.forEach(function (l) {
-    // Только то, что делает напоминание неверным. «Добавилась» группа к паре
-    // преподавателя, правка с подписью в скобках (одна группа из нескольких,
-    // одна половинка блока) — напоминание о паре по-прежнему верно.
+    // У преподавателя подпись группы в скобках есть даже у единственной пары.
+    // У студента подпись относится к одной половине блока.
     var change = l[1].replace(/^[а-яё]{2}, \d{1,2} [а-яё]+:\s*/i, '');
     var head = change.split(':')[0];
-    if (!/отменили|убрали|замена|переехала|ссылк|онлайн|очная/.test(head) || /\(/.test(head)) return;
-    var m = l[0] === today && /(?:^|\D)(\d) пар/.exec(change);
-    if (m) numbers.push(Number(m[1]));
+    if (!/отменили|убрали|замена|переехала|ссылк|онлайн|очная/.test(head)) return;
+    var m = l[0] >= today && /(?:^|\D)(\d) пар/.exec(change);
+    if (!m) return;
+    // У старого напоминания нет получателя. В явной отмене можно хотя бы
+    // отличить другой предмет с тем же номером пары.
+    var cancelled = /^(?:отменили|убрали) \d пару:\s*(.+)$/.exec(change);
+    changes.push({ day: l[0], n: Number(m[1]), caption: /\(/.test(head), subject: cancelled && cancelled[1].replace(/\.+$/, '') });
   });
-  if (!numbers.length) return;
-  return closeNotifications('lesson', function (data) { return numbers.indexOf(data.n) >= 0; });
+  if (!changes.length) return;
+  function affected(data, day) {
+    if (data.who && data.who !== who) return false;
+    return changes.some(function (change) {
+      if (change.day !== day || change.n !== data.n) return false;
+      if (change.caption && !(data.who && data.who.indexOf('teacher:') === 0)) return false;
+      return data.who || !data.subject || !change.subject || change.subject === data.subject;
+    });
+  }
+  return Promise.all([
+    closeNotifications('lesson', function (data) { return affected(data, today); }),
+    closeNotifications('digest', function (data) { return affected(data, data.day); }),
+  ]);
 }
 
 /**
@@ -340,10 +365,17 @@ function closeEnded() {
  */
 function showDigest(data) {
   var day = /^\d{4}-\d{2}-\d{2}$/.test(data.day || '') ? data.day : collegeDay(1);
+  // В очереди доставки ещё могут быть сводки со старым заголовком.
+  var date = day.slice(8) + '.' + day.slice(5, 7);
+  var title = (data.title || date).replace(/^(Завтра|Сегодня)(?= |$)/, date);
+  var number = /к (\d+)-й паре/.exec(title);
   return closeNotifications('digest').then(function () {
-    return show(data.title || 'Завтра', data.body, 'digest', { day: day });
+    return show(title, data.body, 'digest', { day: day, n: data.n || (number && Number(number[1])), who: data.who || '' });
   });
 }
+
+// Следующая отмена должна увидеть уже показанное напоминание, а правка — предыдущую сводку.
+var pendingPush = Promise.resolve();
 
 self.addEventListener('push', function (event) {
   var data = {};
@@ -352,12 +384,18 @@ self.addEventListener('push', function (event) {
   } catch (e) {
     data = {};
   }
+  var task = pendingPush.then(function () { return displayPush(data); });
+  pendingPush = task.catch(function () {});
+  event.waitUntil(task);
+});
+
+function displayPush(data) {
   var shown = data.t === 'changes' ? showChanges(data)
     : data.t === 'lesson' ? showLesson(data)
       : data.t === 'digest' ? showDigest(data)
         : show(data.title || 'Когда пара?', data.body, data.t || 'other', data.t === 'gone' ? { who: data.who } : null);
-  event.waitUntil(Promise.all([shown, data.t === 'lesson' ? null : closeEnded()]));
-});
+  return Promise.all([shown, closeEnded()]);
+}
 
 // Окно этого сайта: у корня — не окно /tested/, хоть оно и под тем же
 // префиксом.

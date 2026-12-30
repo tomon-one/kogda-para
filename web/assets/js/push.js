@@ -110,10 +110,13 @@ export function service() {
   return 'Google';
 }
 
-function withTimeout(promise) {
+function withTimeout(promise, controller) {
   var timer = null;
   var timeout = new Promise(function (resolve, reject) {
-    timer = setTimeout(function () { reject(new PushError('timeout')); }, TIMEOUT_MS);
+    timer = setTimeout(function () {
+      if (controller) controller.abort();
+      reject(new PushError('timeout'));
+    }, TIMEOUT_MS);
   });
   return Promise.race([promise, timeout]).then(function (value) {
     clearTimeout(timer);
@@ -126,6 +129,8 @@ function withTimeout(promise) {
 
 function request(path, body) {
   var init = { credentials: 'omit' };
+  var controller = typeof AbortController === 'function' ? new AbortController() : null;
+  if (controller) init.signal = controller.signal;
   if (body) {
     init.method = 'POST';
     init.headers = { 'Content-Type': 'application/json' };
@@ -139,7 +144,7 @@ function request(path, body) {
     return response.status === 204 ? null : response.json();
   }, function () {
     throw new PushError('network');
-  }));
+  }), controller);
 }
 
 /** Разрешение показывать уведомления. Старый Safari отвечает не обещанием, а вызовом. */
@@ -223,6 +228,16 @@ function serial(work) {
   return run;
 }
 
+// Очередь общая только внутри вкладки. Номер выбираем до ожидания, чтобы
+// поздний запрос и поздний ответ не затёрли более новый выбор.
+var lastRevision = 0;
+function nextRevision() {
+  var last = store.get('pushRevision');
+  if (Number.isSafeInteger(last) && last < Number.MAX_SAFE_INTEGER) lastRevision = Math.max(lastRevision, last);
+  lastRevision = Math.max(Date.now(), lastRevision + 1);
+  return lastRevision;
+}
+
 // Выбор, который ещё идёт к службе: второй выключатель, нажатый до ответа,
 // собирается из него, а не из сохранённого — иначе затёр бы первый.
 var wanted = null;
@@ -247,10 +262,12 @@ export function update(next, who) {
   // Вопрос о разрешении — в этом же нажатии, до очереди: айфон спрашивает
   // только по нажатию.
   var permission = askPermission();
-  return settle(next, serial(function () { return subscribe(next, who, permission); }));
+  var revision = nextRevision();
+  return settle(next, serial(function () { return subscribe(next, who, permission, revision); }));
 }
 
-function subscribe(next, who, permission, checkedKey) {
+function subscribe(next, who, permission, revision, checkedKey) {
+  if ((store.get('pushRevision') || 0) < revision) store.set('pushRevision', revision);
   return permission.then(function (answer) {
     if (answer !== 'granted') throw new PushError('denied');
     return worker();
@@ -261,6 +278,7 @@ function subscribe(next, who, permission, checkedKey) {
     return request('/v2/push/subscribe', {
       endpoint: json.endpoint,
       keys: json.keys,
+      revision: revision,
       kind: who.kind,
       id: who.id,
       extras: found.extraGone ? who.extras || {} : undefined,
@@ -269,8 +287,11 @@ function subscribe(next, who, permission, checkedKey) {
       digest: next.digest || 0,
       site: store.CHANNEL,
     }).then(function () {
+      var saved = store.get(KEY);
+      if (saved && saved.revision > revision) return choice();
       store.set('pushKeyAt', Date.now());
       store.set(KEY, {
+        revision: revision,
         changes: !!next.changes, remind: next.remind || 0, last: next.remind || lastRemind(),
         digest: next.digest || 0, lastDigest: next.digest || lastDigest(),
         kind: who.kind, id: who.id, extras: who.extras || {}, extraGone: found.extraGone,
@@ -341,20 +362,25 @@ export function behind(who) {
  * 'failed' — не вышло (страница повторит).
  */
 export function sync(who) {
+  var revision = nextRevision();
   // Задержавшаяся отписка не должна стереть повторную подписку на тот же адрес.
   return serial(function () {
-    return retryRemove().then(function () { return syncSubscription(who); });
+    return retryRemove().then(function () { return syncSubscription(who, revision); });
   });
 }
 
-function syncSubscription(who) {
+function syncSubscription(who, revision) {
   var saved = store.get(KEY);
   if (!saved || !enabled() || !who || blocker() || Notification.permission !== 'granted') return false;
+  if (saved.revision > revision) return false;
   function resend(checkedKey) {
-    return subscribe(choice(), who, Promise.resolve(Notification.permission), checkedKey)
+    return subscribe(choice(), who, Promise.resolve(Notification.permission), revision, checkedKey)
       .then(function () { return true; }, function () { return 'failed'; });
   }
+  // Пока другая вкладка меняла А на Б, человек мог вернуться к А.
+  // Подтверждённая запись ещё про А, но запрос для Б уже в пути.
   if (saved.site !== store.CHANNEL || selectionDiffers(saved, who) || !saved.key ||
+      store.get('pushRevision') > (saved.revision || 0) ||
       Date.now() - (saved.sent || 0) >= RESYNC_MS) return resend();
   // Браузер сменил подписку сам, а перенос у службы не вышел (прежней записи
   // уже не было) — адрес не тот, что записан: переслать сразу.

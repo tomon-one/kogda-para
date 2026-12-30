@@ -24,6 +24,9 @@ impl Issue {
             Self::Download(Failure::TooLarge) => {
                 ("format", "Таблица больше допустимого размера.".into())
             }
+            Self::Download(Failure::Invalid) => {
+                ("format", "Неверный формат ответа таблицы.".into())
+            }
             Self::Download(e) => ("fetch", format!("Таблица не прочиталась ({e:?}).")),
             Self::Missing | Self::Moved(_) => ("sheet", "Не найден лист на сегодня.".into()),
             Self::Format(detail) => ("format", format!("Изменился формат таблицы. {detail}")),
@@ -43,7 +46,7 @@ impl Status {
             .is_none_or(|since| self.fetch_only && utc() - since < chrono::Duration::minutes(30))
     }
 
-    fn publish(&self, dir: &Path, loaded: bool) {
+    fn publish(&self, dir: &Path, loaded: bool, checked: Option<DateTime<Utc>>) {
         let status = if !loaded {
             "empty"
         } else if self.healthy() {
@@ -52,12 +55,19 @@ impl Status {
             "stale"
         };
         let stamp = |t: DateTime<Utc>| t.to_rfc3339_opts(SecondsFormat::Secs, true);
-        save(
+        let file = "refresh-status.json";
+        if let Err(e) = super::write_json(
             dir,
-            "refresh-status.json",
-            &json!({"status":status,"checked":stamp(utc()),
+            file,
+            &json!({"status":status,"checked":checked.map(stamp),
             "since":self.since.map(stamp),"error":if status=="ok"{None}else{self.error.as_ref()}}),
-        );
+        ) {
+            eprintln!("не удалось записать {file}: {e}");
+            // Когда нет места даже для failing.json, убрать прежний ok без создания файла.
+            if let Err(error) = std::fs::rename(dir.join(file), dir.join("refresh-status.failed")) {
+                eprintln!("не удалось пометить отказ записи статуса: {error}");
+            }
+        }
     }
 
     pub fn freeze(&mut self, dir: &Path, loaded: bool) {
@@ -65,7 +75,9 @@ impl Status {
         self.fetch_only = false;
         self.error = Some("Обновление приостановлено.".into());
         save(dir, "failing.json", self);
-        self.publish(dir, loaded);
+        let checked = read::<serde_json::Value>(dir, "refresh-status.json")
+            .and_then(|v| v["checked"].as_str()?.parse().ok());
+        self.publish(dir, loaded, checked);
     }
 
     pub async fn fail(&mut self, dir: &Path, loaded: bool, issue: Issue) {
@@ -86,7 +98,7 @@ impl Status {
             true
         };
         save(dir, "failing.json", self);
-        self.publish(dir, loaded);
+        self.publish(dir, loaded, Some(now));
         eprintln!("{kind}: {message}");
         if warn && alerts::notify(dir, kind, &message, false).await {
             self.alerted = true;
@@ -117,7 +129,7 @@ impl Status {
                 alerts::forget(dir, kind);
             }
         }
-        self.publish(dir, true);
+        self.publish(dir, true, Some(utc()));
         if recovered {
             alerts::notify(
                 dir,

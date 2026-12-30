@@ -10,6 +10,9 @@ var NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 var rowHidden = false;
 var rowArmed = false;
 var rowY = 0;
+var resized = false;
+
+window.addEventListener('resize', function () { resized = true; });
 
 function applyRow() {
   var row = document.querySelector('.tabs.float');
@@ -28,6 +31,16 @@ export function syncRow(navigated) {
   if (navigated || document.querySelector('.tabs.stays')) rowHidden = false;
   rowArmed = false;
   applyRow();
+  if (resized) {
+    resized = false;
+    // После поворота шапку уже измерили, но экран ещё восстанавливает прокрутку.
+    window.requestAnimationFrame(function () {
+      var strip = document.querySelector('.week-strip');
+      if (!strip) return;
+      if (picked) go(strip, picked, true);
+      else mark(strip, topDay());
+    });
+  }
 }
 
 function armRow() {
@@ -166,11 +179,11 @@ export function dayCardAt(cards, date) {
 }
 
 /** К дню — плавной прокруткой (без неё, если в системе «уменьшить движение»). */
-function go(strip, date) {
+function go(strip, date, instant) {
   var card = dayCardAt(document.querySelectorAll('[data-day]'), date);
   if (!card) return;
   var y = card.getBoundingClientRect().top + window.pageYOffset - headHeight() + LANDING;
-  var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var calm = instant || window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   // Выделен день, к которому пришли: нажатого (воскресенье, невыложенный
   // будень) в списке может не быть.
   picked = card.getAttribute('data-day');
@@ -231,15 +244,27 @@ export function headHeight() {
 }
 
 /**
- * День наверху — первый, который виден под шапкой хотя бы наполовину: край
- * прошлого дня, торчащий из-под полоски, не перехватывает выделение.
+ * День наверху — первый, у которого видна хотя бы половина карточки.
+ * Для высокой карточки достаточно половины окна под полоской.
  */
 export function topDay() {
   var top = headHeight();
+  var bottom = window.innerHeight;
   var cards = document.querySelectorAll('[data-day]');
+  var best = null;
+  var most = 0;
   for (var i = 0; i < cards.length; i++) {
     var rect = cards[i].getBoundingClientRect();
-    if (rect.bottom - Math.max(rect.top, top) >= rect.height / 2) return cards[i].getAttribute('data-day');
+    if (rect.top >= bottom) return best || cards[i].getAttribute('data-day');
+    var visible = Math.min(rect.bottom, bottom) - Math.max(rect.top, top);
+    if (visible <= 0) continue;
+    if (visible >= Math.min(rect.height, bottom - top) / 2) return cards[i].getAttribute('data-day');
+    // Между днями может быть плашка. Если половины нет ни у одного,
+    // оставляем тот день, от которого видно больше.
+    if (visible > most) {
+      most = visible;
+      best = cards[i].getAttribute('data-day');
+    }
   }
-  return cards.length ? cards[cards.length - 1].getAttribute('data-day') : null;
+  return best || (cards.length ? cards[cards.length - 1].getAttribute('data-day') : null);
 }

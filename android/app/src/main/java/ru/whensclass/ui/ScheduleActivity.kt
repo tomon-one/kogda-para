@@ -8,10 +8,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.emoji2.text.EmojiCompat
 import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
 import ru.whensclass.AppContainer
 import ru.whensclass.WhensClassApp
+import ru.whensclass.data.ScreenState
 import kotlinx.coroutines.Dispatchers
 import ru.whensclass.notify.Notifications
 import ru.whensclass.work.SyncWorker
@@ -67,6 +69,7 @@ class ScheduleActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        (application as WhensClassApp).coverWidgets(!isInMultiWindowMode)
         // Часы экрана пересчитываются при каждом возвращении: см. rememberNow.
         ScreenClock.resumes++
         // Расписание — при каждом открытии и при возврате из фона: Activity жива, onCreate не зовётся.
@@ -76,8 +79,30 @@ class ScheduleActivity : ComponentActivity() {
         exactAlarms.value = (application as WhensClassApp).refreshAlarms()
     }
 
+    override fun onPause() {
+        (application as WhensClassApp).coverWidgets(false)
+        super.onPause()
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        if (lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED) {
+            (application as WhensClassApp).coverWidgets(!isInMultiWindowMode)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Пока Android готовит окно, читаем расписание, роль и тему одним снимком.
+        val screen = mutableStateOf<ScreenState?>(null)
+        lifecycleScope.launch(Dispatchers.Default) {
+            AppContainer.store(applicationContext).screen.collect { screen.value = it }
+        }
+        // Иначе через полсекунды после старта EmojiCompat заставит заново измерить весь текст.
+        if (EmojiCompat.isConfigured()) {
+            val emoji = EmojiCompat.get()
+            if (emoji.loadState == EmojiCompat.LOAD_STATE_DEFAULT) emoji.load()
+        }
         val savedIcon = savedInstanceState?.getString(KEY_ICON)
         if (savedIcon != null) pendingIcon = LauncherIcon.entries.find { it.name == savedIcon }
         enableEdgeToEdge()
@@ -95,6 +120,7 @@ class ScheduleActivity : ComponentActivity() {
         setContent {
             val open = opened.value
             App(
+                snapshot = screen.value,
                 startDay = open.day,
                 openUpdate = open.update,
                 openExams = open.exams,

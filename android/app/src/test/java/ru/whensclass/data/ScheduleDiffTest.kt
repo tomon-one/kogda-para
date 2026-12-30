@@ -1,6 +1,7 @@
 package ru.whensclass.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -50,6 +51,34 @@ class ScheduleDiffTest {
     fun `без изменений молчим`() {
         val same = schedule(lesson(3, "Численные методы", room = "272"))
         assertEquals(emptyList<ScheduleDiff.Change>(), ScheduleDiff.compare(same, same))
+    }
+
+    @Test
+    fun `резерв и возврат не меняют кабинет, настоящая замена видна один раз`() {
+        val backup = schedule(lesson(1, "Физика", room = "301"))
+        val main = schedule(lesson(1, "Физика", room = "401")).copy(generatedAt = "2026-09-08T00:00:00.500Z")
+        val next = schedule(lesson(1, "Физика", room = "501")).copy(generatedAt = "2026-09-08T00:01:00Z")
+        var saved = main
+        fun refresh(fresh: ScheduleDto, status: String): List<String> {
+            if (fresh.isRollback(saved, MetaDto(fresh.generatedAt, status))) return emptyList()
+            return texts(saved, fresh).also { saved = fresh }
+        }
+        assertEquals(emptyList<String>(), refresh(backup, "stale"))
+        assertEquals(main, saved)
+        assertEquals(emptyList<String>(), refresh(main, "ok"))
+        assertEquals(listOf("1 пара переехала в каб. 501"), refresh(next, "ok"))
+        assertEquals(emptyList<String>(), refresh(next, "ok"))
+    }
+
+    @Test
+    fun `резерв доступен при первом запуске, старый ответ между запросами не затирает новый`() {
+        val backup = schedule().copy(kind = "teacher")
+        val main = backup.copy(generatedAt = "2026-09-08T00:20:00Z")
+        assertFalse(backup.isRollback(null, MetaDto(backup.generatedAt, "stale")))
+        assertTrue(backup.isRollback(main, MetaDto(main.generatedAt)))
+        assertTrue(backup.isRollback(main, null))
+        assertFalse(main.isRollback(backup, MetaDto(main.generatedAt, "stale")))
+        assertFalse(backup.isRollback(main, MetaDto(backup.generatedAt, "stale", refresh = "ok")))
     }
 
     @Test

@@ -1,4 +1,5 @@
-use crate::{ByGroup, Date, Days, Set, Snapshot, groups};
+use super::lessons;
+use crate::{ByGroup, Date, Days, Failure, Set, Snapshot, groups};
 
 fn busy(snapshot: &Snapshot) -> Set<Date> {
     snapshot
@@ -11,46 +12,60 @@ fn busy(snapshot: &Snapshot) -> Set<Date> {
         .collect()
 }
 
-fn merge_days<T>(first: &mut Days<T>, mut next: Days<T>, second: &Set<Date>, fill: bool) {
+pub(super) fn adds_groups(first: &Snapshot, next: &Snapshot, day: Date) -> bool {
+    next.schedule.iter().any(|(id, days)| {
+        days.get(&day).is_some_and(|ls| !ls.is_empty()) && lessons(first, id, day).is_empty()
+    })
+}
+
+fn merge_days<T>(first: &mut Days<T>, mut next: Days<T>, second: &Set<Date>) {
     first.retain(|d, _| !second.contains(d));
-    if !fill {
-        next.retain(|d, _| second.contains(d));
-    }
+    next.retain(|d, _| second.contains(d));
     next.append(first);
     *first = next;
 }
 
-fn merge_groups<T>(
-    first: &mut ByGroup<Days<T>>,
-    mut next: ByGroup<Days<T>>,
-    second: &Set<Date>,
-    fill: bool,
-) {
+fn merge_groups<T>(first: &mut ByGroup<Days<T>>, mut next: ByGroup<Days<T>>, second: &Set<Date>) {
     for (id, days) in first.iter_mut() {
-        merge_days(days, next.swap_remove(id).unwrap_or_default(), second, fill);
+        merge_days(days, next.swap_remove(id).unwrap_or_default(), second);
     }
     for (id, mut days) in next {
-        if !fill {
-            days.retain(|d, _| second.contains(d));
-        }
+        days.retain(|d, _| second.contains(d));
         first.insert(id, days);
     }
-    if !fill {
-        first.retain(|_, days| !days.is_empty());
-    }
+    first.retain(|_, days| !days.is_empty());
 }
 
-pub(super) fn merge(first: &mut Snapshot, mut next: Snapshot, subgroups: bool) {
+pub(super) fn merge(
+    first: &mut Snapshot,
+    mut next: Snapshot,
+    subgroups: bool,
+) -> Result<(), Failure> {
     let own: Set<_> = first.dates.iter().copied().collect();
     let theirs: Set<_> = next.dates.iter().copied().collect();
     let filled = busy(first);
     let additional = busy(&next);
     // В пустой каркас переезжает весь день вместе со звонками и ссылкой на лист.
-    let second = theirs
+    let mut second: Set<_> = theirs
         .union(&additional)
         .copied()
         .filter(|d| !own.contains(d) || (!filled.contains(d) && additional.contains(d)))
         .collect();
+    // У дня одна сетка звонков и одна ссылка. Дополнить его можно только
+    // целым листом, на котором сохранились все уже заполненные пары.
+    for &day in filled.intersection(&additional) {
+        if adds_groups(first, &next, day) {
+            if first.schedule.keys().any(|id| {
+                let before = lessons(first, id, day);
+                !before.is_empty() && before != lessons(&next, id, day)
+            }) {
+                return Err(
+                    format!("{day} пары разных групп нельзя собрать из одного листа").into(),
+                );
+            }
+            second.insert(day);
+        }
+    }
     let added = first.groups.len();
     let known: Set<_> = first.groups.iter().map(|g| g.id.clone()).collect();
     first
@@ -59,11 +74,11 @@ pub(super) fn merge(first: &mut Snapshot, mut next: Snapshot, subgroups: bool) {
     first.sheet_title.push_str(" + ");
     first.sheet_title.push_str(&next.sheet_title);
     first.dates = own.union(&theirs).copied().collect();
-    merge_groups(&mut first.schedule, next.schedule, &second, true);
-    merge_groups(&mut first.unread, next.unread, &second, false);
-    merge_groups(&mut first.day_columns, next.day_columns, &second, false);
-    merge_days(&mut first.places, next.places, &second, true);
-    merge_days(&mut first.bells, next.bells, &second, true);
+    merge_groups(&mut first.schedule, next.schedule, &second);
+    merge_groups(&mut first.unread, next.unread, &second);
+    merge_groups(&mut first.day_columns, next.day_columns, &second);
+    merge_days(&mut first.places, next.places, &second);
+    merge_days(&mut first.bells, next.bells, &second);
     next.sheet_columns.append(&mut first.sheet_columns);
     first.sheet_columns = next.sheet_columns;
     first.unread_why.extend(next.unread_why);
@@ -75,7 +90,7 @@ pub(super) fn merge(first: &mut Snapshot, mut next: Snapshot, subgroups: bool) {
         first.schedule.entry(g.id.clone()).or_default();
     }
     if !subgroups {
-        return;
+        return Ok(());
     }
     // Подгруппа впервые появилась в следующем листе. На предыдущих датах она училась со всей группой.
     for g in &first.groups[added..] {
@@ -119,6 +134,7 @@ pub(super) fn merge(first: &mut Snapshot, mut next: Snapshot, subgroups: bool) {
             }
         }
     }
+    Ok(())
 }
 
 fn select<T: Clone>(source: &ByGroup<Days<T>>, dates: &Set<Date>) -> ByGroup<Days<T>> {

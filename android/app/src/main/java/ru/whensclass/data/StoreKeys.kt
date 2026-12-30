@@ -52,7 +52,6 @@ internal const val FORMAT = "2"
 internal val KEY_THEME = stringPreferencesKey("theme")
 internal val KEY_COMPARISON_GROUP = stringPreferencesKey("comparison_group")
 internal val KEY_GLOW = stringPreferencesKey("glow")
-internal val KEY_VICE = stringPreferencesKey("vice")
 internal val KEY_ROW_STAYS = stringPreferencesKey("row_stays")
 internal val KEY_COMPACT = stringPreferencesKey("compact_view")
 internal val KEY_SHOW_ANTHEM = stringPreferencesKey("show_anthem")

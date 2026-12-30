@@ -98,12 +98,14 @@ Object.assign(app, {
     if (reportPending) return;
     var route = app.route;
     reportPending = true;
-    snackbar('Открываем сведения…');
+    var pending = snackbar('Открываем сведения…');
     loadSectionView('report').then(function (show) {
       reportPending = false;
+      pending.remove();
       if (app.route === route) show(app);
     }, function () {
       reportPending = false;
+      pending.remove();
       if (app.route === route) snackbar('Сведения не загрузились. Повторите попытку');
     });
   },
@@ -161,6 +163,7 @@ Object.assign(app, {
     var saving = push.update(next, who);
     render();
     saving.then(function () {
+      if (app.pushBehind()) syncPush(true);
       render();
     }, function (error) {
       snackbar(PUSH_FAILS[error && error.reason] || 'Браузер не дал подписаться на уведомления');
@@ -229,8 +232,9 @@ function pick(mode, row) {
     var wasTeacher = repo.isTeacher();
     if (mode === 'self') repo.selectSelf(row);
     else repo.selectGroup(row);
-    // Напоминание о паре прежней группы — прочь.
-    if (before && (before.id !== row.id || wasTeacher !== repo.isTeacher())) closeReminders();
+    if (before && (before.id !== row.id || wasTeacher !== repo.isTeacher())) {
+      closeReminders((wasTeacher ? 'teacher:' : 'group:') + before.id);
+    }
     state.wanted = OPENING;
     // Уведомления — о новой своей группе, а не о прежней.
     syncPush(true);
@@ -336,6 +340,12 @@ document.addEventListener('visibilitychange', function () {
   // Вернулись на страницу — сверить, не прошло ли и минуты.
   if (Date.now() - state.lastRefresh > 60000) refresh(false, false);
   if (push.behind(pushSubject())) syncPush(true);
+});
+
+// Другая вкладка сменила выбор или обновила пары. Обычная проверка при
+// том же gen меняет только строку времени и оставила бы прежние занятия.
+window.addEventListener('storage', function (event) {
+  if (store.scheduleChanged(event)) renderSoon();
 });
 
 // Сеть пропала или вернулась — плашка сразу, а с сетью и свежее расписание.

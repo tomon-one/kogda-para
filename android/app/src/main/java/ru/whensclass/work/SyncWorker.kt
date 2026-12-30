@@ -34,7 +34,8 @@ class SyncWorker(context: Context, params: WorkerParameters) :
             return Result.success()
         }
         val due = if (runAttemptCount == 0) inputData.getLong(BELL, Long.MAX_VALUE) else Long.MAX_VALUE
-        val result = container.repository.refresh(ifOlderThan = due)
+        val widgetRequest = inputData.getLong(WIDGET_REQUEST, 0L).takeIf { it > 0 && runAttemptCount == 0 }
+        val result = container.repository.refresh(ifOlderThan = due, widgetRequest = widgetRequest)
         if (result != RefreshResult.NoGroup && container.store.notifyChangesEnabled()) container.repository.exams()
         // Заодно смотрим, не вышла ли новая сборка.
         bestEffort("Проверка обновлений") { container.updates.announceIfNew(container.store) }
@@ -51,6 +52,7 @@ class SyncWorker(context: Context, params: WorkerParameters) :
         private const val ONE_SHOT = "sync-now"
         private const val ONE_SHOT_TAG = "sync-one-shot"
         private const val BELL = "sync-bell"
+        private const val WIDGET_REQUEST = "widget-request"
 
         private fun request(bell: LocalDateTime?) = OneTimeWorkRequestBuilder<SyncWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -82,15 +84,25 @@ class SyncWorker(context: Context, params: WorkerParameters) :
          * setExpedited: на Android 8–11 срочная работа требует getForegroundInfo, без него
          * WorkManager 2.11 валит её до doWork.
          */
-        fun now(context: Context, bell: LocalDateTime? = null) {
+        fun now(context: Context, bell: LocalDateTime? = null, fromWidget: Boolean = false) {
+            val widget = fromWidget && bell == null
             val request = request(bell).addTag(ONE_SHOT_TAG)
+                .apply {
+                    // При замене APK Android запрашивает виджет прямо перед запуском экрана.
+                    // Виджет сразу рисуется из кэша. Дадим экрану выполнить общую проверку расписания.
+                    if (widget) {
+                        setInputData(androidx.work.workDataOf(WIDGET_REQUEST to System.currentTimeMillis()))
+                        setInitialDelay(2, TimeUnit.SECONDS)
+                    }
+                }
                 // Повторяет только разовая (periodic всегда success): без своей паузы WorkManager
                 // берёт 30 с с удвоением, и серия отказов за полчаса набрала бы «сервер не
                 // отвечает» сама.
                 .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 10, TimeUnit.MINUTES)
                 .build()
+            // Отложенный запрос виджета не должен отменять проверку при смене группы или суток.
             WorkManager.getInstance(context)
-                .enqueueUniqueWork(ONE_SHOT, ExistingWorkPolicy.REPLACE, request)
+                .enqueueUniqueWork(if (widget) WIDGET_REQUEST else ONE_SHOT, ExistingWorkPolicy.REPLACE, request)
         }
     }
 }

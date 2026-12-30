@@ -136,7 +136,8 @@ impl Worker {
     fn tick(&mut self, config: &Config, at: NaiveDateTime) -> io::Result<Batch> {
         let dir = &config.directory;
         let mut batch = Batch::default();
-        let Some(view) = config.schedule.load(dir) else {
+        // Откат на резерв не означает, что колледж поменял пары.
+        let Some(view) = config.schedule.primary(dir) else {
             return Ok(batch);
         };
         let before = self

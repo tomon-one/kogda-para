@@ -50,8 +50,14 @@ fn replacements(snapshot: &mut Snapshot) {
         .flat_map(|by| by.values_mut())
         .flatten()
     {
-        if let [name] = ls.teachers.as_slice()
-            && let Some(old) = replaced(ls)
+        let Some(old) = replaced(ls) else {
+            continue;
+        };
+        // При двух именах последнее явно назначено на замену. Сверка нужна
+        // лишь для одиночного имени, которое могли оставить от прежней пары.
+        if ls.teachers.len() > 1 {
+            ls.teachers.drain(..ls.teachers.len() - 1);
+        } else if let [name] = ls.teachers.as_slice()
             && teaches
                 .get(name)
                 .is_some_and(|s| s.contains(&old) && !s.contains(&topic(&ls.subject)))

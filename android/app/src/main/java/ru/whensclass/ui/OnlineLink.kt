@@ -22,7 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 /**
@@ -37,28 +37,16 @@ internal fun OnlineLink(url: String, muted: Boolean = false, narrow: Boolean = f
         // вебинаров колледжа — предупреждаем прямо.
         val known = remember(url) { ru.whensclass.data.isKnownWebinar(url) }
         val color = MaterialTheme.colorScheme.error
-        // Адрес — только чужой, как предупреждение. Хост ужимается, хвост — нет: ради последних цифр он и показан.
-        if (!known) Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = if (narrow) Arrangement.Center else Arrangement.Start,
-        ) {
+        // В узкой колонке хвост ссылки не должен вытеснять предупреждение и хост.
+        if (!known) {
+            val tail = linkEnd(url)?.let { " · …/$it" }.orEmpty()
             Text(
-                "чужой адрес: " + host(url),
+                "чужой адрес: ${host(url)}$tail",
                 style = MaterialTheme.typography.bodySmall,
                 color = color,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
+                textAlign = if (narrow) TextAlign.Center else TextAlign.Start,
+                modifier = Modifier.fillMaxWidth(),
             )
-            linkEnd(url)?.let {
-                Text(
-                    " · …/$it",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = color,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
         }
         // Отступ от строки «Онлайн»: без него плашка места садилась на кнопку.
         val openColor = if (muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.online

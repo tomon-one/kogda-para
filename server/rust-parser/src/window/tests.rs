@@ -127,14 +127,16 @@ fn erased_days_require_a_date_and_calendar_does_not_cancel_exams() {
         gates::emptied(&old, &current, today, false, &calendar).len(),
         12
     );
-    old.schedule[0].get_mut(&day).unwrap()[0].kind = Some("Экзамен".into());
-    assert_eq!(
-        gates::review(&old, &current, today, false, &calendar)
-            .unwrap()
-            .losses
-            .len(),
-        3
-    );
+    for kind in ["Экзамен", "Экз", "Экз."] {
+        old.schedule[0].get_mut(&day).unwrap()[0].kind = Some(kind.into());
+        assert_eq!(
+            gates::review(&old, &current, today, false, &calendar)
+                .unwrap()
+                .losses
+                .len(),
+            3
+        );
+    }
     current.dates.remove(1);
     assert!(gates::review(&old, &current, today, false, &calendar).is_err());
     current.dates.push(day);
@@ -144,6 +146,20 @@ fn erased_days_require_a_date_and_calendar_does_not_cancel_exams() {
     let review = gates::review(&old, &current, today, false, &calendar).unwrap();
     assert_eq!(review.empty, old.dates[1..]);
     assert_eq!(review.losses.len(), 4);
+}
+
+#[test]
+fn lessons_on_new_dates_prevent_an_empty_tail_alert() {
+    let old = sample(1, 3);
+    let mut current = sample(1, 4);
+    let today = old.dates[0];
+    current.schedule[0].retain(|day, _| !old.dates.contains(day));
+    assert!(gates::emptied(&old, &current, today, false, &ByGroup::new()).is_empty());
+    current.schedule[0].clear();
+    assert_eq!(
+        gates::emptied(&old, &current, today, false, &ByGroup::new()),
+        vec![("Г-0".into(), today, 3)]
+    );
 }
 
 #[test]
@@ -222,12 +238,93 @@ fn merged_day_retains_source_bells_and_unread_together() {
     b.bells
         .insert(day, Map::from([(1, ["08:20".into(), "09:50".into()])]));
     b.unread.insert("g-0".into(), Days::from([(day, true)]));
-    merge::merge(&mut a, b, true);
+    merge::merge(&mut a, b, true).unwrap();
     let part = merge::retain(&a, "второй".into(), "2".into()).unwrap();
     assert_eq!(part.dates, vec![day]);
     assert_eq!(part.schedule[0][&day].len(), 3);
     assert_eq!(part.bells[&day][&1][0], "08:20");
     assert!(part.unread[0][&day]);
+}
+
+#[test]
+fn partially_filled_day_requires_one_consistent_source() {
+    let mut first = sample(2, 1);
+    let mut second = first.clone();
+    let day = first.dates[0];
+    first.schedule[0].clear();
+    first
+        .bells
+        .insert(day, Map::from([(1, ["09:00".into(), "10:30".into()])]));
+    second
+        .bells
+        .insert(day, Map::from([(1, ["08:20".into(), "09:50".into()])]));
+    second.places.insert(
+        day,
+        Place {
+            gid: Some("2".into()),
+            row: 2,
+        },
+    );
+    let mut conflict = second.clone();
+    conflict.schedule[1].get_mut(&day).unwrap()[0].room = Some("402".into());
+    assert!(merge::merge(&mut first, conflict, true).is_err());
+    merge::merge(&mut first, second, true).unwrap();
+    assert_eq!(first.places[&day].gid.as_deref(), Some("2"));
+    assert_eq!(first.bells[&day][&1][0], "08:20");
+    assert_eq!(first.schedule[0][&day].len(), 3);
+}
+
+#[test]
+fn empty_frame_does_not_replace_todays_sheet_or_hide_its_loss() {
+    let mut old = sample(2, 2);
+    let today = old.dates[1];
+    old.places.insert(
+        today,
+        Place {
+            gid: Some("2".into()),
+            row: 2,
+        },
+    );
+    let header = ",,Дисциплина Преподаватель Г-0,,,Ауд.,Дисциплина Преподаватель Г-1,,,Ауд.";
+    let mut request: Window = serde_json::from_value(serde_json::json!({
+        "today":today, "checked":"2026-12-15T00:00:00Z", "previous":old,
+        "limits":{"min_groups":2,"min_lessons":1,"min_dates":2},
+        "sheets":[{"title":"первый","gid":"1",
+            "text":format!("{header}\n14.12.2026,1,Право,,,,Право\n,9-00-10.30\n15.12.2026,1\n,9-00-10.30")}],
+        "unavailable":[{"title":"второй","gid":"2"}],
+        "accepting":false,"cleared_since":{},"calendar":{},"teacher_pairs":{}
+    })).unwrap();
+    assert!(matches!(
+        evaluate(request.clone()).decision,
+        Decision::FetchFailed { index: 0 }
+    ));
+    let mut partial = request.clone();
+    partial.sheets[0].text = partial.sheets[0]
+        .text
+        .replace("15.12.2026,1", "15.12.2026,1,Право");
+    assert!(matches!(
+        evaluate(partial).decision,
+        Decision::FetchFailed { index: 0 }
+    ));
+    request.unavailable.clear();
+    request.sheets.push(Sheet {
+        title: "второй".into(),
+        gid: Some("2".into()),
+        text: "нет заголовка".into(),
+    });
+    assert!(
+        matches!(evaluate(request.clone()).decision, Decision::Rejected {title:Some(t),..} if t == "второй")
+    );
+    request.sheets[1].text = format!("{header}\n16.12.2026,1,Право,,,,Право\n,9-00-10.30");
+    assert!(
+        matches!(evaluate(request.clone()).decision, Decision::Rejected {error,..} if error.kind=="SheetNotFound")
+    );
+    request.sheets.remove(0);
+    assert!(
+        matches!(evaluate(request.clone()).decision, Decision::Rejected {error,..} if error.kind=="SheetNotFound")
+    );
+    request.previous.as_mut().unwrap().dates.pop();
+    assert!(matches!(evaluate(request).decision, Decision::Pending));
 }
 
 #[test]

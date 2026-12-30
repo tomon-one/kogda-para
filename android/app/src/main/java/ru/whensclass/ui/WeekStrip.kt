@@ -2,6 +2,7 @@ package ru.whensclass.ui
 
 import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.ui.semantics.onClick
@@ -39,6 +40,12 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -79,7 +86,7 @@ internal fun WeekStrip(
         if (monday != pillWeek) {
             pillWeek = monday
             pill.snapTo(index.toFloat())
-        } else {
+        } else if (pill.value != index.toFloat()) {
             pill.animateTo(
                 index.toFloat(),
                 androidx.compose.animation.core.tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing),
@@ -169,20 +176,36 @@ internal fun WeekStrip(
         for (i in 0 until 7) {
             val date = week.plusDays(i.toLong())
             val on = i == marked
+            var focused by remember { mutableStateOf(false) }
             // Цвет подписи меняется вместе с ездой плашки, а не до неё.
-            val fg by androidx.compose.animation.animateColorAsState(
-                if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+            val selection by androidx.compose.animation.core.animateFloatAsState(
+                if (on) 1f else 0f,
                 androidx.compose.animation.core.tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-                label = "подпись дня",
+                label = "подписи дня",
             )
-            val nameColor by androidx.compose.animation.animateColorAsState(
-                if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                androidx.compose.animation.core.tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-                label = "день недели",
-            )
+            val colors = MaterialTheme.colorScheme
+            fun label(normal: Color) = when (selection) {
+                0f -> normal
+                1f -> colors.onPrimary
+                else -> androidx.compose.ui.graphics.lerp(normal, colors.onPrimary, selection)
+            }
+            val fg = label(colors.onSurface)
+            val nameColor = label(colors.onSurfaceVariant)
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .onFocusChanged { focused = it.isFocused }
+                    .onKeyEvent { event ->
+                        when (event.key) {
+                            Key.Enter, Key.NumPadEnter, Key.DirectionCenter, Key.Spacebar -> {
+                                if (event.type == KeyEventType.KeyUp) onPick(date)
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    .focusable(enabled = current)
+                    .then(if (focused) Modifier.border(2.dp, fg, RoundedCornerShape(10.dp)) else Modifier)
                     .semantics {
                         // Выбранный и сегодняшний — словами: цвет и точку чтец не видит.
                         contentDescription = "${WEEK_NAMES[i]}, ${date.dayOfMonth}" + if (date == today) ", сегодня" else ""

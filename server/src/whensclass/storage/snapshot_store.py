@@ -136,6 +136,8 @@ class SnapshotStore:
             try:
                 data = json.loads(path.read_text("utf-8"))
                 snapshot = _from_dict(data["snapshot"])
+                if not snapshot.groups or not snapshot.dates:
+                    raise ValueError("нет групп или дат")
                 generated = dt.datetime.fromisoformat(data["generated"])
                 snapshot.published_filling = snapshot.count_filling()
             except OSError as exc:

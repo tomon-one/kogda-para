@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlin.math.ceil
 
 // Стекло: размытый фон под полоской дней и шапкой.
 
@@ -45,9 +46,6 @@ internal class GlassSource(
     /** Где полоска на экране; null — ещё не разложена. */
     var window by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
 }
-
-/** Во сколько раз уменьшена копия, которую размывает стекло. */
-private const val GLASS_SCALE = 0.25f
 
 internal fun Modifier.glassSource(source: GlassSource, clearTop: () -> Float): Modifier =
     onGloballyPositioned { source.origin = it.positionInRoot() }
@@ -89,23 +87,28 @@ private fun androidx.compose.ui.graphics.drawscope.ContentDrawScope.drawBlurred(
     radius: Float,
     alpha: Float,
 ) {
-    if (android.os.Build.VERSION.SDK_INT < 31) return
+    if (android.os.Build.VERSION.SDK_INT < 31 || window.isEmpty) return
     // Радиус каждый раз чуть другой: иначе Android считает размытый слой прежним и при листании
     // показывает старую картинку.
     source.flip = !source.flip
-    // Размывается копия вчетверо меньше, потом растягивается.
-    val k = GLASS_SCALE
+    // Уменьшаем копию до небольшого радиуса размытия. На экране радиус остаётся прежним.
+    // Масштаб не должен меняться вместе с высотой шапки при переходе между вкладками.
+    val k = minOf(0.25f, 3.6f / radius)
+    val width = ceil(window.width * k).toInt()
+    val height = ceil(window.height * k).toInt()
     val r = radius * k + if (source.flip) 0.01f else 0f
     source.blur.alpha = alpha
     // Размытие растекается за края слоя: без обрезки под полоской оставалась бы мутная полоса шириной в радиус.
     source.blur.clip = true
     source.blur.renderEffect = androidx.compose.ui.graphics.BlurEffect(r, r, androidx.compose.ui.graphics.TileMode.Clamp)
-    source.blur.record(size = androidx.compose.ui.unit.IntSize((window.width * k).toInt().coerceAtLeast(1), (window.height * k).toInt().coerceAtLeast(1))) {
+    source.blur.record(size = androidx.compose.ui.unit.IntSize(width, height)) {
         scale(k, androidx.compose.ui.geometry.Offset.Zero) {
             translate(-window.left, -window.top) { this@drawBlurred.drawContent() }
         }
     }
-    translate(window.left, window.top) {
-        scale(1f / k, androidx.compose.ui.geometry.Offset.Zero) { drawLayer(source.blur) }
+    clipRect(window.left, window.top, window.right, window.bottom) {
+        translate(window.left, window.top) {
+            scale(1f / k, androidx.compose.ui.geometry.Offset.Zero) { drawLayer(source.blur) }
+        }
     }
 }

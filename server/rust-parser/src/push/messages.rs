@@ -59,6 +59,10 @@ pub(super) fn message(
         ""
     };
     data["t"] = json!(tag);
+    if matches!(tag, "lesson" | "digest") {
+        let (kind, id) = subject(sub);
+        data["who"] = json!(format!("{kind}:{id}"));
+    }
     let payload = json!({"web_push":8030,"notification":{"title":title,"body":body,
         "navigate":format!("{}/{site}{query}",origin()),"tag":tag,"data":data},"mutable":true});
     Job {

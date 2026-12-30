@@ -232,7 +232,7 @@ def build_index(snapshot: Snapshot) -> TeacherIndex:
                     index.names.setdefault(tid, name)
                     index.groups.setdefault(tid, set()).add(gid)
                     state = (
-                        lesson.room, lesson.url, lesson.online or bool(lesson.url),
+                        lesson.room, lesson.url, lesson.online,
                         lesson.cancelled,
                     )
                     key = (tid, day, lesson.number, state)

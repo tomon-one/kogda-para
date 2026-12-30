@@ -3,12 +3,7 @@ package ru.whensclass.ui
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,9 +20,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,16 +34,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import ru.whensclass.data.RoomUseDto
 import ru.whensclass.data.RoomsAnswer
 import ru.whensclass.data.RoomsDto
@@ -68,12 +74,26 @@ import java.time.LocalTime
 @Stable
 class RoomsMemory {
     var body by mutableStateOf<RoomsDto?>(null)
+    internal var pending by mutableIntStateOf(0)
+    internal val awaitingFirst get() = body == null && pending > 0
     // На какой запрос ответ в `body` и когда он пришёл: полежавший перечитывается.
     var loadedFor by mutableStateOf<String?>(null)
     var loadedAt by mutableLongStateOf(0L)
     var loadedRetry by mutableIntStateOf(-1)
     // ⟳ на экране: не загрузившееся — заново.
     var nudge by mutableIntStateOf(0)
+    private var attempted: String? = null
+    private var attemptedAt = 0L
+
+    // Сбой не должен порождать фоновый запрос при каждом возврате из настроек.
+    // Явное открытие и «Повторить» по-прежнему позволяют загрузить сразу.
+    internal fun beginLoad(request: String, retry: Int, visible: Boolean, now: Long): Boolean {
+        if (loadedFor == request && loadedRetry == retry && now - loadedAt in 0 until ROOMS_FRESH_MILLIS) return false
+        if (!visible && attempted == request && now - attemptedAt in 0 until ROOMS_FRESH_MILLIS) return false
+        attempted = request
+        attemptedAt = now
+        return true
+    }
 }
 
 /**
@@ -110,13 +130,17 @@ internal fun RoomsScreen(
     var missing by remember { mutableStateOf(false) }
     var answered by remember { mutableStateOf(false) }
     val request = active ?: "сегодня $today"
-    LaunchedEffect(request, retry, ScreenClock.resumes, memory.nudge) {
-        if (loadedFor == request && loadedRetry == retry &&
-            System.currentTimeMillis() - loadedAt in 0 until ROOMS_FRESH_MILLIS
-        ) return@LaunchedEffect
+    suspend fun refresh(opened: Boolean) {
+        if (!memory.beginLoad(request, retry, opened, System.currentTimeMillis())) return
         failed = false
         missing = false
-        val answer = load(active)
+        // При смене запроса отмена предыдущего может завершиться уже после начала следующего.
+        memory.pending++
+        val answer = try {
+            load(active)
+        } finally {
+            memory.pending--
+        }
         val got = answer.body
         answered = answer.answered
         when {
@@ -131,9 +155,20 @@ internal fun RoomsScreen(
         }
     }
 
+    // Вход во время предзагрузки не отменяет запрос. Когда он завершится, проверим кэш.
+    val visible by LocalTabActive.current
+    LaunchedEffect(request, retry, ScreenClock.resumes, memory.nudge, unsupported) {
+        var first = true
+        snapshotFlow { visible }.collect { opened ->
+            if (opened || first && active == null && !unsupported) refresh(opened)
+            first = false
+        }
+    }
+
     val shown = body
     val ready = shown != null && loadedFor == request
     if (shown == null) {
+        if (!visible) return
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Status(failed, missing, active == null, answered, unsupported) { retry++ }
         }
@@ -146,7 +181,7 @@ internal fun RoomsScreen(
     // включительно, иначе вкладки расходились бы на звонке.
     val moment = LocalDateTime.of(today, now)
     // Поздно вечером сегодняшние пары кончились — сразу к следующему дню, с первой пары.
-    if (ready && active == null && shown.date == today.toString() && days.size > 1 && openingDay(shown.bells, moment) != today) {
+    if (ready && active == null && shown.date == today.toString() && days.size > 1 && openingDay(shown.bells, moment) != today && visible) {
         LaunchedEffect(Unit) { choose(days[1], 0) }
     }
     // Сегодня — идущая или следующая пара, иначе первая.
@@ -171,7 +206,45 @@ internal fun RoomsScreen(
     // Кнопка горит у дня на экране, а пока выбранный грузится или не пришёл — у него.
     val selected = if (ready) shown.date else active ?: shown.date
 
-    LazyColumn(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
+    val list = rememberLazyListState()
+    // Не собираем обе строки кнопок и первый корпус в кадре перехода на вкладку.
+    // При восстановлении прокрутки все ключи нужны списку сразу.
+    val lastSection = 1 + ROOM_PARTS.size
+    var section by remember {
+        val atStart = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0
+        mutableIntStateOf(if (atStart) 0 else lastSection)
+    }
+    val measured = remember { MutableStateFlow(-1) }
+    // Размещаем кнопки за экраном в отдельном кадре. Иначе при раннем входе
+    // приходится впервые размещать и кнопки, и уже добавленные этажи.
+    var placeList by remember { mutableStateOf(false) }
+    LaunchedEffect(measured) {
+        measured.first { it >= 1 }
+        withFrameNanos { }
+        placeList = true
+    }
+    LaunchedEffect(ready) {
+        if (!ready) return@LaunchedEffect
+        while (section < lastSection) {
+            // Во время прокрутки TabPages пропускает скрытые вкладки. Не копим шаги к её концу.
+            measured.first { it >= section }
+            if (!visible) delay(32)
+            // Если вкладку успели открыть, оставляем кадр анимации до добавления кабинетов.
+            if (visible) withFrameNanos { }
+            // Между кадрами касание может вызвать замер списка прямо в обработчике ввода.
+            withFrameNanos { section++ }
+        }
+    }
+    // Корпус занимает одну строку LazyColumn. Замер даже части её высоты собирал сразу все кабинеты.
+    val staged = Modifier.layout { child, bounds ->
+        val part = section
+        val content = child.measure(bounds)
+        measured.value = part
+        layout(content.width, content.height) {
+            if (placeList || visible) content.place(0, 0)
+        }
+    }
+    LazyColumn(state = list, modifier = staged, contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
         item(key = "дни") {
             ChipsLabel("День")
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().selectableGroup()) {
@@ -189,6 +262,7 @@ internal fun RoomsScreen(
         if (!ready) {
             item(key = "статус") { Status(failed, missing, active == null, answered, unsupported) { retry++ } }
         } else {
+        if (section == 0) return@LazyColumn
         item(key = "пары") {
             ChipsLabel("Пара")
             // Номера пар делят строку поровну: семь кнопок не переносятся и на узком экране.
@@ -205,19 +279,17 @@ internal fun RoomsScreen(
                 modifier = Modifier.padding(start = 4.dp, top = 2.dp),
             )
         }
+        if (section < 2) return@LazyColumn
         shown.buildings.forEach { building ->
-            item(key = "корпус:" + building.name) {
-                val free = building.rooms.filter { it.room !in busy }
-                // Сменили день или пару — кабинеты въезжают: видно, что список другой; прежний гаснет за 90 мс.
-                @Suppress("UnusedContentLambdaTargetStateParameter")
-                AnimatedContent(
-                    targetState = shown.date to chosen,
-                    transitionSpec = {
-                        (fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 12 }) togetherWith fadeOut(tween(90))
-                    },
-                    label = "кабинеты",
-                ) { _ ->
-                Card {
+            item(key = "корпус:${shown.date}:$chosen:${building.name}") {
+                val free = remember(building, busy) {
+                    building.rooms.filter { it.room !in busy }.sortedBy { it.floor }
+                }
+                // При смене дня или пары старые кабинеты гаснут быстрее, чем появляются новые.
+                CardFrame(
+                    Modifier.fillMaxWidth().padding(top = 8.dp)
+                        .animateItem(fadeInSpec = tween(220), fadeOutSpec = tween(90)),
+                ) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Text(building.name, fontWeight = FontWeight.SemiBold)
                         // Из тех, где по таблице бывают пары: других кабинетов колледжа в ней нет (пояснение внизу).
@@ -235,9 +307,21 @@ internal fun RoomsScreen(
                                 modifier = Modifier.padding(top = 6.dp),
                             )
                         }
-                        val byFloor = free.groupBy { it.floor }.toSortedMap()
+                        // На одном этаже может быть больше половины кабинетов. Добавляем их
+                        // по порядку, а счётчик и ширина подписей сразу за весь корпус.
+                        val byFloor = remember(free, section) {
+                            val total = ROOM_PARTS.last()
+                            val count = (free.size * ROOM_PARTS[section - 2] + total - 1) / total
+                            free.subList(0, count).groupBy { it.floor }
+                        }
+                        // Десятки свободных кабинетов используют один стиль и фон на весь корпус.
+                        val green = MaterialTheme.colorScheme.online
+                        val style = MaterialTheme.typography.bodyMedium.copy(color = green, fontWeight = FontWeight.SemiBold)
+                        val chip = Modifier.drawBehind {
+                            drawRoundRect(green.copy(alpha = 0.14f), cornerRadius = CornerRadius(10.dp.toPx()))
+                        }.padding(horizontal = 8.dp, vertical = 3.dp)
                         // Этажа не знает ни один кабинет корпуса (Вход 2) — без пустой колонки подписей.
-                        val floors = byFloor.keys.any { it.isNotEmpty() }
+                        val floors = free.any { it.floor.isNotEmpty() }
                         byFloor.forEach { (floor, rooms) ->
                             Row(Modifier.padding(top = 6.dp)) {
                                 // В одну строку и шире при крупном шрифте: «эта / ж» не читается.
@@ -250,14 +334,14 @@ internal fun RoomsScreen(
                                     modifier = Modifier.widthIn(min = 48.dp).padding(top = 4.dp, end = 4.dp),
                                 )
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    rooms.forEach { RoomChip(it.room.removePrefix("Восход ")) }
+                                    rooms.forEach { BasicText(it.room.removePrefix("Восход "), modifier = chip, style = style) }
                                 }
                             }
                         }
                     }
                 }
-                }
             }
+            if (section < lastSection) return@LazyColumn
         }
         if (clashes.isNotEmpty()) {
             item(key = "накладки") {
@@ -268,6 +352,7 @@ internal fun RoomsScreen(
                 Card { clashes.forEachIndexed { i, c -> if (i > 0) CardDivider(); Uses(place(c.room), c.lessons) } }
             }
         }
+        if (section < lastSection) return@LazyColumn
         if (busy.isNotEmpty()) {
             item(key = "заняты") {
                 var open by rememberSaveable { mutableStateOf(false) }
@@ -304,7 +389,14 @@ private fun Status(failed: Boolean, missing: Boolean, today: Boolean, answered: 
             "Колледж ещё не выложил расписание.",
         )
         failed -> ExplanationContent("Аудитории не загрузились", failureText(answered, unsupported), onRetry = retry)
-        else -> Loading()
+        // При быстром ответе создание и первая отрисовка крутилки задерживают сами кабинеты.
+        else -> Text(
+            "Загрузка аудиторий…",
+            modifier = Modifier.fillMaxWidth().padding(32.dp)
+                .semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate },
+            textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -313,6 +405,9 @@ private const val ROOMS_FRESH_MILLIS = 5 * 60 * 1000L
 
 /** Сколько дней показывать: сегодня, завтра и следующий учебный — дальше колледж всё равно переставит. */
 private const val DAYS_SHOWN = 3
+// В первом кадре строится ещё и карточка корпуса, в последнем — занятые кабинеты
+// и пояснение. Оставляем на эти кадры вдвое меньше номеров, чем на промежуточные.
+private val ROOM_PARTS = intArrayOf(1, 3, 5, 6)
 
 @Composable
 private fun Note(text: String) = Text(
@@ -333,18 +428,6 @@ private fun Section(text: String) = Text(
 @Composable
 private fun Card(content: @Composable () -> Unit) =
     CardFrame(Modifier.fillMaxWidth().padding(top = 8.dp)) { Column { content() } }
-
-@Composable
-private fun RoomChip(room: String) = Text(
-    room,
-    style = MaterialTheme.typography.bodyMedium,
-    fontWeight = FontWeight.SemiBold,
-    // Свободный кабинет — зелёным: красный читался как «занято».
-    color = MaterialTheme.colorScheme.online,
-    modifier = Modifier
-        .background(MaterialTheme.colorScheme.online.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
-        .padding(horizontal = 8.dp, vertical = 3.dp),
-)
 
 /** Кабинет и кто в нём: каждая пара — своей строкой (группа, предмет, преподаватель). */
 @Composable
@@ -374,17 +457,20 @@ private fun RowScope.RoomChoice(label: String, selected: Boolean, running: Boole
         selected -> Modifier
         else -> Modifier.border(1.dp, colors.outlineVariant, shape)
     }
-    Text(
-        label, maxLines = 1, textAlign = TextAlign.Center,
-        style = MaterialTheme.typography.labelLarge,
-        color = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
-        fontWeight = if (running) FontWeight.Bold else null,
+    val base = MaterialTheme.typography.labelLarge
+    BasicText(
+        label, maxLines = 1,
+        style = base.copy(
+            textAlign = TextAlign.Center,
+            color = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
+            fontWeight = if (running) FontWeight.Bold else base.fontWeight,
+        ),
         // Крупный шрифт — надпись мельчает, а не обрезается до «Сегод» (FIT, как у кнопок).
         autoSize = if (label.length > 1) FIT else null,
         modifier = Modifier.weight(1f)
             .selectable(selected, role = Role.RadioButton, onClick = onClick)
             .padding(vertical = 8.dp)
-            .background(if (selected) colors.secondaryContainer else Color.Transparent, shape)
+            .then(if (selected) Modifier.background(colors.secondaryContainer, shape) else Modifier)
             .then(border)
             .heightIn(min = 32.dp).wrapContentHeight().padding(horizontal = 8.dp),
     )

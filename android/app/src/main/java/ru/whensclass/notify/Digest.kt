@@ -51,9 +51,16 @@ object Digest {
             Notifications.digestGone(app)
             return
         }
-        // Группы нет в таблице — о прежнем снимке сводку не шлём.
-        if (store.widgetState().gone) return
-        val at = nextEvening(collegeNow(), minutes)
+        val state = store.widgetState()
+        if (state.gone) {
+            Notifications.digestGone(app)
+            return
+        }
+        val now = collegeNow()
+        Notifications.checkDigest(app) { day ->
+            state.schedule?.let { message(it, day, state.subjects, now) }
+        }
+        val at = nextEvening(now, minutes)
         // День, о котором сводка, едет вместе с будильником: опоздавший (неточный будильник,
         // Doze, полночь) не станет считать «завтра» от своего часа срабатывания.
         val day = at.toLocalDate().plusDays(1).toString()
@@ -131,6 +138,11 @@ object Digest {
         val day = asked ?: now.toLocalDate().plusDays(1)
         return day.takeIf { !it.isBefore(now.toLocalDate()) }
     }
+
+    internal fun message(schedule: ScheduleDto, day: LocalDate, names: SubjectNames, now: LocalDateTime) =
+        digestDay(day, now)?.let {
+            digestText(schedule, it, names, if (it == now.toLocalDate()) "Сегодня" else "Завтра")
+        }
 }
 
 /** Показывает сводку и ставит будильник на следующий вечер. */
@@ -146,10 +158,9 @@ class DigestReceiver : BroadcastReceiver() {
                 val now = collegeNow()
                 // День едет с будильником: свои часы приёмника после полуночи врут (см. digestDay).
                 val tomorrow = Digest.digestDay(Digest.dayOf(intent), now)
-                if (tomorrow != null && schedule != null && !state.gone) {
-                    val word = if (tomorrow == now.toLocalDate()) "Сегодня" else "Завтра"
-                    Digest.digestText(schedule, tomorrow, state.subjects, word)?.let { (title, text) ->
-                        Notifications.digest(app, title, text, tomorrow.toString())
+                if (tomorrow != null && schedule != null && !state.gone && store.digestMinutes() > 0) {
+                    Digest.message(schedule, tomorrow, state.subjects, now)?.let { (title, text) ->
+                        Notifications.digest(app, title, text, tomorrow)
                     }
                 }
             } finally {

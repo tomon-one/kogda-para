@@ -165,7 +165,10 @@ export function currentLessonNumber(bells, day, now) {
  */
 export function teacherNow(schedule, now) {
   var day = (schedule.days || []).find(function (d) { return d.d === now.date; });
-  if (!day) return 'Сегодня пар нет';
+  if (!day) {
+    var cov = schedule.cov || [];
+    return cov.length === 2 && cov[0] <= now.date && now.date <= cov[1] ? 'Сегодня пар нет' : null;
+  }
   // Что в этот день, служба не знает: «свободен» было бы выдумкой.
   if (day.un) return null;
   if (day.absent) return 'Сегодня выходной';
@@ -189,25 +192,22 @@ export function teacherNow(schedule, now) {
   }
 
   var next = null, previous = null;
-  lessons.forEach(function (l) {
-    var range = bells[String(l.n)] || [];
-    var start = parseTime(range[0]);
-    if (start == null) return;
-    if (start > now.sec && (!next || start < next.start)) next = { start: start, from: range[0] };
-    var end = parseTime(range[1]);
-    if (end != null && end <= now.sec && (!previous || end > previous.end)) previous = { end: end, to: range[1] };
-  });
+  for (var i = 0; i < lessons.length; i++) {
+    var times = bells[String(lessons[i].n)] || [];
+    var start = parseTime(times[0]), end = parseTime(times[1]);
+    if (start == null || end == null || end <= start) return null;
+    if (start > now.sec && (!next || start < next.start)) next = { start: start, from: times[0] };
+    if (end <= now.sec && (!previous || end > previous.end)) previous = { end: end, to: times[1] };
+  }
   if (!next) return 'На сегодня пар больше нет';
   return previous ? 'Свободен с ' + previous.to + ' до ' + next.from : 'Свободен до ' + next.from;
 }
 
 /** Место пары: «онлайн», «каб. 214»; у блока в двух кабинетах — через запятую. */
 function placeOf(lessons) {
-  var online = lessons.find(isOnline);
-  if (online) return onlineLabel(online);
   var rooms = [];
   lessons.forEach(function (l) {
-    var room = roomLabel(l.r);
+    var room = isOnline(l) ? onlineLabel(l) : roomLabel(l.r);
     if (room && rooms.indexOf(room) < 0) rooms.push(room);
   });
   return rooms.join(', ') || null;
@@ -481,7 +481,8 @@ export function cleanSchedule(body) {
       copyNames(day, clean, 'ug');
       copyNames(day, clean, 'uk');
     }
-    (Array.isArray(day.l) ? day.l : []).forEach(function (l) {
+    if (day.l !== undefined && !Array.isArray(day.l)) throw new Error('Вместо списка занятий пришло другое значение');
+    (day.l || []).forEach(function (l) {
       if (!l || typeof l.n !== 'number') return;
       var lesson = { n: l.n, s: text(l.s) || 'Занятие' };
       ['k', 'r', 'u', 'c', 'gr', 'col', 'sn'].forEach(function (key) {

@@ -132,7 +132,7 @@ class RetakesSource:
         self._network_since = None
         alerts.forget("retakes")
         # Все даты листа прошли — пересдачи закончились, хоть лист и висит в книге.
-        if parsed.last is not None and parsed.last < now.date():
+        if (not parsed.rows and not parsed.redirects) or (parsed.last is not None and parsed.last < now.date()):
             self._put({"title": None, "sheet": None, "rows": [], "redirects": []})
             return
         index = self.teachers()

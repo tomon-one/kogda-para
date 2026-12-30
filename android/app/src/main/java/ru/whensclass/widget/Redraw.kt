@@ -8,6 +8,38 @@ import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.state.PreferencesGlanceStateDefinition
 import java.time.LocalDateTime
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import ru.whensclass.AppContainer
+
+/** Glance строит RemoteViews в потоке экрана. Пока рабочий стол закрыт, достаточно последнего снимка. */
+internal class WidgetUpdates {
+    private val covered = MutableStateFlow(false)
+    private var pending = false
+
+    @Synchronized
+    fun deferRedraw(): Boolean {
+        if (!covered.value) return false
+        pending = true
+        return true
+    }
+
+    /** Проверяем отложенный тик под той же блокировкой, что и запрос из фоновой задачи. */
+    @Synchronized
+    fun cover(value: Boolean): Boolean {
+        covered.value = value
+        if (value || !pending) return false
+        pending = false
+        return true
+    }
+
+    fun <T : Any> visible(states: Flow<T>): Flow<T> =
+        states.combine(covered) { state, hidden -> state.takeUnless { hidden } }
+            .filterNotNull().distinctUntilChanged()
+}
 
 /**
  * Перерисовать все виджеты так, чтобы корень перекомпоновался и в живой сессии. updateAll при живой
@@ -16,6 +48,7 @@ import java.time.LocalDateTime
  * виджета пишется новый [ScheduleWidget.KEY_TICK], а корень читает его через [moment].
  */
 suspend fun redrawWidgets(context: Context) {
+    if (AppContainer.store(context).widgetUpdates.deferRedraw()) return
     val tick = System.currentTimeMillis()
     listOf(
         ScheduleWidget() to ScheduleWidgetReceiver::class.java,

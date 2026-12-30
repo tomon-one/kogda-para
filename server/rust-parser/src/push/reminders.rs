@@ -1,6 +1,6 @@
 use super::{
     Day, Lesson, Payload,
-    messages::{Job, message},
+    messages::{Job, day_label, message},
 };
 use crate::{
     Date, Map, Set,
@@ -264,7 +264,7 @@ fn rewrite(
     Some(job)
 }
 
-fn digest(sub: &Value, payload: &Payload, day: Date, today: Date) -> Option<Job> {
+fn digest(sub: &Value, payload: &Payload, day: Date) -> Option<Job> {
     let d = payload
         .days
         .iter()
@@ -276,12 +276,8 @@ fn digest(sub: &Value, payload: &Payload, day: Date, today: Date) -> Option<Job>
     };
     let start = |l: &Lesson| bells.get(&l.n).map(|range| range[0].as_str());
     let first = active(d).min_by_key(|l| (start(l).unwrap_or("99:99"), l.n))?;
-    let when = if day == today {
-        "Сегодня"
-    } else {
-        "Завтра"
-    };
-    let title = format!("{when} к {}-й паре", first.n);
+    // Сводка может прийти или остаться в шторке после полуночи.
+    let title = format!("{} · к {}-й паре", day_label(day), first.n);
     let subject = if first.sn.is_empty() {
         &first.s
     } else {
@@ -303,7 +299,7 @@ fn digest(sub: &Value, payload: &Payload, day: Date, today: Date) -> Option<Job>
         "digest",
         &title,
         &body,
-        json!({"day":day}),
+        json!({"day":day,"n":first.n}),
         "",
         12 * 3600,
     ))
@@ -423,7 +419,7 @@ impl Reminders {
                     && at <= now
                     && day.weekday() != Weekday::Sun
                     && !self.digests.marks.contains(&key)
-                    && let Some(job) = digest(sub, payload, day, today)
+                    && let Some(job) = digest(sub, payload, day)
                 {
                     jobs.push(job);
                     self.digests.marks.insert(key);

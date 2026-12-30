@@ -79,8 +79,32 @@ class TeacherNowTest {
     fun `пустой или непрочитанный день — без выдумок`() {
         assertEquals("Сегодня пар нет", teacherNow(schedule(emptyList()), at(9, 30)))
         assertNull(teacherNow(schedule(unread = "missing"), at(9, 30)))
-        // Дня нет в ответе — тоже «пар нет», а не свободен.
-        assertEquals("Сегодня пар нет", teacherNow(schedule(), at(9, 30).plusDays(1)))
+    }
+
+    @Test
+    fun `пропуск даты означает отсутствие пар только внутри опубликованного периода`() {
+        val covered = schedule().copy(coverage = listOf("2026-11-16", "2026-11-17"))
+        val tomorrow = at(9, 30).plusDays(1)
+        assertEquals("Сегодня пар нет", teacherNow(covered, tomorrow))
+        assertNull(teacherNow(covered, tomorrow.plusDays(1)))
+        assertNull(teacherNow(schedule(), tomorrow))
+    }
+
+    @Test
+    fun `пара без времени не означает свободный остаток дня`() {
+        val source = schedule(listOf(lesson(1), lesson(3)))
+        val short = source.copy(days = listOf(source.days.single().copy(ownBells = bells - "3")))
+        assertNull(teacherNow(short, at(11)))
+        assertEquals(teacherNow(source, at(9)), teacherNow(short, at(9)))
+    }
+
+    @Test
+    fun `смешанная пара сохраняет все места без повторов`() {
+        val remote = lesson(1, room = "55", online = 1).copy(groups = "ИСП-924/2")
+        assertEquals(
+            "Сейчас 1-я пара, каб. 214, онлайн · 55, ИСП-924/1, ИСП-924/2, до 10:30",
+            teacherNow(schedule(listOf(lesson(1), remote, remote)), at(9, 30)),
+        )
     }
 
     @Test

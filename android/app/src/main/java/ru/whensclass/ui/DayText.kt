@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.size
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.temporal.ChronoUnit
+import ru.whensclass.data.DAYS
 import ru.whensclass.data.DayDto
 import ru.whensclass.data.DayState
 import ru.whensclass.data.LessonDto
@@ -55,6 +57,7 @@ internal fun daysWithGaps(schedule: ScheduleDto): List<DayDto> {
     val known = present.mapNotNull { runCatching { LocalDate.parse(it.date) }.getOrNull() }
     val from = known.minOrNull() ?: return present
     val to = known.maxOrNull() ?: return present
+    if (ChronoUnit.DAYS.between(from, to) >= DAYS) return present
 
     val have = present.associateBy { it.date }
     val out = mutableListOf<DayDto>()

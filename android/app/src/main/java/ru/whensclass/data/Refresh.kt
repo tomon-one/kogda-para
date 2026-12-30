@@ -1,5 +1,7 @@
 package ru.whensclass.data
 
+import java.time.Instant
+import java.time.format.DateTimeParseException
 import kotlinx.coroutines.flow.first
 
 /**
@@ -29,6 +31,17 @@ internal suspend fun <T : Any> writeIfStillAsked(
     current: suspend () -> Subject,
     write: suspend () -> T,
 ): T? = if (current() == asked) write() else null
+
+/** Резерв может включиться между запросами состояния и пар. Сверяем время самого снимка. */
+internal fun ScheduleDto.isRollback(previous: ScheduleDto?, meta: MetaDto?): Boolean {
+    if (previous == null || generatedAt == previous.generatedAt) return false
+    if (meta?.health == "ok" && meta.generatedAt == generatedAt) return false
+    return try {
+        Instant.parse(generatedAt).isBefore(Instant.parse(previous.generatedAt))
+    } catch (_: DateTimeParseException) {
+        false
+    }
+}
 
 /**
  * Тихие часы по времени колледжа: с 22:00 до 7:00 об изменениях не сообщаем — копим и присылаем
@@ -61,6 +74,10 @@ internal fun mergeChanges(
 
 /** Больше строк шторка всё равно не покажет развёрнутой. */
 internal const val MAX_CHANGE_LINES = 8
+
+// WorkManager может дождаться сети намного позже запуска. Тогда нужна новая проверка.
+internal fun widgetCheckCovered(requested: Long, checked: Long, now: Long): Boolean =
+    requested > 0 && checked >= requested && now - checked in 0L..10_000L
 
 /** Что случилось при обновлении — приложению есть что показать, виджету нет. */
 sealed interface RefreshResult {

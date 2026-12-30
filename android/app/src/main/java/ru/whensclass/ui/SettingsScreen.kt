@@ -106,9 +106,6 @@ fun SettingsScreen(
     /** «Стекло»: свет за экраном и прозрачные поверхности. */
     glow: Boolean = false,
     onGlow: (Boolean) -> Unit = {},
-    /** «Vice» — временная тема заката. Пока она работает, «Стекло» не применяется. */
-    vice: Boolean = false,
-    onVice: (Boolean) -> Unit = {},
     rowStays: Boolean = false,
     onRowStays: (Boolean) -> Unit = {},
     /** Компактный вид: null — не выбирали, решает ширина экрана. */
@@ -338,7 +335,6 @@ fun SettingsScreen(
                                     selected = theme,
                                     onPick = onTheme,
                                 )
-                                if (viceOffered(ru.whensclass.widget.collegeToday())) ViceToggle(vice, onVice)
                                 GlassToggle(glow, onGlow)
                                 LauncherIconPicker()
                                 SwitchRow(
@@ -385,7 +381,7 @@ private fun ThemePreviewCheck() {
 @Composable
 private fun GlassToggle(on: Boolean, onChange: (Boolean) -> Unit) {
     val dark = MaterialTheme.colorScheme.isDark
-    ThemeToggle(on, onChange, "Почти как Liquid Glass на iPhone.", preview = {
+    val preview: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit = {
         val glass = if (dark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.75f)
         glowBackdrop(dark)
         val side = 6.dp.toPx()
@@ -398,49 +394,7 @@ private fun GlassToggle(on: Boolean, onChange: (Boolean) -> Unit) {
                 cornerRadius = corner,
             )
         }
-    }) {
-        Text("Стекло", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
     }
-}
-
-@Composable
-private fun ViceToggle(on: Boolean, onChange: (Boolean) -> Unit) {
-    ThemeToggle(on, onChange, "Тёплый свет города, где не бывает зимы.", preview = {
-        drawRect(
-            androidx.compose.ui.graphics.Brush.linearGradient(
-                VICE_SUNSET,
-                start = androidx.compose.ui.geometry.Offset.Zero,
-                end = androidx.compose.ui.geometry.Offset(size.width, size.height),
-            ),
-        )
-    }) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Vice", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-            Text(
-                "до 1 января",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ThemeToggle(
-    on: Boolean,
-    onChange: (Boolean) -> Unit,
-    description: String,
-    preview: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit,
-    title: @Composable () -> Unit,
-) {
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
     val tight = scaledWidth() < GLASS_PREVIEW_MIN_DP
     Row(
@@ -464,8 +418,8 @@ private fun ThemeToggle(
             Spacer(Modifier.width(12.dp))
         }
         Column(Modifier.weight(1f)) {
-            title()
-            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Стекло", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Text("Почти как Liquid Glass на iPhone.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(8.dp))
         MinimalSwitch(checked = on)

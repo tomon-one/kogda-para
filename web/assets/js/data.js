@@ -17,9 +17,9 @@ import { renderSoon, redrawChecked, redrawRefresh } from './render.js';
 var LISTS_FRESH_MS = 12 * 3600 * 1000;
 var listsLoading = false;
 
-function emptyList(list) {
-  return !list || !list.length;
-}
+// Сеть может вернуться раньше, чем оборвётся прежний запрос. Несколько
+// обновлений за это время дают один повтор, только если раздел ещё открыт.
+var sectionRefresh = 0;
 
 /**
  * Списки групп и преподавателей: сохранённые — сразу; за свежими — если
@@ -34,6 +34,7 @@ export function loadLists(force) {
   var old = Date.now() - (store.get('listsAt') || 0) > LISTS_FRESH_MS;
   if (listsLoading || (!force && !old && cachedGroups.length && cachedTeachers.length)) return;
   listsLoading = true;
+  var refreshAtStart = sectionRefresh;
   if (!cachedGroups.length || !cachedTeachers.length) {
     if (!cachedGroups.length) state.groups = null;
     if (!cachedTeachers.length) state.teachers = null;
@@ -47,6 +48,8 @@ export function loadLists(force) {
     if (fresh[0].list && fresh[1].list) {
       store.set('listsAt', Date.now());
       repo.followRenamedPins(fresh[1].list);
+    } else if (refreshAtStart !== sectionRefresh && !state.listsBusy && routeNeedsLists(app.route)) {
+      loadLists(true);
     }
     if (routeNeedsLists(app.route)) renderSoon();
   });
@@ -92,6 +95,7 @@ function loadSection(name, force, date) {
   var started = Date.now();
   if (!force && have && started - mark.at < lifetime) return;
   mark.loading = true;
+  var refreshAtStart = sectionRefresh;
   if (force && have === 'failed') {
     target[field] = null;
     renderSoon();
@@ -117,6 +121,12 @@ function loadSection(name, force, date) {
     finish(body);
   }).catch(function (error) {
     setTimeout(function () {
+      if (refreshAtStart !== sectionRefresh && error instanceof api.NetError &&
+          app.route.kind === name && (!date || date === roomDay())) {
+        mark.loading = false;
+        loadSection(name, true, date);
+        return;
+      }
       // При временном сбое оставляем уже показанный график.
       var missing = date && error instanceof api.HttpError && error.status === 404;
       if (missing) delete state.failedBy[key];
@@ -139,6 +149,7 @@ function roomDay() {
 
 /** После восстановления связи не выдерживаем паузу в открытом разделе. */
 export function refreshOpenSection(force) {
+  sectionRefresh++;
   var route = app.route;
   if (route.id && state.other && (force || state.other.failed)) loadOther(route.kind, route.id, true);
   if (route.kind === 'rooms') {
@@ -147,7 +158,7 @@ export function refreshOpenSection(force) {
   }
   if (route.kind === 'exams' && (force || state.failedBy.exams)) loadExams(true);
   if (route.kind === 'retakes' && (force || state.failedBy.retakes)) loadRetakes(true);
-  if (routeNeedsLists(route) && (emptyList(state.groups) || emptyList(state.teachers))) loadLists(true);
+  if (routeNeedsLists(route)) loadLists(force && !route.id && (route.kind === 'groups' || route.kind === 'teachers'));
 }
 
 var otherTicket = 0;
@@ -165,6 +176,7 @@ export function loadOther(kind, id, force) {
   var prev = other && other.kind === kind && other.id === id && other.schedule ? other : null;
   // Номер запроса: поздний ответ прежнего не затирает свежий.
   var ticket = ++otherTicket;
+  var refreshAtStart = sectionRefresh;
   state.other = { kind: kind, id: id, loading: !prev, pending: true, schedule: prev && prev.schedule, at: prev && prev.at, ticket: ticket };
   repo.otherSchedule(kind, id).then(function (r) {
     if (!state.other || state.other.ticket !== ticket) return;
@@ -176,7 +188,9 @@ export function loadOther(kind, id, force) {
     } else {
       state.other = { kind: kind, id: id, loading: false, schedule: prev.schedule, at: prev.at, failed: true, ticket: ticket };
     }
-    if (app.route.kind === kind && app.route.id === id) renderSoon();
+    if (app.route.kind !== kind || app.route.id !== id) return;
+    if (refreshAtStart !== sectionRefresh && state.other.failed && !r.answered) loadOther(kind, id, true);
+    else renderSoon();
   });
 }
 

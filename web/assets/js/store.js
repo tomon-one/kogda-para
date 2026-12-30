@@ -8,12 +8,11 @@ export var CHANNEL = typeof location !== 'undefined' && /^\/tested(\/|$)/.test(l
   ? 'tested' : 'main';
 var PREFIX = CHANNEL === 'tested' ? 'wct:' : 'wc:';
 
-var memory = {};
+var memory = Object.create(null);
 var storage = null;
 try {
-  var probe = PREFIX + 'probe';
-  localStorage.setItem(probe, '1');
-  localStorage.removeItem(probe);
+  // При полной квоте прежние выбор и расписание всё ещё доступны для чтения.
+  localStorage.getItem(PREFIX + 'role');
   storage = localStorage;
 } catch (e) {
   storage = null;
@@ -23,11 +22,28 @@ export function persistent() {
   return storage !== null;
 }
 
+export function scheduleChanged(event) {
+  if (!storage || event.storageArea !== storage) return false;
+  if (event.key === null) return true;
+  return event.key.indexOf(PREFIX) === 0 &&
+    ['role', 'group', 'teacher', 'schedule', 'extras', 'extraSchedules'].indexOf(event.key.slice(PREFIX.length)) >= 0;
+}
+
 /** Значение строкой, как лежит: по ней сверяют, не изменилось ли, без разбора. */
 export function raw(key) {
-  if (memory.hasOwnProperty(key)) return memory[key];
-  if (!storage) return null;
-  try { return storage.getItem(PREFIX + key); } catch (e) { return null; }
+  var stored = null;
+  if (storage) {
+    try { stored = storage.getItem(PREFIX + key); } catch (e) {
+      return memory[key] ? memory[key].value : null;
+    }
+  }
+  // Пока места не было, снимок жил только во вкладке. Новая запись из
+  // соседней вкладки должна заменить его и здесь.
+  if (memory[key]) {
+    if (stored === memory[key].previous) return memory[key].value;
+    delete memory[key];
+  }
+  return stored;
 }
 
 export function get(key) {
@@ -44,18 +60,21 @@ export function set(key, value) {
       storage.setItem(PREFIX + key, raw);
       delete memory[key];
       return;
-    } catch (e) {
-      // Переполнено или запрещено — держим в памяти, а прежнее значение убираем:
-      // после перезагрузки старый снимок рядом с новым gen считался бы свежим.
-      try { storage.removeItem(PREFIX + key); } catch (e2) { /* ничего */ }
-    }
+    } catch (e) { /* переполнено или запрещено */ }
   }
-  memory[key] = raw;
+  keepInMemory(key, raw);
 }
 
 export function remove(key) {
+  keepInMemory(key, null);
+}
+
+function keepInMemory(key, value) {
   delete memory[key];
+  var previous = null;
   if (storage) {
-    try { storage.removeItem(PREFIX + key); } catch (e) { /* ничего */ }
+    // Если браузер запретил и удаление, не возвращать прежнее значение.
+    try { storage.removeItem(PREFIX + key); } catch (e) { previous = raw(key); }
   }
+  if (value !== null || previous !== null) memory[key] = { value: value, previous: previous };
 }

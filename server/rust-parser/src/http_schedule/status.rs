@@ -21,11 +21,36 @@ struct Refresh {
     error: Option<String>,
 }
 
-pub(super) fn live(config: &Config, calendar: &Calendar, loaded: bool) -> (State, Option<String>) {
+// Отдельный список до первой публикации расписания. Неполный снимок здесь недопустим.
+#[derive(Deserialize)]
+struct DirectoryOnly {
+    generated: DateTime<Utc>,
+    snapshot: GroupList,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupList {
+    groups: Vec<GroupEntry>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct GroupEntry {
+    id: String,
+    name: String,
+}
+
+pub(super) fn live(
+    config: &Config,
+    calendar: &Calendar,
+    loaded: bool,
+    backup: bool,
+) -> (State, Option<String>) {
     let dir = &config.directory;
     let refresh: Option<Refresh> = read(dir, "refresh-status.json");
     let mut refresh = refresh.unwrap_or_else(|| {
         let failure = read::<Value>(dir, "failing.json").unwrap_or_default();
+        let disk_error = dir.join("refresh-status.failed").exists();
         let since = failure["since"]
             .as_str()
             .and_then(|s| s.parse::<DateTime<Utc>>().ok())
@@ -33,7 +58,7 @@ pub(super) fn live(config: &Config, calendar: &Calendar, loaded: bool) -> (State
         Refresh {
             status: if !loaded {
                 "empty"
-            } else if since.is_some() {
+            } else if since.is_some() || disk_error {
                 "stale"
             } else {
                 "ok"
@@ -41,9 +66,26 @@ pub(super) fn live(config: &Config, calendar: &Calendar, loaded: bool) -> (State
             .into(),
             checked: None,
             since,
-            error: failure["error"].as_str().map(str::to_owned),
+            error: failure["error"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| disk_error.then(|| "Не удалось записать состояние обновления.".into())),
         }
     });
+    if loaded && backup {
+        refresh.status = "stale".into();
+        refresh.error.get_or_insert_with(|| {
+            "Основной снимок недоступен. Показана сохранённая копия.".into()
+        });
+    } else if refresh.status == "ok"
+        && refresh
+            .since
+            .as_deref()
+            .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+            .is_some_and(|t| DateTime::<Utc>::from(SystemTime::now()) - t >= Duration::minutes(30))
+    {
+        refresh.status = "stale".into();
+    }
     if refresh.status == "stale" && refresh.error.is_none() {
         // До первого обновления после замены службы причина есть только в failing.json.
         refresh.error =
@@ -232,9 +274,9 @@ impl Schedule {
     ) -> Response {
         let now = DateTime::<Utc>::from(SystemTime::now());
         let today = (now + Duration::hours(7)).date_naive();
-        let view = self.load(&config.directory);
+        let (view, backup) = self.with_source(&config.directory);
         if path == "/healthz" {
-            let (state, reason) = live(config, &Calendar::default(), view.is_some());
+            let (state, reason) = live(config, &Calendar::default(), view.is_some(), backup);
             let body = health(
                 view.as_deref(),
                 &state,
@@ -250,6 +292,17 @@ impl Schedule {
             return json_body(status, serde_json::to_vec(&body).unwrap());
         }
         let Some(view) = view else {
+            if path == "/groups"
+                && let Some(data) = read::<DirectoryOnly>(&config.directory, "snapshot.json")
+                && !data.snapshot.groups.is_empty()
+            {
+                let stamp = data.generated.to_rfc3339_opts(SecondsFormat::Secs, true);
+                return answer(
+                    headers,
+                    &json!({"v":1,"gen":stamp,"groups":data.snapshot.groups}),
+                    true,
+                );
+            }
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "расписание ещё не загружено",
@@ -257,13 +310,26 @@ impl Schedule {
         };
         match path {
             "/meta" => {
-                let (state, reason) = live(config, &self.calendar(&config.directory), true);
+                let (state, reason) = live(config, &self.calendar(&config.directory), true, backup);
                 let mut body = view.meta(&state, reason, today);
                 if let Some(notice) = notice(&config.directory, now) {
                     body["notice"] = notice;
                 }
                 answer(headers, &body, false)
             }
+            "/groups" => view
+                .group_list
+                .get_or_init(|| {
+                    let groups: Vec<_> = view
+                        .context
+                        .snapshot
+                        .groups
+                        .iter()
+                        .map(|g| json!({"id":g.id,"name":g.name}))
+                        .collect();
+                    PreparedJson::new(&json!({"v":1,"gen":view.context.generated,"groups":groups}))
+                })
+                .response(headers, true),
             "/teachers" => view
                 .teacher_list
                 .get_or_init(|| PreparedJson::new(&view.teachers.list(&view.context.generated)))

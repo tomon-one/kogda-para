@@ -65,6 +65,21 @@ async fn api_validates_endpoint_choice_and_persists_atomically() {
     assert_eq!(restored.len(), 1);
     assert_eq!(restored[0]["p256dh"], body["keys"]["p256dh"]);
     assert_eq!(restored[0]["digest"], 1200);
+    for bad in [json!(-1), json!(1.5), json!(9_007_199_254_740_992_u64)] {
+        body["revision"] = bad;
+        assert_eq!(call(&body).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    body["revision"] = json!(2);
+    body["remind"] = json!(45);
+    assert_eq!(call(&body).await.status(), StatusCode::NO_CONTENT);
+    body["remind"] = json!(20);
+    for older in [1, 2] {
+        body["revision"] = json!(older);
+        assert_eq!(call(&body).await.status(), StatusCode::CONFLICT);
+    }
+    let restored = push_store::Store::default().snapshot(dir.path()).unwrap();
+    assert_eq!(restored[0]["remind"], 45);
+    body.as_object_mut().unwrap().shift_remove("revision");
     body["changes"] = json!(false);
     body["digest"] = json!(0);
     body["remind"] = json!(0);
@@ -74,6 +89,34 @@ async fn api_validates_endpoint_choice_and_persists_atomically() {
     std::fs::write(&file, b"{").unwrap();
     assert_eq!(call(&body).await.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(std::fs::read(file).unwrap(), b"{");
+}
+
+#[test]
+fn delayed_move_and_subscribe_keep_new_selection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let store = push_store::Store::default();
+    let mut first = sub();
+    first["revision"] = json!(1);
+    let mut latest = first.clone();
+    latest["endpoint"] = json!("https://web.push.apple.com/fake");
+    latest["kind"] = json!("teacher");
+    latest["revision"] = json!(3);
+    for record in [&first, &latest] {
+        store
+            .subscribe(dir, record.clone(), at(0, 0).date(), true)
+            .unwrap();
+    }
+    store
+        .change(dir, first["endpoint"].as_str().unwrap(), Some(&latest))
+        .unwrap();
+    first["endpoint"] = latest["endpoint"].clone();
+    first["revision"] = json!(2);
+    store.subscribe(dir, first, at(0, 0).date(), true).unwrap();
+    let saved = push_store::Store::default().snapshot(dir).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["kind"], "teacher");
+    assert_eq!(saved[0]["revision"], 3);
 }
 
 #[test]
@@ -163,6 +206,7 @@ fn alarms_do_not_overlap_and_survive_restart() {
     reminders.save(dir, time);
     assert_eq!(jobs.len(), 1);
     let msg = &jobs[0].payload["notification"];
+    assert_eq!(msg["data"]["who"], "group:a");
     assert_eq!(msg["title"], "09:00 — Право");
     assert_eq!(msg["body"], "Онлайн, комната 12. 1 пара");
     assert_eq!(msg["data"]["join"], "https://my.mts-link.ru/example");
@@ -208,6 +252,11 @@ fn digest_uses_the_earliest_bell_and_skips_unread_rows() {
     classes.days[0].un.clear();
     reminders.collect([&sub()], None, &classes, time, &mut jobs);
     assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].payload["notification"]["data"]["who"], "group:a");
+    assert_eq!(
+        jobs[0].payload["notification"]["title"],
+        "ср, 30 сентября · к 2-й паре"
+    );
     assert_eq!(
         jobs[0].payload["notification"]["body"],
         "Физ., 08:20, онлайн · 2"

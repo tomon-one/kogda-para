@@ -40,7 +40,8 @@ def _compare_read_routes(api, directory, doc, retakes, monkeypatch):
     app.state.refresher = None
     app.state.store = SnapshotStore(directory / "python")
     groups = [GroupRef(**g) for g in doc["snapshot"]["groups"]]
-    app.state.store.put(Snapshot("лист", groups=groups), dt.datetime.fromisoformat(doc["generated"]))
+    dates = [dt.date.fromisoformat(value) for value in doc["snapshot"]["dates"]]
+    app.state.store.put(Snapshot("лист", groups=groups, dates=dates), dt.datetime.fromisoformat(doc["generated"]))
     with TestClient(app, base_url="http://test") as python:
         for version in ("v1", "v2"):
             for path in ("app?channel=tested", "groups", "retakes"):
@@ -369,6 +370,56 @@ def test_assessment_reload_and_recovery(tmp_path, native, section):
     write_json(file, {"rows": []})
     empty = native.get(v2, headers=conditional)
     assert empty.json() == {"rows": []} and "content-encoding" not in empty.headers
+
+
+def test_conditional_headers_and_small_gzip(tmp_path, native):
+    day = dt.datetime.now(ZoneInfo("Asia/Novosibirsk")).date()
+    store = SnapshotStore(tmp_path)
+    sample = Snapshot("Группы", groups=[GroupRef("А", "a", 2)], dates=[day], schedule={"a": {day: []}})
+    store.put(sample, dt.datetime.now(dt.UTC))
+    write_json(tmp_path / "exams.json", {"v": 1, "rows": []})
+    for path in ("/v1/schedule/a", "/v2/exams", "/v2/home/a"):
+        headers = {"Accept-Encoding": "gzip, identity;q=0"}
+        first = native.get(path, headers=headers)
+        assert first.status_code == 200 and first.headers["content-encoding"] == "gzip"
+        tag = first.headers["etag"].removeprefix("W/")
+        cached = native.get(path, headers=[*headers.items(), ("If-None-Match", '"old"'), ("If-None-Match", tag)])
+        assert cached.status_code == 304 and not cached.content
+        for key in ("etag", "vary", "cache-control"):
+            assert cached.headers[key] == first.headers[key]
+        assert native.get(path, headers={"Accept-Encoding": "*;q=0"}).status_code == 406
+        plain = native.get(path, headers={"Accept-Encoding": "identity, gzip;q=0.1"})
+        assert plain.status_code == 200 and plain.headers.get("content-encoding", "identity") == "identity"
+
+
+def test_snapshot_fallback_and_recovery(tmp_path, native):
+    day = "2027-01-11"
+    snapshot = {"generated": "2027-01-10T00:00:00Z", "snapshot": {
+        "sheet_title": "Группы", "groups": [{"name": "А", "id": "a", "column": 2}],
+        "dates": [day], "schedule": {"a": {}}}}
+    write_json(tmp_path / "snapshot.prev.json", snapshot)
+    store = SnapshotStore(tmp_path)
+    with pytest.raises(OSError):
+        store.put(Snapshot("лист", groups=[GroupRef("Б", "b", 2)]), dt.datetime.now(dt.UTC))
+    assert store.load() and store.snapshot.groups[0].id == "a"
+    primary = tmp_path / "snapshot.json"
+    status = tmp_path / "refresh-status.json"
+    write_json(status, {"status": "ok"})
+    write_json(primary, dict(snapshot, snapshot=dict(snapshot["snapshot"], dates=[],
+               groups=[{"name": "Б", "id": "b", "column": 2}])))
+    for version in ("v1", "v2"):
+        assert native.get(f"/{version}/groups").json()["groups"] == [{"id": "a", "name": "А"}]
+        assert native.get(f"/{version}/meta").json()["status"] == "stale"
+    assert native.get("/v2/home/a?from=" + day).json()["meta"]["status"] == "stale"
+    assert native.get("/healthz").status_code == 503
+    write_json(primary, snapshot)
+    assert native.get("/v2/meta").json()["status"] == "ok"
+    write_json(status, {"status": "ok", "since": "2020-01-01T00:00:00Z"})
+    assert native.get("/v2/meta").json()["status"] == "stale"
+    status.rename(tmp_path / "refresh-status.failed")
+    assert native.get("/v2/meta").json()["status"] == "stale"
+    write_json(status, {"status": "ok"})
+    assert native.get("/v2/meta").json()["status"] == "ok"
 
 
 def test_read_parity_and_rotation(tmp_path, native):

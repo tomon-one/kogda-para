@@ -77,7 +77,17 @@ test('где преподаватель сейчас — по расписани
   // День не прочитан или пуст — не выдумываем.
   assert.equal(teacherNow({ bells: bells, days: [{ d: '2026-11-16', l: [], un: 'missing' }] }, at('09:30')), null);
   assert.equal(teacherNow({ bells: bells, days: [{ d: '2026-11-16', l: [] }] }, at('09:30')), 'Сегодня пар нет');
-  assert.equal(teacherNow(schedule, { date: '2026-11-17', sec: 0 }), 'Сегодня пар нет');
+  const tomorrow = { date: '2026-11-17', sec: 0 };
+  const covered = { ...schedule, cov: [day.d, tomorrow.date] };
+  assert.equal(teacherNow(covered, tomorrow), 'Сегодня пар нет');
+  assert.equal(teacherNow(covered, { date: '2026-11-18', sec: 0 }), null);
+  assert.equal(teacherNow(schedule, tomorrow), null);
+  const short = { ...schedule, days: [{ ...day, bl: { 1: bells[1], 2: bells[2] } }] };
+  assert.equal(teacherNow(short, at('12:25')), null);
+  assert.equal(teacherNow(short, at('09:30')), teacherNow(schedule, at('09:30')));
+  const remote = lesson(1, { o: 1, r: '55', gr: 'ИСП-924/2' });
+  const mixed = { ...schedule, days: [{ ...day, l: [lesson(1), remote, remote] }] };
+  assert.equal(teacherNow(mixed, at('09:30')), 'Сейчас 1-я пара, каб. 214, онлайн · 55, ИСП-924/1, ИСП-924/2, до 10:30');
 });
 
 test('таблица сокращений: зачётный вариант — та же строка', () => {

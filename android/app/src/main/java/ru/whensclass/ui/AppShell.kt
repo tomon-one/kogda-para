@@ -43,6 +43,7 @@ import androidx.core.view.WindowCompat
 /** Разрешение на уведомления спрашиваем сами: с Android 13 оно не выдаётся по умолчанию. */
 @Composable
 internal fun AskNotificationPermission(granted: Boolean) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     // Один раз, а не на каждое пересоздание экрана (поворот). Отказ ничего не ломает — в настройках
     // останется подсказка.
@@ -50,7 +51,7 @@ internal fun AskNotificationPermission(granted: Boolean) {
     LaunchedEffect(Unit) {
         if (asked) return@LaunchedEffect
         asked = true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !granted) {
+        if (!granted) {
             ask.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
@@ -86,7 +87,7 @@ internal fun rememberPhoneState(): PhoneState {
 }
 
 @Composable
-internal fun AppTheme(theme: ThemeChoice, glass: Boolean, vice: Boolean, content: @Composable () -> Unit) {
+internal fun AppTheme(theme: ThemeChoice, glass: Boolean, content: @Composable () -> Unit) {
     val dark = when (theme) {
         ThemeChoice.DARK -> true
         ThemeChoice.LIGHT -> false
@@ -94,8 +95,6 @@ internal fun AppTheme(theme: ThemeChoice, glass: Boolean, vice: Boolean, content
     }
 
     val targetScheme = when {
-        vice && dark -> ViceDarkScheme
-        vice -> ViceLightScheme
         glass && dark -> GlassDarkScheme
         glass -> GlassLightScheme
         dark -> DarkScheme
@@ -105,9 +104,6 @@ internal fun AppTheme(theme: ThemeChoice, glass: Boolean, vice: Boolean, content
     val scheme = appearance.animatedScheme()
     val glassAmount = appearance.animateFloat(transitionSpec = { tween(APPEARANCE_MILLIS) }) {
         if (it === GlassDarkScheme || it === GlassLightScheme) 1f else 0f
-    }
-    val viceLevel by appearance.animateFloat(transitionSpec = { tween(APPEARANCE_MILLIS) }) {
-        if (it === ViceDarkScheme || it === ViceLightScheme) 1f else 0f
     }
     val backdrop by appearance.paletteColor {
         if (it.background == androidx.compose.ui.graphics.Color.Transparent) glassBase(it.isDark) else it.background
@@ -122,7 +118,6 @@ internal fun AppTheme(theme: ThemeChoice, glass: Boolean, vice: Boolean, content
                     drawRect(backdrop)
                     val glassLevel = glassAmount.value
                     if (glassLevel > 0f) glowBackdrop(dark, glassLevel, drawBase = false)
-                    if (viceLevel > 0f) viceBackdrop(dark, viceLevel)
                 },
                 color = androidx.compose.ui.graphics.Color.Transparent,
                 contentColor = scheme.onBackground,

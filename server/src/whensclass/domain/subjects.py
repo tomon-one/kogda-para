@@ -101,6 +101,9 @@ def short_name(name: str) -> str | None:
     marked = MARK.search(name) is not None
     base, suffix = split_suffix(name)
     cleaned = NOTE.sub("", base).strip(" .,;:")
+    if MARK.search(cleaned):
+        marked = True
+        cleaned = MARK.sub("", cleaned)
     found = _find(cleaned) or abbreviate(cleaned)
     if found is None:
         # Пометку таблицы («ЗАЧЕТ») или пояснение в ячейке убрали — это уже

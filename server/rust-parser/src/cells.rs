@@ -10,7 +10,47 @@ pub fn is_room(s: &str) -> bool {
     re!(r"^(?:[А-ЯЁA-Z][\w.]*\s+)?\d{1,4}(?:[а-яА-Я]|/\d{1,3})?$").is_match(s)
 }
 fn url_re() -> &'static regex::Regex {
-    re!(r"https?://\S+")
+    re!(r"(?i-u:https?)://\S+")
+}
+fn take_links(text: &mut String) -> Option<String> {
+    let mut link = None;
+    let mut kept = String::new();
+    let mut pos = 0;
+    for m in url_re().find_iter(text) {
+        let mut before = &text[pos..m.start()];
+        let mut url = m.as_str();
+        // Скобка может быть частью пути. Снимаем только парное обрамление.
+        for (left, right) in [
+            ('«', '»'),
+            ('(', ')'),
+            ('"', '"'),
+            ('“', '”'),
+            ('„', '“'),
+            ('[', ']'),
+            ('\'', '\''),
+        ] {
+            if let Some(prefix) = before.strip_suffix(left)
+                && let Some(inner) = url.strip_suffix(right)
+            {
+                before = prefix;
+                url = inner;
+                break;
+            }
+        }
+        if link.is_none()
+            && let Some((scheme, rest)) = url.split_once(':')
+        {
+            link = Some(format!("{}:{rest}", scheme.to_ascii_lowercase()));
+        }
+        kept.push_str(before);
+        kept.push(' ');
+        pos = m.end();
+    }
+    if link.is_some() {
+        kept.push_str(&text[pos..]);
+        *text = words(&kept);
+    }
+    link
 }
 fn kind_re() -> &'static regex::Regex {
     re!(r"\(\s*([^()]{1,12}?)\s*\)")
@@ -131,11 +171,15 @@ fn split_kind(s: &str) -> (String, Option<String>) {
     (s.trim().into(), None)
 }
 
+pub(crate) fn fio() -> &'static regex::Regex {
+    re!(
+        r"[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?\s+(?:[А-ЯЁ][а-яё]+\s+[А-ЯЁ][а-яё]+|[А-ЯЁ]\.\s*[А-ЯЁ]\.?)"
+    )
+}
+
 fn teachers(text: &str) -> Vec<String> {
     let mut out = vec![];
-    let fio = re!(
-        r"[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?\s+(?:[А-ЯЁ][а-яё]+\s+[А-ЯЁ][а-яё]+|[А-ЯЁ]\.\s*[А-ЯЁ]\.?)"
-    );
+    let fio = fio();
     for name in text.lines().flat_map(|l| l.split(['/', ','])) {
         let cleaned = words(name);
         let cleaned = cleaned.trim_matches([' ', ',', ';']);
@@ -301,10 +345,11 @@ pub fn lesson(number: u8, sub: &str, room: &str, teacher: &str) -> Option<Lesson
                 &format!("вместо: {}", if old.is_empty() { before } else { old }),
             );
             subject = after.into();
-            last_teacher(&mut ls.teachers);
             replaced = true;
         }
     }
+    ls.url = take_links(&mut room);
+    let subject_url = take_links(&mut subject);
     let classroom_note = re!(
         r"(?i)(?:преподавател\w*\s+(?:на\s+)?(?:онлайн\w*|дистанц\w*)\s*[,;.]?\s*)?студент\w*\s+в\s+(?:кабинет\w*|аудитори\w*|ауд\.?)\s*№?\s*([\wА-Яа-яЁё/.\-]+?)[\s.,;]*$"
     );
@@ -331,8 +376,7 @@ pub fn lesson(number: u8, sub: &str, room: &str, teacher: &str) -> Option<Lesson
         let mut chars = subject.chars();
         subject = format!("{}{}", chars.next().unwrap(), chars.as_str().to_lowercase());
     }
-    ls.url = url_re().find(&room).map(|m| m.as_str().into());
-    let place = words(&url_re().replace_all(&room, " "));
+    let place = words(&room);
     let place = place.trim_matches([' ', ',', ';']);
     if !place.is_empty() {
         if let Some(n) = online_room(place) {
@@ -346,14 +390,9 @@ pub fn lesson(number: u8, sub: &str, room: &str, teacher: &str) -> Option<Lesson
             }
         }
     }
-    if ls.url.is_none()
-        && let Some(m) = url_re().find(&subject)
-    {
-        ls.url = some(m.as_str());
-        subject = words(&subject.replace(m.as_str(), " "));
-    }
-    if classroom.is_some() {
-        ls.room = classroom;
+    ls.url = ls.url.or(subject_url);
+    if let Some(classroom) = classroom {
+        ls.room = (!matches!(classroom.as_str(), "0" | "1")).then_some(classroom);
         ls.online = false
     } else if ls.url.is_some() && ls.room.is_none() {
         ls.online = true
@@ -386,9 +425,12 @@ pub fn at(number: u8, sub: &str, room: &str, teacher: &str) -> Vec<Lesson> {
                 .match_indices('/')
                 .map(|(i, _)| (rooms[..i].trim(), rooms[i + 1..].trim()))
                 .filter(|(l, r)| {
-                    [l, r]
-                        .iter()
-                        .all(|s| s.is_empty() || (is_room(s) && !matches!(**s, "0" | "1")))
+                    [l, r].iter().all(|s| {
+                        let place = re!(r"(?i)^(?:отмен\w*|отм\b)[\s.,:;-]*").replace(s, "");
+                        place.is_empty()
+                            || (is_room(&place) && !matches!(place.as_ref(), "0" | "1"))
+                            || online_room(&place).is_some()
+                    })
                 });
             let pair = options
                 .next()

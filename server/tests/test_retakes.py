@@ -175,6 +175,14 @@ def _book(monkeypatch, sheets, text=SHEET):
     monkeypatch.setattr(retakes_service.gsheets, "fetch_sheet_csv", lambda gid, title=None: text)
 
 
+def test_cleared_sheet_has_no_title_or_sheet(source, monkeypatch):
+    _book(monkeypatch, [SheetInfo("График пересдач", "3")],
+          "Пересдачи октябрь 2026\nФИО,Дата,Время,Кабинет")
+    source.refresh()
+    assert source.payload["title"] is None and source.payload["sheet"] is None
+    assert source.payload["rows"] == [] and source.payload["redirects"] == []
+
+
 def test_picks_visible_retakes_sheet_and_survives_restart(source, monkeypatch, tmp_path):
     _book(monkeypatch, [
         SheetInfo("расписание групп 01.-19.09", "1"),

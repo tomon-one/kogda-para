@@ -7,5 +7,5 @@ import ru.whensclass.work.SyncWorker
 class ScheduleWidgetReceiver : OwnWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = ScheduleWidget()
 
-    override fun afterUpdate(context: Context) = SyncWorker.now(context)
+    override fun afterUpdate(context: Context) = SyncWorker.now(context, fromWidget = true)
 }

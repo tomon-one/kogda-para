@@ -90,6 +90,13 @@ fn teachers(rows: &[Row], today: Date) -> Result<Schedule, String> {
             }
             continue;
         }
+        if re!(r"(?i)^обращаться\b").is_match(&teacher)
+            && [day, when, where_]
+                .iter()
+                .all(|&i| cell(row, i).trim().is_empty())
+        {
+            break;
+        }
         let dates = clean(cell(row, day));
         let time = clean(cell(row, when));
         list.push(Retake {
@@ -145,6 +152,7 @@ fn session_values(value: &str, count: usize, unknown: &str) -> Vec<String> {
 const COMMISSION: &str = "наименование комиссии";
 
 fn commissions(rows: &[Row], title: String, today: Date) -> Result<Schedule, String> {
+    let base = anchor(&title, today);
     let head: Vec<_> = rows[0].iter().map(|s| clean(s).to_lowercase()).collect();
     let fail = "лист пересдач: не прочитан заголовок графика комиссий";
     let column = |name: &str| head.iter().position(|v| v == name).ok_or(fail);
@@ -221,7 +229,7 @@ fn commissions(rows: &[Row], title: String, today: Date) -> Result<Schedule, Str
                 .join("; ");
             let mut parsed: Vec<_> = sessions
                 .iter()
-                .flat_map(|(d, t)| slots(d, t, today))
+                .flat_map(|(d, t)| slots(d, t, base))
                 .collect();
             if parsed.len() != sessions.len() {
                 parsed.clear()
@@ -236,7 +244,7 @@ fn commissions(rows: &[Row], title: String, today: Date) -> Result<Schedule, Str
             });
         }
     }
-    let last = last_day(&title, &list, today);
+    let last = last_day(&title, &list, base);
     Ok(Schedule {
         title,
         rows: list,
@@ -287,7 +295,9 @@ pub(crate) fn payload(
         return Ok(empty());
     };
     let parsed = sheet(text, today)?;
-    if parsed.last.is_some_and(|last| last < today) {
+    if (parsed.rows.is_empty() && parsed.redirects.is_empty())
+        || parsed.last.is_some_and(|last| last < today)
+    {
         return Ok(empty());
     }
     let index = snapshot
@@ -329,4 +339,34 @@ pub(crate) fn parse(source: Source) -> Result<Value, String> {
         Source::Anchor { title, today } => json!(anchor(&title, today)),
         Source::Months(title) => json!(months(&title)),
     })
+}
+
+#[test]
+fn commissions_use_the_year_in_the_heading() {
+    let text = "Комиссионные пересдачи декабрь 2025 – январь 2026\n№ п/п,Наименование комиссии,Дата заседания,Время заседания,Кабинет,Адрес\n1,Факел Ф.Ф.,\"25.12\n14.01\",12.00,403,Корпус Т";
+    let day = "2027-01-11".parse().unwrap();
+    let parsed = sheet(text, day).unwrap();
+    assert_eq!(parsed.last.unwrap().to_string(), "2026-01-14");
+    assert_eq!(parsed.rows[0].slots[0].start.to_string(), "2025-12-25");
+    assert_eq!(
+        payload(Some(("Пересдачи", text)), day, None).unwrap(),
+        payload(None, day, None).unwrap()
+    );
+}
+
+#[test]
+fn empty_retake_table_and_redirect_heading_in_teacher_column() {
+    let header = "Пересдачи январь 2027\nФИО,Дата,Время,Кабинет";
+    let day = "2027-01-11".parse().unwrap();
+    assert_eq!(
+        payload(Some(("Пересдачи", header)), day, None).unwrap(),
+        payload(None, day, None).unwrap()
+    );
+    let text = format!(
+        "{header}\nРомб Р.Р.,обращаться к куратору,,\nОбращаться к преподавателям,,,\nФакел Ф.Ф.,Луч Л.Л.,,"
+    );
+    let data = payload(Some(("Пересдачи", &text)), day, None).unwrap();
+    assert_eq!(data["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(data["redirects"][0]["to"], "Факел Ф.Ф.");
+    assert_eq!(data["redirects"][0]["teachers"], json!(["Луч Л.Л."]));
 }

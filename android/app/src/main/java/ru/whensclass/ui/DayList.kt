@@ -70,6 +70,8 @@ internal fun ScheduleDays(
     weekStrip: Boolean = false,
     /** «Стекло»: список заходит под шапку и вкладки, они его размывают. Над списком ничего своего. */
     underHead: Boolean = false,
+    /** Нижняя граница списка в окне, если он занимает всё место до края содержимого. */
+    contentBottomPx: Int = 0,
     /**
      * Часы экрана, если идут по звонкам этого же расписания (своё): вторые часы перекомпоновывали
      * бы экран на каждом звонке.
@@ -101,11 +103,11 @@ internal fun ScheduleDays(
     // показал бы другой день. Помним день.
     var topDay by rememberSaveable { mutableStateOf<String?>(null) }
     var topOffset by rememberSaveable { mutableIntStateOf(0) }
-    val restored = remember { topDay to topOffset }
     val daysNow by rememberUpdatedState(days)
     val rowsNow by rememberUpdatedState(rows)
     LaunchedEffect(listState) {
-        val (day, offset) = restored
+        val day = topDay
+        val offset = topOffset
         if (day != null && daysNow.isNotEmpty()) {
             val index = dayIndex(daysNow, day)
             // День стоял вровень с верхом — с плашками над ним, если они там.
@@ -123,7 +125,10 @@ internal fun ScheduleDays(
 
     // Какой день ещё надо показать: экран живёт и через ночь, а начальная позиция одна. Новые сутки
     // — снова сегодняшний; нужного дня нет в окне — ждём обновление. Переживает поворот.
-    var wanted by rememberSaveable { mutableStateOf<String?>(target) }
+    // Уже доступный день выбран начальным индексом. Ждём только день за пределами снимка.
+    var wanted by rememberSaveable {
+        mutableStateOf(target.takeUnless { day -> days.any { it.date >= day } })
+    }
     // День, к которому список уже уводили: поворот после полуночи не уводит снова.
     var seenToday by rememberSaveable { mutableStateOf(today.toString()) }
     LaunchedEffect(today) {
@@ -153,13 +158,14 @@ internal fun ScheduleDays(
     // Экран открыт и нетронут [IDLE_MILLIS] — в пустой сегодняшний день другая строка ([freeDay]).
     // Счёт — пока экран на виду; касание или прокрутка — сначала.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val tabActive = LocalTabActive.current
     val visible = lifecycle.currentStateFlow.collectAsState().value
         .isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
     var pressed by remember { mutableStateOf(false) }
     var idle by remember { mutableStateOf(false) }
     LaunchedEffect(visible) {
         idle = false
-        if (visible) snapshotFlow { pressed }.collectLatest { down ->
+        if (visible) snapshotFlow { pressed || !tabActive.value }.collectLatest { down ->
             idle = false
             if (!down) {
                 kotlinx.coroutines.delay(IDLE_MILLIS)
@@ -168,9 +174,10 @@ internal fun ScheduleDays(
         }
     }
 
-    val shownDay by remember(days, rows) {
+    val shownDay by remember(days, rows, initialDay) {
         derivedStateOf {
             val info = listState.layoutInfo
+            if (info.visibleItemsInfo.isEmpty()) return@derivedStateOf days.getOrNull(initialDay)?.date
             val item = info.visibleItemsInfo.firstOrNull {
                 rows.day(it.index) != null && it.offset + it.size - maxOf(it.offset, 0) >= it.size / 2
             } ?: info.visibleItemsInfo.lastOrNull { rows.day(it.index) != null }
@@ -320,6 +327,10 @@ internal fun ScheduleDays(
                 Modifier
                     .onGloballyPositioned { reach = maxOf(reach, it.positionInRoot().y.roundToInt()) }
                     .layout { measurable, constraints ->
+                        // До первой раскладки уже известны низ списка и доступная ему высота.
+                        if (reach == 0 && contentBottomPx > constraints.maxHeight) {
+                            reach = contentBottomPx - constraints.maxHeight
+                        }
                         val height = constraints.maxHeight + reach
                         val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
                         layout(placeable.width, constraints.maxHeight) { placeable.place(0, -reach) }

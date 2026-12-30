@@ -256,7 +256,12 @@ pub(crate) fn digest(raw: &[u8]) -> String {
 }
 
 pub(crate) fn matches(header: Option<&str>, tag: &str) -> bool {
-    header.is_some_and(|s| s.split(',').map(str::trim).any(|s| s == "*" || s == tag))
+    let weak = tag.strip_prefix("W/").unwrap_or(tag);
+    header.is_some_and(|s| {
+        s.split(',')
+            .map(str::trim)
+            .any(|s| s == "*" || s.strip_prefix("W/").unwrap_or(s) == weak)
+    })
 }
 
 #[derive(Deserialize)]
@@ -267,12 +272,13 @@ pub struct V1 {
 
 impl V1 {
     pub fn write_response(&self, schedule: &Value, out: &mut impl Write) -> io::Result<()> {
-        self.render(schedule, |header, bytes| header.write(bytes, out))
+        self.render(schedule, true, |header, bytes| header.write(bytes, out))
     }
 
     pub(crate) fn render<T>(
         &self,
         schedule: &Value,
+        identity_allowed: bool,
         respond: impl FnOnce(Header<'_>, &[u8]) -> io::Result<T>,
     ) -> io::Result<T> {
         if schedule.is_null() {
@@ -291,7 +297,7 @@ impl V1 {
             header.length = 0;
             return respond(header, &[]);
         }
-        if self.gzip && raw.len() >= 500 {
+        if self.gzip && (!identity_allowed || raw.len() >= 500) {
             let mut encoder = flate2::write::GzEncoder::new(Vec::new(), Compression::default());
             encoder.write_all(&raw)?;
             let bytes = encoder.finish()?;

@@ -16,7 +16,11 @@ import ru.whensclass.widget.roomLabel
 fun teacherNow(schedule: ScheduleDto, now: LocalDateTime): String? {
     val today = now.toLocalDate()
     val date = today.toString()
-    val day = schedule.days.firstOrNull { it.date == date } ?: return "Сегодня пар нет"
+    val day = schedule.days.firstOrNull { it.date == date }
+    if (day == null) {
+        val cov = schedule.coverage
+        return "Сегодня пар нет".takeIf { cov.size == 2 && date in cov[0]..cov[1] }
+    }
     // Что в этот день, служба не знает: «свободен» было бы выдумкой.
     if (day.unreadMark != null) return null
     if (day.absent) return "Сегодня выходной"
@@ -36,25 +40,26 @@ fun teacherNow(schedule: ScheduleDto, now: LocalDateTime): String? {
     }
 
     val nowSeconds = now.toLocalTime().toSecondOfDay()
-    val windows = lessons.map { it.number }.distinct().mapNotNull { number ->
-        val range = bells[number.toString()] ?: return@mapNotNull null
-        val start = parseTime(range.getOrNull(0)) ?: return@mapNotNull null
-        val end = parseTime(range.getOrNull(1))
-        Window(start.toSecondOfDay(), end?.toSecondOfDay(), range.getOrNull(0)!!, range.getOrNull(1))
+    val windows = lessons.map { it.number }.distinct().map { number ->
+        val range = bells[number.toString()] ?: return null
+        val start = parseTime(range.getOrNull(0)) ?: return null
+        val end = parseTime(range.getOrNull(1)) ?: return null
+        if (end <= start) return null
+        Window(start.toSecondOfDay(), end.toSecondOfDay(), range[0], range[1])
     }
     val next = windows.filter { it.start > nowSeconds }.minByOrNull { it.start }
         ?: return "На сегодня пар больше нет"
-    val previous = windows.filter { it.end != null && it.end <= nowSeconds }.maxByOrNull { it.end!! }
+    val previous = windows.filter { it.end <= nowSeconds }.maxByOrNull { it.end }
     return if (previous != null) "Свободен с ${previous.endText} до ${next.startText}"
     else "Свободен до ${next.startText}"
 }
 
-private class Window(val start: Int, val end: Int?, val startText: String, val endText: String?)
+private class Window(val start: Int, val end: Int, val startText: String, val endText: String)
 
 /** Место пары: «онлайн», «каб. 214»; у блока в двух кабинетах — через запятую. */
 private fun placeOf(lessons: List<LessonDto>): String? {
-    lessons.firstOrNull { it.isOnline }?.let { return onlineLabel(it) }
-    return lessons.mapNotNull { roomLabel(it.room) }.distinct().joinToString(", ").ifEmpty { null }
+    return lessons.mapNotNull { if (it.isOnline) onlineLabel(it) else roomLabel(it.room) }
+        .distinct().joinToString(", ").ifEmpty { null }
 }
 
 /** Группы пары: у преподавателя подпись стоит у каждой. */

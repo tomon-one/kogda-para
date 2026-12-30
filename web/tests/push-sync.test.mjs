@@ -223,3 +223,59 @@ test('повторная подписка ждёт окончания отлож
     globalThis.fetch = request;
   }
 });
+
+test('последний выбор второй вкладки сохраняется и при позднем успешном ответе первой', async (t) => {
+  const other = await import('../assets/js/push.js?second');
+  const a = { kind: 'group', id: 'a' };
+  current = browserSubscription('https://fcm.googleapis.com/synthetic');
+  t.mock.method(Date, 'now', () => 1800000000000);
+  await push.update({ changes: true }, a);
+  const request = globalThis.fetch;
+  for (const latest of [a, { kind: 'teacher', id: 'a' }]) {
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    const requests = [];
+    globalThis.fetch = async (path, init) => {
+      const response = await request(path, init);
+      if (path.endsWith('/subscribe')) {
+        requests.push(JSON.parse(init.body));
+        if (requests.length === 1) await pending;
+      }
+      return response;
+    };
+    try {
+      const first = push.sync({ kind: 'group', id: 'b' });
+      await tick();
+      assert.equal(requests.length, 1);
+      assert.equal(await other.sync(latest), true);
+      release();
+      await first;
+      assert.equal(requests.length, 2);
+      assert.ok(requests[0].revision < requests[1].revision);
+      assert.equal(store.get('push').revision, requests[1].revision);
+      assert.equal(push.behind(latest), false);
+      assert.equal(await push.sync(latest), false);
+    } finally {
+      release();
+      globalThis.fetch = request;
+    }
+  }
+});
+
+test('при смене выбора закрываются прежние сводка, отмены и напоминание', async () => {
+  globalThis.document = { getElementById: () => null };
+  const { closeReminders } = await import('../assets/js/site.js');
+  const closed = [];
+  registration.getNotifications = async ({ tag }) => ['group:a', 'teacher:a', undefined].map(who => ({
+    data: { who }, close() { closed.push([tag, who]); },
+  }));
+  try {
+    await closeReminders('group:a');
+    for (const tag of ['lesson', 'changes', 'digest']) {
+      assert.deepEqual(closed.filter(row => row[0] === tag).map(row => row[1]), ['group:a', undefined]);
+    }
+  } finally {
+    delete registration.getNotifications;
+    delete globalThis.document;
+  }
+});

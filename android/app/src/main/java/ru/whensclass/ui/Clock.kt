@@ -25,14 +25,15 @@ object ScreenClock {
  */
 @Composable
 fun rememberNow(bells: Map<String, List<String>> = emptyMap()): LocalDateTime {
-    var now by remember { mutableStateOf(collegeNow()) }
     val resumes = ScreenClock.resumes
+    // Не пересобираем видимые дни сразу после их первого показа из-за разницы в миллисекундах.
+    var now by remember(bells, resumes) { mutableStateOf(collegeNow()) }
 
     LaunchedEffect(bells, resumes) {
         while (true) {
-            val current = collegeNow()
-            now = current
-            delay(ChronoUnit.MILLIS.between(current, nextTick(bells, current)).coerceAtLeast(1_000L))
+            val next = nextTick(bells, now)
+            delay(ChronoUnit.MILLIS.between(collegeNow(), next).coerceAtLeast(1_000L))
+            now = collegeNow()
         }
     }
 

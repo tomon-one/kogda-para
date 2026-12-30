@@ -21,7 +21,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,7 +57,7 @@ fun TodayScreen(
     /** Растёт на каждое открытие с днём по живому экрану (onNewIntent). */
     startKey: Int = 0,
     groupName: String,
-    teachers: List<GroupDto>?,
+    teachers: () -> List<GroupDto>?,
     loadTeacherSchedule: suspend (String) -> ru.whensclass.data.ScheduleAnswer,
     pinnedTeachers: List<String> = emptyList(),
     onTogglePinnedTeacher: (String) -> Unit = {},
@@ -79,7 +78,7 @@ fun TodayScreen(
     saveDayImage: suspend (groupId: String, date: String) -> java.io.File = { _, _ ->
         throw IllegalStateException("картинка дня не подключена")
     },
-    groups: List<GroupDto>? = null,
+    groups: () -> List<GroupDto>? = { null },
     loadGroupSchedule: suspend (String) -> ru.whensclass.data.ScheduleAnswer = { ru.whensclass.data.ScheduleAnswer(null) },
     pinnedGroups: List<String> = emptyList(),
     onTogglePinnedGroup: (String) -> Unit = {},
@@ -128,16 +127,15 @@ fun TodayScreen(
 ) {
     // Часы со звонками: «сегодня» и давность сбоя на плашке пересчитываются сами.
     val now = rememberNow(schedule?.bellsOn(collegeToday()).orEmpty())
-    val announcement by produceState<ru.whensclass.data.NoticeDto?>(null, serverNotice) {
-        value = null
-        val notice = serverNotice ?: return@produceState
-        val until = notice.expiresAt ?: return@produceState
-        val now = System.currentTimeMillis()
-        if (until > now) {
-            value = notice
-            kotlinx.coroutines.delay(until - now)
-            value = null
-        }
+    // Учитываем высоту сохранённой плашки уже при первом замере расписания.
+    val until = remember(serverNotice) { serverNotice?.expiresAt ?: 0L }
+    var announcement by remember(serverNotice) {
+        mutableStateOf(serverNotice?.takeIf { until > System.currentTimeMillis() })
+    }
+    LaunchedEffect(serverNotice) {
+        if (announcement == null) return@LaunchedEffect
+        kotlinx.coroutines.delay(until - System.currentTimeMillis())
+        announcement = null
     }
     val today = now.toLocalDate()
     val session = remember(exams, retakes, today) { assessment(exams, retakes, today) }
@@ -165,9 +163,6 @@ fun TodayScreen(
             tab = initialTab
         }
     }
-    // «Назад» с любой вкладки, кроме своей, — к своему расписанию; открытого преподавателя или
-    // группу закрывает раньше их экран (его обработчик зарегистрирован позже).
-    BackHandler(enabled = tab != home) { tab = home }
     val snackbar = remember { SnackbarHostState() }
     // Неудачу показываем плашкой, чтобы человек не ушёл уверенным в свежих данных.
     LaunchedEffect(refreshError) {
@@ -236,6 +231,12 @@ fun TodayScreen(
         },
     ) { padding ->
         BoxWithConstraints(modifier = Modifier.fillMaxSize().padding(padding)) {
+        val contentBottomPx = constraints.maxHeight + with(androidx.compose.ui.platform.LocalDensity.current) {
+            padding.calculateTopPadding().roundToPx()
+        }
+        // «Назад» с любой вкладки, кроме своей, — к своему расписанию; открытого преподавателя или
+        // группу закрывает раньше их экран (его обработчик зарегистрирован позже).
+        BackHandler(enabled = tab != home) { tab = home }
         // В таблицу — к своей колонке и сегодняшнему дню, если сервер сказал, где они; иначе в книгу.
         val plates: @Composable () -> Unit = {
             if (gone) Gone(groupName, teacherMode, onRepick, shown = schedule != null)
@@ -243,7 +244,8 @@ fun TodayScreen(
             if (notice != null) Announcement(notice)
             else if (channelNotice) ChannelNotice(onChannelSeen)
             if (unsupported) {
-                Unsupported(onUpdateBadge)
+                if (schedule == null) Unsupported(onUpdateBadge, "Сервер больше не поддерживает эту версию. Обновите приложение, чтобы загрузить расписание.")
+                else Unsupported(onUpdateBadge)
             } else if (serverBroken) {
                 ServerBroken(
                     sheetLink(schedule, today, sourceUrl), serverSince, unreachable, editing,
@@ -252,14 +254,22 @@ fun TodayScreen(
         }
         // Мало высоты (альбомная, половина экрана): плашки едут со списком, иначе неподвижная шапка
         // отнимает всё место. Дней нет — плашки над объяснением, которое тоже листается.
-        val platesInList = maxHeight < 480.dp && tab == Tab.STUDENTS && !teacherMode
-        // Преподаватель и открытые расписания: плашки ставит сам экран — в список дней, а без него над собой.
-        val platesInScreen = maxHeight < 480.dp && (tab == Tab.TEACHERS || tab == Tab.STUDENTS && teacherMode)
+        val listPlates = if (maxHeight < 480.dp && (tab == Tab.STUDENTS || tab == Tab.TEACHERS)) plates else null
         CompositionLocalProvider(LocalShowAnthem provides showAnthem) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!platesInList && !platesInScreen) Column(Modifier.fillMaxWidth().holdTouches()) { plates() }
+            if (listPlates == null) Column(Modifier.fillMaxWidth().holdTouches()) { plates() }
             ScheduleTabs(
                 current = tab,
+                // Дадим аудиториям показать первый ответ до подготовки скрытых списков.
+                preload = if (schedule == null || unsupported || tab == Tab.ROOMS && roomsMemory.awaitingFirst) emptyList() else buildList {
+                    add(Tab.TEACHERS)
+                    add(Tab.STUDENTS)
+                    add(Tab.ROOMS)
+                    add(session.first)
+                    if (!exams?.rows.isNullOrEmpty() && !retakes?.rows.isNullOrEmpty()) {
+                        add(if (session.first == Tab.EXAMS) Tab.RETAKES else Tab.EXAMS)
+                    }
+                },
                 teacherMode = teacherMode,
                 session = session,
                 rowStays = rowStays,
@@ -268,42 +278,46 @@ fun TodayScreen(
                 // Под плашками: у «Стекла» список заходит под них и под шапку.
                 modifier = Modifier.zIndex(-1f),
                 onPick = { picked ->
-                    if (picked == Tab.TEACHERS && tab != Tab.TEACHERS) teachersEnterKey++
+                    if (picked == Tab.TEACHERS && tab != Tab.TEACHERS && openTeacher != null) teachersEnterKey++
                     tab = picked
                 },
-            ) {
-                if (tab == Tab.EXAMS || tab == Tab.RETAKES) {
+            ) { page ->
+                if (page == home && schedule == null && (gone || unsupported)) {
+                    listPlates?.let { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { it() } }
+                    return@ScheduleTabs
+                }
+                if (page == Tab.EXAMS || page == Tab.RETAKES) {
                     if (retakes?.rows?.isEmpty() == true && exams?.rows?.isEmpty() == true) {
-                        LaunchedEffect(Unit) {
+                        if (LocalTabActive.current.value) LaunchedEffect(Unit) {
                             if (loadExams()?.rows?.isNotEmpty() == true) tab = Tab.EXAMS
                         }
                         Explanation("Графиков пока нет", "В таблице колледжа пока нет экзаменов и пересдач.")
                         return@ScheduleTabs
                     }
-                    val otherEmpty = if (tab == Tab.EXAMS) retakes?.rows?.isEmpty() else exams?.rows?.isEmpty()
+                    val otherEmpty = if (page == Tab.EXAMS) retakes?.rows?.isEmpty() else exams?.rows?.isEmpty()
                     if (otherEmpty != true) {
                         Segmented(
                             listOf(Tab.EXAMS.title to Tab.EXAMS, Tab.RETAKES.title to Tab.RETAKES),
-                            selected = tab,
+                            selected = page,
                             onPick = { tab = it },
                             modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp),
                         )
                     }
                 }
-                when (tab) {
+                when (page) {
                     Tab.STUDENTS -> if (teacherMode) {
                         // У преподавателя своей группы нет: раздел студентов — список групп, чьё
                         // расписание можно посмотреть.
                         tabStates.SaveableStateProvider("groups") {
                             TeacherScreen(
                                 now = now,
-                                teachers = groups,
+                                teachers = groups(),
                                 loadSchedule = loadGroupSchedule,
                                 pinned = pinnedGroups,
                                 onTogglePin = onTogglePinnedGroup,
                                 reloadKey = reloadKey,
                                 unsupported = unsupported,
-                                plates = if (platesInScreen) plates else null,
+                                plates = listPlates,
                                 searchLabel = "Поиск по названию группы",
                                 listName = "Список групп",
                                 othersTitle = "Другие группы",
@@ -327,7 +341,7 @@ fun TodayScreen(
                         // тупик.
                         val noOwnDays = teacherMode && schedule != null && schedule.days.isEmpty()
                         if (teacherMode && !noOwnDays &&
-                            (gone && schedule == null || explainMissing(schedule, today, sourceUrl, loading = refreshing || loading))
+                            explainMissing(schedule, today, sourceUrl, loading = refreshing || loading, header = listPlates)
                         ) {
                             return@ScheduleTabs
                         }
@@ -344,13 +358,13 @@ fun TodayScreen(
                             }
                             TeacherScreen(
                                 now = now,
-                                teachers = teachers,
+                                teachers = teachers(),
                                 loadSchedule = loadTeacherSchedule,
                                 pinned = pinnedTeachers,
                                 onTogglePin = onTogglePinnedTeacher,
                                 reloadKey = reloadKey,
                                 unsupported = unsupported,
-                                plates = if (platesInScreen) plates else null,
+                                plates = listPlates,
                                 // В роли преподавателя своё расписание уже загружено.
                                 ownSchedule = if (teacherMode && !noOwnDays) schedule else null,
                                 // День, на который нажали в виджете.
@@ -380,8 +394,8 @@ fun TodayScreen(
                     Tab.RETAKES -> {
                         tabStates.SaveableStateProvider("retakes") {
                             // Не загрузились — при входе на вкладку пробовать снова, а не ждать возврата в приложение.
-                            LaunchedEffect(Unit) { if (retakesFailed) onRetryRetakes() }
-                            RetakesScreen(retakes, retakesFailed, today, onRetryRetakes, answered = retakesAnswered, unsupported = unsupported, teachers = teachers, onOpenTeacher = { id ->
+                            if (LocalTabActive.current.value) LaunchedEffect(Unit) { if (retakesFailed) onRetryRetakes() }
+                            RetakesScreen(retakes, retakesFailed, today, onRetryRetakes, answered = retakesAnswered, unsupported = unsupported, teachers = teachers(), onOpenTeacher = { id ->
                                 openTeacher = id
                                 openTeacherKey++
                                 tab = Tab.TEACHERS
@@ -398,11 +412,6 @@ fun TodayScreen(
                     }
                 }
 
-                val listPlates = if (platesInList) plates else null
-                if (gone && schedule == null) {
-                    listPlates?.let { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) { it() } }
-                    return@ScheduleTabs
-                }
                 val available = remember(comparisonGroups, ownSchedule?.groupId) {
                     comparisonGroups.filter { it.id != ownSchedule?.groupId }
                 }
@@ -462,6 +471,7 @@ fun TodayScreen(
                         subjects = subjects,
                         weekStrip = true,
                         underHead = true,
+                        contentBottomPx = contentBottomPx,
                         clock = now,
                         onImage = onImage,
                         compact = compact,

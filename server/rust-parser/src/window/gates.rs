@@ -94,7 +94,7 @@ fn holiday(d: Date) -> bool {
 }
 
 fn explained(state: Option<&str>, lessons: &[Lesson]) -> bool {
-    let exam = re!(r"(?i)(?:^|[\s(])экзамен\)?\s*$");
+    let exam = re!(r"(?i)(?:^|[\s(])экз(?:амен|\.)?\)?\s*$");
     match state {
         Some("practice" | "holidays") => true,
         Some("session") => !lessons.iter().any(|l| {
@@ -221,7 +221,7 @@ pub(super) fn emptied(
         .dates
         .iter()
         .copied()
-        .filter(|&day| day >= today && old.dates.contains(&day))
+        .filter(|&day| day >= today)
         .filter(|&day| {
             !dropped
                 || !different_sheet(old, current, day)

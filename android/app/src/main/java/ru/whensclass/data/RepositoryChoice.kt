@@ -5,10 +5,15 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
 import ru.whensclass.notify.LessonAlarms
+import ru.whensclass.notify.Notifications
 
 internal suspend fun ScheduleRepository.select(row: GroupDto, teacher: Boolean): RefreshResult {
     withContext(NonCancellable) {
-        choiceLock.withLock { store.select(row, teacher) }
+        choiceLock.withLock {
+            val previous = store.subject()
+            store.select(row, teacher)
+            if (previous.id != row.id || previous.teacher != teacher) Notifications.choiceGone(context)
+        }
         updateWidgets()
         LessonAlarms.reschedule(context)
     }

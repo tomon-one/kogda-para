@@ -51,6 +51,94 @@ fn fixture_request(rows: &[Vec<String>]) -> Request {
         },
     }
 }
+
+#[test]
+fn lesson_links_keep_path_and_explicit_classroom() {
+    let url = "https://example.invalid/j/Ab(c)?X=Y";
+    for (open, close) in [("«", "»"), ("(", ")"), ("\"", "\""), ("", "")] {
+        let link = format!("{open}{}{close}", url.replace("https", "Https"));
+        let item = cells::lesson(1, "", &link, "").unwrap();
+        assert_eq!(item.url.as_deref(), Some(url));
+        assert!(item.online && item.room.is_none() && item.note.is_none());
+        let item = cells::lesson(1, &link, "", "").unwrap();
+        assert_eq!(item.subject, "Занятие онлайн");
+        assert_eq!(item.url.as_deref(), Some(url));
+    }
+    for (room, expected) in [("269", Some("269")), ("0", None), ("1", None)] {
+        let text = format!("Физика (Пр) преподаватель онлайн, студенты в кабинете {room}\n{url}");
+        let item = cells::lesson(1, &text, "", "").unwrap();
+        assert_eq!(item.subject, "Физика");
+        assert_eq!(item.room.as_deref(), expected);
+        assert!(!item.online && item.url.as_deref() == Some(url));
+    }
+}
+
+#[test]
+fn subgroup_markers_apply_to_one_side_regardless_of_case() {
+    for (marker, cancelled) in [("отмена 279", true), ("онлайн 12", false)] {
+        for (room, i) in [(format!("403/{marker}"), 1), (format!("{marker}/403"), 0)] {
+            let items = cells::at(
+                1,
+                "Английский (Пр)/Немецкий (Пр)",
+                &room,
+                "Луч Л.Л./Факел Ф.Ф.",
+            );
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[i].cancelled, cancelled);
+            assert_eq!(items[i].online, !cancelled);
+            assert_eq!(
+                items[i].room.as_deref(),
+                Some(if cancelled { "279" } else { "12" })
+            );
+            let other = &items[1 - i];
+            assert_eq!(other.room.as_deref(), Some("403"));
+            assert!(!other.cancelled && !other.online);
+        }
+    }
+}
+
+#[test]
+fn explicit_substitute_can_also_teach_the_original_subject() {
+    let rows = [
+        ",,Дисциплина Преподаватель А-1,,,Ауд.",
+        "11.01.2027,1,Физика (Пр) ЗАМЕНА Химия (Лек),,,403",
+        ",8.20-9.50,Кварц К.К./Пиксель П.П.",
+        ",2,Физика (Пр),,,404",
+        ",10.00-11.30,Пиксель П.П.",
+        ",3,Физика (Пр) ЗАМЕНА Химия (Лек),,,403",
+        ",11.50-13.20,Пиксель П.П.",
+    ]
+    .map(|r| r.split(',').map(str::to_string).collect());
+    let snap = schedule::parse(fixture_request(&rows), &mut Set::new()).unwrap();
+    let items = &snap.schedule["a-1"][&snap.dates[0]];
+    assert_eq!(items[0].teachers, ["Пиксель П.П."]);
+    assert!(items[2].teachers.is_empty());
+}
+
+#[test]
+fn common_link_and_number_do_not_merge_online_and_classroom() {
+    let rows = [
+        ",,Дисциплина Преподаватель А-1,,,Ауд.,Дисциплина Преподаватель А-2,,,Ауд.",
+        "11.01.2027,1,Рисунок,,,онлайн 55 https://example.invalid/j,Рисунок,,,55 https://example.invalid/j",
+        ",8.20-9.50,Факел Ф.Ф.,,,,Факел Ф.Ф.",
+    ].map(|r| r.split(',').map(str::to_string).collect());
+    let snap = schedule::parse(fixture_request(&rows), &mut Set::new()).unwrap();
+    let index = api_schedule::teachers::Index::new(&snap);
+    let mut ctx = api_schedule::Context::from_snapshot(snap, String::new(), String::new());
+    let (busy, fullest) = ctx.prepare();
+    let query = serde_json::from_value(serde_json::json!({
+        "group": "fakel-f-f", "today": "2027-01-11", "start": "2027-01-11", "days": 1, "marks": true
+    }))
+    .unwrap();
+    let response = index.answer(&ctx, &query, &busy, fullest, || None);
+    let items = response["days"][0]["l"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["gr"], "А-1");
+    assert_eq!(items[0]["o"], 1);
+    assert_eq!(items[1]["gr"], "А-2");
+    assert!(items[1].get("o").is_none());
+}
+
 #[test]
 fn old_and_new_bells_can_coexist_in_the_same_export() {
     let mut rows = vec![vec![

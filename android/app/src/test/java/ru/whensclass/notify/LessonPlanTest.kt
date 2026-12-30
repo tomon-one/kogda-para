@@ -191,6 +191,19 @@ class LessonPlanTest {
     }
 
     @Test
+    fun `замена половины меняет заголовок, ссылку и ключ напоминания`() {
+        val physics = LessonDto(1, "Физика")
+        val history = LessonDto(1, "История")
+        val maths = LessonDto(1, "Математика", url = "https://webinar.ru/example", note = "вместо: Физика")
+        val previous = LessonAlarms.plan(day(physics, history), 20, night).single()
+        val next = requireNotNull(LessonAlarms.currentAlarm(day(maths, history), previous.key, 20, previous.names))
+        assertEquals("Математика / История", next.subject)
+        assertEquals(maths.url, LessonAlarms.joinUrl(next.lessons))
+        assertEquals("Математика", LessonAlarms.currentAlarm(day(maths), next.key, 20, next.names)?.subject)
+        assertEquals(null, LessonAlarms.currentAlarm(day(physics.copy(cancelled = 1)), previous.key, 20, previous.names))
+    }
+
+    @Test
     fun `отменённая половинка названа в напоминании о другой`() {
         val german = LessonDto(number = 4, subject = "Немецкий", room = "55/1", teachers = listOf("Миллер Д. Х."), cancelled = 1)
         val english = LessonDto(number = 4, subject = "Английский", room = "467", teachers = listOf("Уэллс Д. Р."))

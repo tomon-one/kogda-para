@@ -113,6 +113,10 @@ html:has(.screen.with-bottom) { scroll-padding-bottom: 80px; }
   .head, .tabs.float { position: static; }
 }
 
+/* Высокая шапка уезжает вместе с плашкой. Полоска дней остаётся. */
+.scroll-head > .head { position: relative; }
+.scroll-head > .tabs.float { position: static; }
+
 /* ——— настройки ——— */
 
 .cards { padding-top: 4px; }

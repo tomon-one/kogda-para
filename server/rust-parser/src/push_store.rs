@@ -30,6 +30,7 @@ fn version(dir: &Path) -> io::Result<Option<(u64, i64, i64)>> {
 pub enum Subscription {
     New(Value),
     Updated,
+    Superseded,
     Unknown,
     Full,
 }
@@ -111,7 +112,10 @@ impl Store {
                 for key in ["endpoint", "p256dh", "auth"] {
                     record[key] = keys[key].clone();
                 }
-                records.insert(keys["endpoint"].as_str().unwrap().to_owned(), record);
+                // Страница могла уже подписаться с новым выбором до прихода move.
+                records
+                    .entry(keys["endpoint"].as_str().unwrap().to_owned())
+                    .or_insert(record);
             }
             (true, true)
         })
@@ -127,6 +131,14 @@ impl Store {
         self.edit(dir, |records| {
             let endpoint = sub["endpoint"].as_str().unwrap().to_owned();
             let old = records.get(&endpoint);
+            // Проверяем под той же блокировкой, что и запись. Старые клиенты
+            // не передают номер изменения.
+            if let Some(revision) = sub["revision"].as_u64()
+                && let Some(previous) = old.and_then(|s| s["revision"].as_u64())
+                && revision <= previous
+            {
+                return (Subscription::Superseded, false);
+            }
             let same = old.is_some_and(|s| s["kind"] == sub["kind"] && s["id"] == sub["id"]);
             if !known && !same {
                 return (Subscription::Unknown, false);
@@ -238,6 +250,13 @@ pub fn parse(body: &Value) -> Result<Value, &'static str> {
     record["digest"] = json!(digest);
     record["extras"] = json!(extras);
     record["site"] = json!(site);
+    if let Some(revision) = body.get("revision") {
+        let revision = revision
+            .as_u64()
+            .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+            .ok_or("revision — положительное целое в пределах точности JavaScript")?;
+        record["revision"] = json!(revision);
+    }
     Ok(record)
 }
 

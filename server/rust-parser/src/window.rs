@@ -129,6 +129,14 @@ fn changed(message: String) -> Failure {
     }
 }
 
+fn missing_day(title: &str, day: Date) -> Failure {
+    Failure {
+        kind: "SheetNotFound",
+        message: format!("новый набор листов ('{title}') не покрывает {day}, прежний покрывал"),
+        starts: None,
+    }
+}
+
 fn parse(w: Window, out: &mut ResultSet) -> Result<(), Failure> {
     let mut first_rows = crate::Map::new();
     let mut req = Request {
@@ -141,6 +149,11 @@ fn parse(w: Window, out: &mut ResultSet) -> Result<(), Failure> {
         teacher_pairs: w.teacher_pairs,
         request_teacher_pairs: !w.canary,
     };
+    let previous_today = req.previous.as_ref().filter(|s| s.dates.contains(&w.today));
+    let today_gid = previous_today
+        .and_then(|s| s.places.get(&w.today))
+        .and_then(|p| p.gid.as_ref());
+    let mut moved_today = None;
     let mut network = None;
     for (index, missing) in w.unavailable.iter().enumerate() {
         if let Some(reason) = &missing.rejected {
@@ -188,7 +201,7 @@ fn parse(w: Window, out: &mut ResultSet) -> Result<(), Failure> {
         });
         match checked {
             Ok(current) => match &mut out.snapshot {
-                Some(first) => merge::merge(first, current, true),
+                Some(first) => merge::merge(first, current, true)?,
                 None => out.snapshot = Some(current),
             },
             Err(failure) => {
@@ -202,7 +215,11 @@ fn parse(w: Window, out: &mut ResultSet) -> Result<(), Failure> {
                 }
                 let draft =
                     failure.kind == "SheetTooSmall" && failure.starts.is_some_and(|d| d > w.today);
-                let fatal = out.snapshot.is_none() && !draft;
+                let active = today_gid.is_some() && req.gid.as_ref() == today_gid;
+                let fatal = (out.snapshot.is_none() || active) && !draft;
+                if active && draft {
+                    moved_today = Some(req.sheet_title.clone());
+                }
                 out.exclude(req.sheet_title, failure, fatal);
                 if fatal {
                     out.reject_sheet();
@@ -216,20 +233,25 @@ fn parse(w: Window, out: &mut ResultSet) -> Result<(), Failure> {
             out.decision = Decision::FetchFailed { index };
         } else if out.next_rejected.is_some() {
             out.reject_sheet();
-        } else if !out.dropped.is_empty() {
+        } else if let Some(title) = out.dropped.keys().next() {
+            if previous_today.is_some() {
+                return Err(missing_day(title, w.today));
+            }
             out.decision = Decision::Pending;
         }
         return Ok(());
     };
 
-    // Дальняя неделя не подтверждает, что средняя скачалась. Проверяем
-    // сегодняшний день до подстановки сохранённых данных.
-    if !current.dates.contains(&w.today)
-        && let Some(gid) = req
-            .previous
-            .as_ref()
-            .and_then(|s| s.places.get(&w.today))
-            .and_then(|p| p.gid.as_ref())
+    // Пустая или частично заполненная дата на соседнем листе не заменяет
+    // недоступный лист. Проверяем до подстановки сохранённых пар.
+    let incomplete = previous_today.is_some_and(|old| {
+        !current.dates.contains(&w.today) || merge::adds_groups(current, old, w.today)
+    });
+    if incomplete && let Some(title) = moved_today {
+        return Err(missing_day(&title, w.today));
+    }
+    if incomplete
+        && let Some(gid) = today_gid
         && let Some((index, missing)) = w
             .unavailable
             .iter()
@@ -260,7 +282,7 @@ fn parse(w: Window, out: &mut ResultSet) -> Result<(), Failure> {
                 && let Some(gid) = missing.gid
                 && let Some(part) = merge::retain(old, missing.title, gid)
             {
-                merge::merge(current, part, false);
+                merge::merge(current, part, false)?;
             }
         }
         // Утренняя проверка читает только один лист из общего снимка.
@@ -283,15 +305,8 @@ fn parse(w: Window, out: &mut ResultSet) -> Result<(), Failure> {
         out.review.emptied = gates::emptied(old, current, w.today, dropped, &w.calendar);
         // Неделю могли перенести в другую вкладку. Даже при ручном приёме
         // сперва заново ищем лист, не заменяя известное расписание пустотой.
-        if !w.canary && old.dates.contains(&w.today) && !current.dates.contains(&w.today) {
-            return Err(Failure {
-                kind: "SheetNotFound",
-                message: format!(
-                    "новый набор листов ('{}') не покрывает {}, прежний покрывал",
-                    current.sheet_title, w.today
-                ),
-                starts: None,
-            });
+        if !w.canary && previous_today.is_some() && !current.dates.contains(&w.today) {
+            return Err(missing_day(&current.sheet_title, w.today));
         }
     }
     current.unread_since = if current.unread.is_empty() {

@@ -1,6 +1,12 @@
 package ru.whensclass.ui
 
+import android.os.SystemClock
+import androidx.compose.animation.core.Transition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -8,51 +14,80 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SecondaryTabRow
-import androidx.compose.material3.TabRowDefaults
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.zIndex
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import kotlin.math.roundToInt
+import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import java.time.LocalDate
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import ru.whensclass.data.ExamsDto
 import ru.whensclass.data.RetakesDto
 
@@ -137,7 +172,8 @@ internal fun ScheduleTabs(
     rowStays: Boolean = false,
     /** Компактный вид (настройка): ряды уезжают, как в альбомной. */
     compact: Boolean? = null,
-    content: @Composable ColumnScope.() -> Unit,
+    preload: List<Tab>,
+    content: @Composable ColumnScope.(Tab) -> Unit,
 ) {
     val tabsBottom = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val top = topTabs(teacherMode)
@@ -156,8 +192,12 @@ internal fun ScheduleTabs(
     // Насколько ряды уехали вверх: от минус их высоты до нуля.
     var shift by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(current, session.live, rowStays, tight) { shift = 0f }
+    val scope = rememberCoroutineScope()
     val collapse = remember {
         object : NestedScrollConnection {
+            var resumeAt = 0L
+            var scrolling by mutableStateOf(false)
+
             fun move(dy: Float): Float {
                 if (pinned || rowHeight == 0) return 0f
                 val next = (shift + dy).coerceIn(-rowHeight.toFloat(), 0f)
@@ -167,30 +207,34 @@ internal fun ScheduleTabs(
             }
 
             // Вверх — сначала уезжает ряд, потом листается список.
-            override fun onPreScroll(available: Offset, source: NestedScrollSource) =
-                if (available.y < 0f) Offset(0f, move(available.y)) else Offset.Zero
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                resumeAt = SystemClock.uptimeMillis() + 250
+                if (!scrolling) {
+                    scrolling = true
+                    // Возобновить замер скрытых списков, даже если новых кадров уже нет.
+                    scope.launch {
+                        do {
+                            delay(resumeAt - SystemClock.uptimeMillis())
+                        } while (SystemClock.uptimeMillis() < resumeAt)
+                        scrolling = false
+                    }
+                }
+                return if (available.y < 0f) Offset(0f, move(available.y)) else Offset.Zero
+            }
 
             // Вниз — ряд возвращается тем, что список не смог взять: он уже наверху.
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
                 if (available.y > 0f) Offset(0f, move(available.y)) else Offset.Zero
         }
     }
+    val transition = updateTransition(current, label = "вкладки")
+    val column = transition.animateFloat({ tween(200) }, label = "колонка") {
+        if (it == top[1] || it == Tab.ROOMS) 1f else 0f
+    }
+    val row = transition.animateFloat({ tween(200) }, label = "ряд") { if (it in top) 0f else 1f }
     val upper: @Composable () -> Unit = {
-        // Полоска рисуется только в том ряду, где выбранная вкладка: иначе подчёркнутыми оказались бы две.
-        SecondaryTabRow(
-            selectedTabIndex = top.indexOf(current).coerceAtLeast(0),
-            containerColor = MaterialTheme.colorScheme.background,
-            divider = {},
-            indicator = {
-                val index = top.indexOf(current)
-                if (index >= 0) {
-                    TabRowDefaults.SecondaryIndicator(
-                        Modifier.tabIndicatorOffset(index, matchContentSize = false),
-                    )
-                }
-            },
-        ) {
-            top.forEach { TabButton(it, current, onPick) }
+        TabRow(column, row, lower = false) {
+            top.forEach { TabButton(it, it == current, onPick) }
         }
     }
     androidx.compose.runtime.CompositionLocalProvider(LocalTabsBottom provides tabsBottom) {
@@ -214,33 +258,161 @@ internal fun ScheduleTabs(
         ) {
             Column {
                 if (rowsGo) upper()
-                SecondaryTabRow(
-                    selectedTabIndex = lowerIndex.coerceAtLeast(0),
-                    containerColor = MaterialTheme.colorScheme.background,
-                    divider = {},
-                    indicator = {
-                        // Полоску под нижним рядом — только когда там и правда выбран раздел: иначе
-                        // она подчёркивает пустое место.
-                        if (lowerIndex >= 0) {
-                            TabRowDefaults.SecondaryIndicator(
-                                Modifier.tabIndicatorOffset(lowerIndex, matchContentSize = false),
-                            )
-                        }
-                    },
-                ) {
+                TabRow(column, row, lower = true) {
                     val target = if (lowerIndex == 0) current else session.first
-                    TabButton(target, current, onPick, session.live, session.title)
-                    TabButton(Tab.ROOMS, current, onPick)
+                    TabButton(target, target == current, onPick, session.live, session.title)
+                    TabButton(Tab.ROOMS, current == Tab.ROOMS, onPick)
                 }
             }
         }
         Spacer(Modifier.height(8.dp).fillMaxWidth().holdTouches())
-        // Под рядами для «Стекла». Содержимое видно уже в первом кадре перехода.
-        Column(
+        // Под рядами для «Стекла».
+        TabPages(
+            transition, preload, { collapse.scrolling },
             Modifier.weight(1f).zIndex(-1f).nestedScroll(collapse),
-            content = content,
+            content,
         )
     }
+    }
+}
+
+internal val LocalTabActive = staticCompositionLocalOf<State<Boolean>> { mutableStateOf(true) }
+private val LocalListPreparation = staticCompositionLocalOf { Mutex() }
+
+private val LazyListState.scrolled: Boolean
+    get() = firstVisibleItemIndex != 0 || firstVisibleItemScrollOffset != 0
+
+/** При раннем входе сначала рисуем шапку графика. Для восстановления прокрутки сразу нужны все строки. */
+@Composable
+internal fun LazyListState.showRowsAfterHeader(): Boolean {
+    val active = LocalTabActive.current
+    var ready by remember(this) { mutableStateOf(!active.value || scrolled) }
+    if (!ready) LaunchedEffect(this) { withFrameNanos { ready = true } }
+    return ready
+}
+
+/** Скрытый список измеряем по четвертям. При раннем входе показываем первые строки сразу. */
+@Composable
+internal fun preloadedList(list: LazyListState): Modifier {
+    val active = LocalTabActive.current.value
+    val steps = 4
+    var step by remember {
+        // При возврате на сохранённую позицию список нужен во всю высоту с первого кадра.
+        mutableIntStateOf(if (list.scrolled) steps else 0)
+    }
+    val measured = remember { MutableStateFlow(-1) }
+    val preparation = LocalListPreparation.current
+    LaunchedEffect(active) {
+        if (step == steps) return@LaunchedEffect
+        if (active) {
+            // После шапки отдельно измеряем начало списка, затем половину и оставшиеся строки.
+            while (step < steps / 2) withFrameNanos { step++ }
+            withFrameNanos { step = steps }
+            return@LaunchedEffect
+        }
+        preparation.withLock {
+            while (step < steps) {
+                // При прокрутке TabPages пропускает скрытые списки. Не копим шаги за это время.
+                measured.first { it >= step }
+                delay(32)
+                withFrameNanos { step++ }
+            }
+            measured.first { it == steps }
+        }
+    }
+    return Modifier.layout { child, bounds ->
+        val part = if (active) maxOf(step, 1) else step
+        val list = if (part == steps) child.measure(bounds) else {
+            val height = bounds.maxHeight / steps * part
+            child.measure(bounds.copy(minHeight = minOf(bounds.minHeight, height), maxHeight = height))
+        }
+        measured.value = part
+        layout(list.width, list.height) { list.place(0, 0) }
+    }
+}
+
+/** Готовые списки измеряем заранее. Во время перехода рисуем только выбранный. */
+@Composable
+private fun TabPages(
+    transition: Transition<Tab>,
+    preload: List<Tab>,
+    scrolling: () -> Boolean,
+    modifier: Modifier,
+    content: @Composable ColumnScope.(Tab) -> Unit,
+) {
+    val current = transition.targetState
+    var prepared by remember { mutableStateOf(setOf(current)) }
+    val preparation = remember { Mutex() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val focus = LocalFocusManager.current
+    LaunchedEffect(current) {
+        focus.clearFocus()
+        if (current !in prepared) prepared += current
+    }
+    LaunchedEffect(lifecycle, preload, current) {
+        if (preload.all { it in prepared }) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            // Дать расписанию или переходу отрисоваться до подготовки соседей.
+            withFrameNanos { }
+            delay(250)
+            for (page in preload) {
+                if (page in prepared) continue
+                // Последние строки списка и новая вкладка не должны попасть в один кадр.
+                // Открытие по нажатию идёт через current и не ждёт подготовки.
+                preparation.withLock {
+                    withFrameNanos { }
+                    snapshotFlow(scrolling).first { !it }
+                    prepared += page
+                }
+                // Пока идёт запрос кабинетов, можно подготовить аттестацию до раскладки этажей.
+                if (page == Tab.ROOMS) withFrameNanos { } else delay(160)
+            }
+        }
+    }
+    Layout(
+        modifier = modifier.fillMaxSize(),
+        content = {
+            for (page in prepared + current) key(page) {
+                val active = page == current
+                val progress = transition.animateFloat({ tween(200) }, label = page.title) {
+                    if (it == page) 1f else 0f
+                }
+                CompositionLocalProvider(
+                    LocalTabActive provides rememberUpdatedState(active),
+                    LocalListPreparation provides preparation,
+                ) {
+                    // Скрытые кабинеты уже размещены, но не должны участвовать в навигации.
+                    val hidden = if (page == Tab.ROOMS && !active) Modifier
+                        .clearAndSetSemantics { hideFromAccessibility() }
+                        .focusProperties { onEnter = { cancelFocusChange() } }.focusGroup()
+                    else Modifier
+                    Column(
+                        Modifier.layoutId(page).fillMaxSize().then(hidden)
+                            .graphicsLayer {
+                                // Без отдельного буфера. Новые строки видны уже в первом кадре.
+                                compositingStrategy = CompositingStrategy.ModulateAlpha
+                                alpha = 0.3f + 0.7f * progress.value
+                                // Дробный сдвиг меняет способ отрисовки размытого слоя расписания.
+                                translationY = ((1f - progress.value) * 12.dp.toPx()).roundToInt().toFloat()
+                            },
+                    ) { content(page) }
+                }
+            }
+        },
+    ) { children, constraints ->
+        val visible = children.first { it.layoutId == current }.measure(constraints)
+        // Пока прячется ряд вкладок, доступная высота меняется на каждом пикселе.
+        var rooms: Placeable? = null
+        if (!scrolling()) children.forEach {
+            if (it.layoutId == current) return@forEach
+            val page = it.measure(constraints)
+            if (it.layoutId == Tab.ROOMS) rooms = page
+        }
+        layout(visible.width, visible.height) {
+            // Первую раскладку этажей выполняем за экраном до нажатия на вкладку.
+            rooms?.place(visible.width * 2, 0)
+            visible.place(0, 0)
+        }
     }
 }
 
@@ -275,7 +447,7 @@ internal fun ExplanationContent(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (busy) {
+        if (busy && LocalTabActive.current.value) {
             CircularProgressIndicator(modifier = Modifier.size(28.dp).padding(bottom = 4.dp))
             Spacer(Modifier.height(12.dp))
         }
@@ -306,52 +478,62 @@ internal fun ExplanationContent(
 
 // На первом нажатии компиляция шейдера волны задерживает показ вкладки.
 @Composable
-internal fun Modifier.tabHighlight(source: MutableInteractionSource): Modifier {
-    val pressed by source.collectIsPressedAsState()
-    val focused by source.collectIsFocusedAsState()
-    val hovered by source.collectIsHoveredAsState()
+internal fun Modifier.tabHighlight(source: MutableInteractionSource, radius: Dp = 0.dp): Modifier {
+    val pressed = source.collectIsPressedAsState()
+    val focused = source.collectIsFocusedAsState()
+    val hovered = source.collectIsHoveredAsState()
     val tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-    return drawBehind { if (pressed || focused || hovered) drawRect(tint) }
+    return drawBehind {
+        if (pressed.value || focused.value || hovered.value) drawRoundRect(tint, cornerRadius = CornerRadius(radius.toPx()))
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TabButton(tab: Tab, current: Tab, onPick: (Tab) -> Unit, live: Boolean = false, title: String = tab.title) {
-    val source = remember { MutableInteractionSource() }
-    CompositionLocalProvider(LocalRippleConfiguration provides null) {
-        Tab(
-            selected = tab == current,
-            interactionSource = source,
-            modifier = Modifier.tabHighlight(source),
-            onClick = { onPick(tab) },
-            text = {
-                if (live) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        // Тесно (крупный шрифт) — сначала мельчает, как остальные вкладки.
-                        autoSize = FIT,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(50))
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                    return@Tab
+private fun TabRow(column: State<Float>, row: State<Float>, lower: Boolean, content: @Composable RowScope.() -> Unit) {
+    val tint = MaterialTheme.colorScheme.primary
+    Row(
+        Modifier.fillMaxWidth().height(48.dp).graphicsLayer()
+            .background(MaterialTheme.colorScheme.background).selectableGroup()
+            .drawBehind {
+                // Одна полоска на два ряда. Во время перехода между рядами они делят её яркость.
+                val alpha = if (lower) row.value else 1f - row.value
+                if (alpha > 0f) {
+                    val width = size.width / 2
+                    val x = width * if (layoutDirection == LayoutDirection.Ltr) column.value else 1f - column.value
+                    val y = size.height - 1.dp.toPx()
+                    drawLine(tint, Offset(x, y), Offset(x + width, y), 2.dp.toPx(), alpha = alpha)
                 }
-                Text(
-                    title,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    // Тесно (крупный шрифт, разделённый экран) — «Преподавателям» мельчает, многоточие
-                    // — только если и так не влезло.
-                    overflow = TextOverflow.Ellipsis,
-                    autoSize = FIT,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
             },
+        content = content,
+    )
+}
+
+@Composable
+private fun RowScope.TabButton(tab: Tab, selected: Boolean, onPick: (Tab) -> Unit, live: Boolean = false, title: String = tab.title) {
+    val source = remember { MutableInteractionSource() }
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.weight(1f).fillMaxSize().tabHighlight(source)
+            .selectable(
+                selected, interactionSource = source, indication = null,
+                role = Role.Tab, onClick = { onPick(tab) },
+            )
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (live) FontWeight.SemiBold else null,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            // Тесно (крупный шрифт, разделённый экран) — «Преподавателям» мельчает, многоточие в последнюю очередь.
+            autoSize = FIT,
+            color = if (live) colors.primary else colors.onSurface,
+            modifier = if (live) Modifier
+                .background(colors.primary.copy(alpha = 0.14f), RoundedCornerShape(50))
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+            else Modifier,
         )
     }
 }

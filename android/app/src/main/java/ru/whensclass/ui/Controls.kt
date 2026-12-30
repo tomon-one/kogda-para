@@ -29,10 +29,10 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.modifiers.TextAutoSizeLayoutScope
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,11 +57,14 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
@@ -80,11 +83,15 @@ val BUTTON_HEIGHT = 44.dp
  * растут со шрифтом, и при шрифте 2,0 «Преподавателям» уходило в многоточие. Только с `maxLines =
  * 1`: с `softWrap = false` Compose не видит, что текст не влез.
  */
-internal val FIT: TextAutoSize
-    @Composable get() {
-        val smallest = with(LocalDensity.current) { 10.dp.toSp() }
-        return TextAutoSize.StepBased(minFontSize = smallest, maxFontSize = 14.sp, stepSize = 0.5.sp)
+internal data object FIT : TextAutoSize {
+    override fun TextAutoSizeLayoutScope.getFontSize(constraints: Constraints, text: AnnotatedString): TextUnit {
+        // Большинство подписей помещается сразу. Для них достаточно одного замера.
+        val full = performLayout(constraints, text, 14.sp)
+        if (!full.hasVisualOverflow && full.lineCount == 1 && !full.isLineEllipsized(0)) return 14.sp
+        val fit = TextAutoSize.StepBased(minFontSize = 10.dp.toSp(), maxFontSize = 14.sp, stepSize = 0.5.sp)
+        return with(fit) { getFontSize(constraints, text) }
     }
+}
 
 /** Движение бегунка: пружина без подпрыгивания — сдвиг за ровное время читается как рывок. */
 private val MOTION = spring<Float>(
@@ -102,8 +109,7 @@ internal fun MinimalSwitch(checked: Boolean) {
     )
     val trackOn = MaterialTheme.colorScheme.primary
     val trackOff = MaterialTheme.colorScheme.surfaceVariant
-    // Рамка держит форму дорожки там, где её заливка почти совпадает с карточкой: «Стекло»,
-    // тёмная тема и «Vice».
+    // В тёмной теме и «Стекле» заливка дорожки почти совпадает с карточкой.
     val edge = MaterialTheme.colorScheme.outlineVariant
     // Кружок выключенного читается на любой карточке; включённого — цветом текста на primary.
     val thumbOn = MaterialTheme.colorScheme.onPrimary
@@ -191,8 +197,7 @@ fun <T> Segmented(
         modifier = modifier
             .fillMaxWidth()
             .height(BUTTON_HEIGHT)
-            .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
             .padding(3.dp)
             .selectableGroup(),
     ) {
@@ -210,15 +215,15 @@ fun <T> Segmented(
                             drawLine(divider, Offset(x, center.y - half), Offset(x, center.y + half), 1.dp.toPx())
                         }
                     }
-                    .clip(RoundedCornerShape(10.dp))
                     // Выбранное — плашкой цвета карточки с красной рамкой: на подложке с оттенком
                     // красный текст недотягивал до 4,5:1 (как на сайте).
-                    .background(if (on) MaterialTheme.colorScheme.surface else Color.Transparent)
                     .then(
-                        if (on) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
+                        if (on) Modifier
+                            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
                         else Modifier,
                     )
-                    .tabHighlight(source)
+                    .tabHighlight(source, 10.dp)
                     .selectable(
                         selected = on, interactionSource = source, indication = null,
                         role = Role.RadioButton, onClick = { onPick(value) },
@@ -401,20 +406,37 @@ internal fun ClearSearch(query: String, onClear: () -> Unit) {
 
 /** Поле поиска списков: одно на все экраны, чтобы высота и скругление не расходились. */
 @androidx.compose.runtime.Composable
-internal fun SearchField(query: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier) {
+internal fun SearchField(
+    query: String,
+    onChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    prefilled: Boolean = false,
+) {
     val shape = RoundedCornerShape(14.dp)
     val field = modifier.fillMaxWidth().padding(vertical = 8.dp)
     // Первое создание редактора и подключение к клавиатуре задерживают открытие списка.
-    val restored = remember { query.isNotEmpty() }
+    val restored = remember { query.isNotEmpty() && !prefilled }
     var editing by remember { mutableStateOf(false) }
-    if (!restored && !editing && query.isEmpty()) {
-        Box(
+    if (!restored && !editing && (query.isEmpty() || prefilled)) {
+        val source = remember { MutableInteractionSource() }
+        Row(
             field.border(1.dp, MaterialTheme.colorScheme.outline, shape)
-                .clip(shape).clickable(role = Role.Button) { editing = true }
-                .heightIn(min = 56.dp).padding(horizontal = 16.dp),
-            contentAlignment = Alignment.CenterStart,
+                .tabHighlight(source, 14.dp)
+                .clickable(source, indication = null, role = Role.Button) { editing = true }
+                .heightIn(min = 56.dp).padding(start = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (query.isEmpty()) {
+                Text(label, Modifier.padding(end = 16.dp), style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Text(
+                    query, Modifier.weight(1f).semantics { contentDescription = "$label, $query" },
+                    style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                ClearSearch(query) { onChange("") }
+            }
         }
         return
     }
@@ -429,13 +451,16 @@ internal fun SearchField(query: String, onChange: (String) -> Unit, label: Strin
         shape = shape,
         modifier = field.focusRequester(focus).semantics { contentDescription = label },
     )
-    if (editing) LaunchedEffect(focus) { focus.requestFocus() }
+    if (editing) {
+        val active = LocalTabActive.current
+        LaunchedEffect(focus) { if (active.value) focus.requestFocus() }
+    }
 }
 
 /** Крутилка, пока список грузится. */
 @androidx.compose.runtime.Composable
 internal fun Loading() = Row(Modifier.fillMaxWidth().padding(32.dp), horizontalArrangement = Arrangement.Center) {
-    androidx.compose.material3.CircularProgressIndicator()
+    if (LocalTabActive.current.value) androidx.compose.material3.CircularProgressIndicator()
 }
 
 /**

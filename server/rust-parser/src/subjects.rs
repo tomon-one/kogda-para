@@ -83,6 +83,9 @@ fn shorten(name: &str) -> Option<String> {
         .trim();
     let cleaned = crate::re!(r"(?i)\b(преподавател[а-я]*|студент[а-я]*|кабинет[а-я]*|онлайн|заболел[а-я]*|омена|замена|группа|явка|обязательна)\b.*$").replace(base,"");
     let cleaned = cleaned.trim_matches([' ', '.', ',', ';', ':']);
+    let subject = mark.replace(cleaned, "");
+    let marked = mark.is_match(name) || subject != cleaned;
+    let cleaned = subject.as_ref();
     let key = cleaned
         .to_lowercase()
         .replace('ё', "е")
@@ -116,8 +119,16 @@ fn shorten(name: &str) -> Option<String> {
         result.push(' ');
         result.push_str(s);
     }
-    if mark.is_match(name) {
+    if marked {
         result.push_str(" (зачёт)");
     }
     Some(result)
+}
+
+#[test]
+fn credit_survives_an_attendance_note() {
+    assert_eq!(
+        shorten("Безопасность жизнедеятельности ЗАЧЁТ, явка обязательна").as_deref(),
+        Some("БЖД (зачёт)")
+    );
 }

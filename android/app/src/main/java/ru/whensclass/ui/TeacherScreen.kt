@@ -193,12 +193,13 @@ fun TeacherScreen(
     }
 
     // Системное «назад» — к списку и к своему расписанию, как кнопки на экране.
-    BackHandler(enabled = picked != null) { close() }
-    BackHandler(enabled = picked == null && ownSchedule != null && browsing) { browsing = false }
+    val active by LocalTabActive.current
+    BackHandler(enabled = picked != null && active) { close() }
+    BackHandler(enabled = picked == null && ownSchedule != null && browsing && active) { browsing = false }
 
     // reloadKey меняется по обновлению: перечитываем расписание открытого сейчас преподавателя.
-    LaunchedEffect(pickedId, reloadKey) {
-        val teacher = picked ?: return@LaunchedEffect
+    if (picked != null && active) LaunchedEffect(pickedId, reloadKey) {
+        val teacher = picked
         loading = true
         val answer = loadSchedule(teacher.id)
         val fresh = answer.body
@@ -217,7 +218,7 @@ fun TeacherScreen(
         ChosenTeacher(
             teacher = picked,
             schedule = schedule.takeIf { loadedFor == picked.id },
-            loading = loading,
+            loading = active && loading,
             reloadFailed = reloadFailed && !loading,
             failedCode = failedCode,
             unsupported = unsupported,
@@ -247,7 +248,7 @@ fun TeacherScreen(
 
         val list = teachers
         when {
-            list == null -> Centered { CircularProgressIndicator() }
+            list == null -> if (active) Centered { CircularProgressIndicator() }
 
             list.isEmpty() -> Centered {
                 Text(
@@ -271,6 +272,7 @@ fun TeacherScreen(
                 val separate = Modifier.fillMaxWidth().padding(bottom = 6.dp)
                     .clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surface)
                 LazyColumn(
+                    modifier = preloadedList(listState),
                     state = listState,
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
                 ) {

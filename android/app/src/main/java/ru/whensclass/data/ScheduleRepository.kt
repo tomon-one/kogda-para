@@ -144,7 +144,10 @@ class ScheduleRepository(
     suspend fun redrawWidgets() = updateWidgets()
 
     internal suspend fun updateWidgets() {
-        ru.whensclass.widget.redrawWidgets(context)
+        // После записи снимка ещё нужно обновить уведомления и будильники.
+        ru.whensclass.bestEffort("Обновление виджетов") {
+            ru.whensclass.widget.redrawWidgets(context)
+        }
     }
 
     /**
@@ -261,11 +264,21 @@ class ScheduleRepository(
      * Обновляет расписание. Сначала /v2/meta: если сервер таблицу не перечитывал, качать незачем.
      * Ошибку наружу не выносим: прежние пары лучше сообщения.
      */
-    suspend fun refresh(force: Boolean = false, ifOlderThan: Long = Long.MAX_VALUE): RefreshResult {
+    suspend fun refresh(
+        force: Boolean = false,
+        ifOlderThan: Long = Long.MAX_VALUE,
+        widgetRequest: Long? = null,
+    ): RefreshResult {
         val asked = System.currentTimeMillis()
         return refreshLock.withLock {
             // Звонок виджета и опрос открытого экрана могут совпасть.
             if (lastRefresh >= ifOlderThan) return@withLock RefreshResult.AlreadyFresh
+            // Проверяем под блокировкой, когда экран уже записал результат. lastRefresh отмечает и неудачные попытки.
+            if (!force && widgetRequest != null &&
+                widgetCheckCovered(widgetRequest, store.widgetState().fetchedAt, System.currentTimeMillis())
+            ) {
+                return@withLock RefreshResult.AlreadyFresh
+            }
             lastRefresh = System.currentTimeMillis()
             // Ждали чужой заход, а он не дозвался сервера: второй круг по тому же таймауту ничего не даст.
             silentFailure?.takeIf { (at, _) -> at in asked..System.currentTimeMillis() }?.let { (_, result) -> return@withLock result }
@@ -385,6 +398,12 @@ class ScheduleRepository(
                 // Сверка выбора ([subject]) — внутри writeIfStillAsked, чтобы её нельзя было забыть
                 // или переставить за запись. Другие группы пишет writeExtras.
                 choiceLock.withLock { writeIfStillAsked(asked.own(), { store.subject().own() }) {
+                    val previous = store.currentSchedule()
+                    // Смена на резерв и возврат иначе объявились бы двумя изменениями расписания.
+                    if (fresh.isRollback(previous, meta)) {
+                        updateWidgets()
+                        return@writeIfStillAsked RefreshResult.AlreadyFresh
+                    }
                     store.clearNotFound()
                     // Ответ под другим id: группу или преподавателя переименовали, сервер ответил
                     // по памяти о старом имени.
@@ -395,7 +414,6 @@ class ScheduleRepository(
                     }
                     writeExtras(extras)
 
-                    val previous = store.currentSchedule()
                     // Окна нет: снимок сборки до 81-й не помечал обрубок, «добавилась пара» была бы ложной.
                     val comparable = store.windowFrom() != null
                     // Запись — внутри: отменённое посреди записи ожидание оставляет снимок, а

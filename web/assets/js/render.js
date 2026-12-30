@@ -235,7 +235,16 @@ export function redrawRefresh() {
 
 /** Под шапкой прилипает полоска дней: высота шапки меняется и при смене ширины окна. */
 export function measureHead(navigated) {
-  root.style.setProperty('--head-h', stuck(root.querySelector('.head')) + 'px');
+  var head = root.querySelector('.head');
+  var strip = root.querySelector('.week-strip');
+  if (head && strip) {
+    // У крупного шрифта плашка и группы растут в несколько строк. Оставляем
+    // расписанию хотя бы четверть окна, даже когда ряд разделов раскрыт.
+    var row = root.querySelector('.tabs.float');
+    var height = head.offsetHeight + (row ? row.offsetHeight : 0) + strip.offsetHeight;
+    head.parentNode.classList.toggle('scroll-head', height > window.innerHeight * 0.75);
+  }
+  root.style.setProperty('--head-h', stuck(head) + 'px');
   syncRow(navigated);
   // Фокус с клавиатуры — ниже всего, что прилипло сверху (app.css, scroll-padding).
   document.documentElement.style.setProperty('--covered', headHeight() + 'px');

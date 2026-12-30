@@ -16,6 +16,52 @@ const TODAY = iso(0);
 const TOMORROW = iso(1);
 const YESTERDAY = iso(-1);
 
+test('после отката открытая вкладка остаётся на своей сборке до перезагрузки', async () => {
+  const stores = new Map();
+  const caches = {
+    keys: async () => [...stores.keys()],
+    has: async k => stores.has(k),
+    delete: async k => stores.delete(k),
+    async open(k) {
+      if (!stores.has(k)) stores.set(k, new Map());
+      const store = stores.get(k);
+      return {
+        put: async (url, response) => store.set(url, response),
+        match: async url => store.get(url)?.clone(),
+      };
+    },
+  };
+  async function activate(build, restart = false) {
+    const handlers = {};
+    const self = {
+      registration: { scope: SCOPE },
+      clients: { matchAll: async () => [{ id: 'tab' }], claim: async () => {} },
+      skipWaiting: async () => {},
+      addEventListener(type, fn) { handlers[type] = fn; },
+    };
+    const fetch = async req => new Response(req.url === SCOPE ? '<meta content="' + build + '">' : build);
+    vm.runInNewContext(SOURCE.replace('__BUILD__', build), { self, caches, fetch, Request, Response, URL });
+    if (!restart) for (const type of ['install', 'activate']) {
+      let done;
+      handlers[type]({ waitUntil(p) { done = p; } });
+      await done;
+    }
+    return async clientId => {
+      let response;
+      handlers.fetch({ clientId, request: new Request(SCOPE + 'assets/js/store.js'), respondWith(p) { response = p; } });
+      return (await response).text();
+    };
+  }
+  await activate('A');
+  await activate('B');
+  await activate('A');
+  for (const restart of [false, true]) {
+    const read = await activate('C', restart);
+    assert.equal(await read('tab'), 'A');
+    assert.equal(await read('new'), 'C');
+  }
+});
+
 /** Воркер с поддельным браузером: уведомления — в списке, окна — в другом. */
 function worker(fetch, scope = SCOPE) {
   const shown = [];
@@ -107,6 +153,26 @@ test('повторное изменение остаётся последним,
   assert.deepEqual(w.opened, [SCOPE + '?day=' + TOMORROW]);
 });
 
+test('доставка после полуночи не меняет день сводки', async () => {
+  const w = worker();
+  await w.push({ t: 'digest', day: TODAY, title: 'Завтра к 1-й паре' });
+  const note = w.live()[0];
+  assert.equal(note.title, TODAY.slice(8) + '.' + TODAY.slice(5, 7) + ' к 1-й паре');
+  await w.click(note);
+  assert.deepEqual(w.opened, [SCOPE + '?day=' + TODAY]);
+});
+
+test('отмена дожидается напоминания, обе правки попадают в одну сводку', async () => {
+  const w = worker();
+  await Promise.all([
+    w.push({ t: 'lesson', n: 1, subject: 'Химия', who: 'group:a', end: Date.now() + 60000 }),
+    w.push(changes([[TODAY, 'отменили 1 пару: Химия']], 'group:a')),
+    w.push(changes([[TODAY, 'отменили 2 пару: Физика']], 'group:a')),
+  ]);
+  assert.deepEqual(w.live().map(n => n.tag), ['changes']);
+  assert.equal(w.live()[0].body, 'отменили 1 пару: Химия\nотменили 2 пару: Физика');
+});
+
 test('лишние висящие строки уходят с дальнего дня, а не сегодняшние', async () => {
   const w = worker();
   const older = [];
@@ -141,6 +207,30 @@ test('напоминание о паре, которую отменили или
   await w.push(changes([[TODAY, 'отменили 2 пару: Химия']], 'group:a'));
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(w.live().map((n) => n.tag), ['changes']);
+});
+
+test('запоздалая отмена не снимает напоминание другого получателя при том же предмете и номере', async () => {
+  const w = worker();
+  const lesson = { t: 'lesson', n: 1, subject: 'Алгебра', who: 'teacher:a', end: Date.now() + 600000 };
+  await w.push({ notification: { title: 'Алгебра', data: lesson } });
+  const notice = w.live()[0];
+  assert.equal(notice.data.who, 'teacher:a');
+  await w.push(changes([[TODAY, 'отменили 1 пару: Алгебра']], 'group:a'));
+  assert.equal(notice.closed, false);
+  await w.push(changes([[TODAY, 'отменили 1 пару: Алгебра']], 'teacher:a'));
+  assert.equal(notice.closed, true);
+  await w.push({ t: 'digest', who: 'teacher:a', day: TOMORROW });
+  assert.equal(w.live().find(n => n.tag === 'digest').data.who, 'teacher:a');
+});
+
+test('у старого напоминания без получателя учитывается предмет из отмены', async () => {
+  const w = worker();
+  await w.push({ t: 'lesson', n: 1, subject: 'Алгебра', end: Date.now() + 600000 });
+  const notice = w.live()[0];
+  await w.push(changes([[TODAY, 'пн, 11 января: отменили 1 пару: Биология']], 'group:b'));
+  assert.equal(notice.closed, false);
+  await w.push(changes([[TODAY, 'пн, 11 января: отменили 1 пару: Алгебра']], 'group:a'));
+  assert.equal(notice.closed, true);
 });
 
 test('запоздавшее напоминание не предлагает войти и не закрывает действующее', async () => {
@@ -195,11 +285,28 @@ test('напоминание висит, если изменилось не то
   assert.deepEqual(w.live().map((n) => n.tag).sort(), ['changes', 'lesson']);
 });
 
+test('отмена группы преподавателя убирает кнопку входа в комнату', async () => {
+  const w = worker();
+  await w.push({ t: 'lesson', n: 1, subject: 'Химия', who: 'teacher:a', join: 'https://example.invalid/lesson', end: Date.now() + 60000 });
+  await w.push(changes([[TODAY, 'отменили 1 пару (ТА-1/1): Химия']], 'teacher:a'));
+  assert.deepEqual(w.live().map(n => n.tag), ['changes']);
+});
+
+test('отмена первой пары убирает сводку только о ней', async () => {
+  const w = worker();
+  await w.push({ t: 'digest', who: 'group:a', day: TOMORROW, title: 'Завтра к 2-й паре' });
+  await w.push(changes([[TODAY, 'отменили 2 пару: Химия'], [TOMORROW, 'отменили 3 пару: Физика']], 'group:a'));
+  assert.ok(w.live().some(n => n.tag === 'digest'));
+  await w.push(changes([[TOMORROW, 'отменили 2 пару: Химия']], 'group:a'));
+  assert.deepEqual(w.live().map(n => n.tag), ['changes']);
+});
+
 test('«изменилось» о прошедших днях закрывается любым приходом', async () => {
   const w = worker();
   w.shown.push({ title: 'Расписание изменилось', tag: 'changes', data: { lines: [['2000-01-01', 'отменили 1 пару: Право']], who: 'group:a' },
     closed: false, close() { this.closed = true; } });
   await w.push({ t: 'lesson', title: '10:40 — Химия', body: 'Каб. 102', n: 2, end: Date.now() + 3600000 });
+  assert.deepEqual(w.live().map((n) => n.tag), ['lesson']);
   await w.push({ t: 'other', title: 'Проверка' });
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(w.live().map((n) => n.tag).sort(), ['lesson', 'other']);

@@ -163,6 +163,9 @@ pub(crate) async fn subscribe(State(config): State<Arc<Config>>, body: Bytes) ->
         Ok(Some(Ok(Subscription::Full))) => {
             error(StatusCode::SERVICE_UNAVAILABLE, "подписок слишком много")
         }
+        Ok(Some(Ok(Subscription::Superseded))) => {
+            error(StatusCode::CONFLICT, "подписка уже обновлена")
+        }
         Ok(Some(Ok(result))) => {
             if let Subscription::New(record) = result {
                 delivery::dispatch(&config, messages::hello(&record));

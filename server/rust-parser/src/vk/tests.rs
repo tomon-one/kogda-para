@@ -160,6 +160,29 @@ fn choices_are_private_and_old_buttons_still_work() {
 }
 
 #[test]
+fn repeated_event_does_not_restore_an_old_choice() {
+    let (_temp, mut b) = bot();
+    let event = |id: &str, text: &str| json!({"type":"message_new","event_id":id,"object":{"message":{"from_id":1,"text":text}}});
+    let first = event("a", "ТА");
+    b.handle(&first, now()).unwrap();
+    b.handle(&event("b", "ТС"), now()).unwrap();
+    assert!(b.handle(&first, now()).is_none());
+    assert!(ask(&mut b, "/1").text.starts_with("ТС-2/1"));
+    b.handle(&event("c", "ТА"), now()).unwrap();
+    assert!(ask(&mut b, "/1").text.starts_with("ТА-1/1"));
+}
+
+#[test]
+fn subgroup_requires_a_current_list_of_groups() {
+    let (_temp, mut b) = bot();
+    assert!(ask(&mut b, "/3").text.contains("группу целиком"));
+    ask(&mut b, "ТА");
+    b.offers.first_mut().unwrap().1.created -= std::time::Duration::from_secs(120);
+    assert!(ask(&mut b, "/3").text.contains("группу целиком"));
+    assert!(ask(&mut b, "ТС-2/3").text.starts_with("ТС-2/3"));
+}
+
+#[test]
 fn choices_expire_and_have_a_hard_limit() {
     let (_temp, mut b) = bot();
     for i in 1..=257 {
@@ -257,6 +280,7 @@ fn reader_tracks_replacements_and_preserves_a_good_copy() {
     .unwrap();
     let cached = ask(&mut b, "ta-1-1");
     assert!(!cached.text.contains("Важно:"));
+    assert!(cached.text.starts_with("Показана сохранённая копия."));
     assert!(cached.text.contains("Право"));
     assert!(cached.text.contains("Практика"));
     assert_eq!(fs::read_dir(dir).unwrap().count(), 3);

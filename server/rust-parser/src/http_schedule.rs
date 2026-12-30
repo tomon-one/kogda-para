@@ -35,6 +35,7 @@ pub(crate) struct View {
     generated: DateTime<Utc>,
     pub(crate) context: Context,
     pub(crate) teachers: crate::api_schedule::teachers::Index,
+    group_list: std::sync::OnceLock<PreparedJson>,
     teacher_list: std::sync::OnceLock<PreparedJson>,
     busy: Days<usize>,
     fullest: usize,
@@ -83,29 +84,48 @@ impl View {
 
 impl Schedule {
     pub(crate) fn load(&self, directory: &Path) -> Option<Arc<View>> {
-        self.schedule.snapshot(directory, |file| {
-            let data: Stored = serde_json::from_reader(BufReader::new(file)).ok()?;
-            if data.snapshot.groups.is_empty() || data.snapshot.dates.is_empty() {
-                return None;
-            }
-            let sheet_id = std::env::var("WHENSCLASS_SPREADSHEET_ID")
-                .unwrap_or_else(|_| "1FiMov0r4UUDKT6A56NWMImpoUakDC2YDevgaOpJQ7Qc".into());
-            let teachers = crate::api_schedule::teachers::Index::new(&data.snapshot);
-            let mut context = Context::from_snapshot(
-                data.snapshot,
-                data.generated.to_rfc3339_opts(SecondsFormat::Secs, true),
-                format!("https://docs.google.com/spreadsheets/d/{sheet_id}/edit"),
-            );
-            let (busy, fullest) = context.prepare();
-            Some(View {
-                generated: data.generated,
-                context,
-                teachers,
-                teacher_list: Default::default(),
-                busy,
-                fullest,
-                buildings: Default::default(),
-            })
+        self.with_source(directory).0
+    }
+
+    // Статус относится к этому чтению, даже если следующий запрос уже увидит новый файл.
+    pub(crate) fn with_source(&self, directory: &Path) -> (Option<Arc<View>>, bool) {
+        if let Some(view) = self.primary(directory) {
+            return (Some(view), false);
+        }
+        let backup = self
+            .schedule
+            .load(directory, &["snapshot.prev.json"], Self::parse);
+        (backup.or_else(|| self.schedule.last()), true)
+    }
+
+    pub(crate) fn primary(&self, directory: &Path) -> Option<Arc<View>> {
+        self.schedule
+            .load(directory, &["snapshot.json"], Self::parse)
+    }
+
+    fn parse(file: File) -> Option<View> {
+        let data: Stored = serde_json::from_reader(BufReader::new(file)).ok()?;
+        if data.snapshot.groups.is_empty() || data.snapshot.dates.is_empty() {
+            return None;
+        }
+        let sheet_id = std::env::var("WHENSCLASS_SPREADSHEET_ID")
+            .unwrap_or_else(|_| "1FiMov0r4UUDKT6A56NWMImpoUakDC2YDevgaOpJQ7Qc".into());
+        let teachers = crate::api_schedule::teachers::Index::new(&data.snapshot);
+        let mut context = Context::from_snapshot(
+            data.snapshot,
+            data.generated.to_rfc3339_opts(SecondsFormat::Secs, true),
+            format!("https://docs.google.com/spreadsheets/d/{sheet_id}/edit"),
+        );
+        let (busy, fullest) = context.prepare();
+        Some(View {
+            generated: data.generated,
+            context,
+            teachers,
+            group_list: Default::default(),
+            teacher_list: Default::default(),
+            busy,
+            fullest,
+            buildings: Default::default(),
         })
     }
 
@@ -171,7 +191,7 @@ impl Schedule {
         if !body["l"].is_array() || body["un"] == "missing" {
             return missing();
         }
-        cache.response(&payload, day, header_text(headers, header::IF_NONE_MATCH))
+        cache.response(&payload, day, conditional(headers).as_deref())
     }
 
     pub(crate) fn response(
@@ -232,7 +252,7 @@ impl Schedule {
                 "допустимы kind group или teacher и days от 1 до 14",
             );
         }
-        let Some(view) = self.load(&config.directory) else {
+        let (Some(view), backup) = self.with_source(&config.directory) else {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "расписание ещё не загружено",
@@ -253,8 +273,8 @@ impl Schedule {
             wire: None,
             home: None,
         };
-        let conditional = header_text(&headers, header::IF_NONE_MATCH);
-        let accept = header_text(&headers, header::ACCEPT_ENCODING).unwrap_or_default();
+        let conditional = conditional(&headers);
+        let (coding, identity_allowed) = encoding(&headers);
         let respond = |head: Header<'_>, body: &[u8]| Ok(http_response(head, body, home));
         let schedule = || view.answer(&config.directory, &query, kind);
         let result = if home {
@@ -275,14 +295,14 @@ impl Schedule {
                     "снимок изменился, начните с первой страницы",
                 );
             }
-            let (live, _) = status::live(config, &calendar, true);
+            let (live, _) = status::live(config, &calendar, true, backup);
             let home = Home {
                 schedule: None,
                 state: live,
                 notice: notice(&config.directory, now).unwrap_or(Value::Null),
                 revision,
-                encoding: encoding(accept),
-                if_none_match: conditional.map(str::to_owned),
+                encoding: coding,
+                if_none_match: conditional,
             };
             let meta = view.context.home_meta(&home.state, today);
             home.render(
@@ -298,11 +318,14 @@ impl Schedule {
             if target == Target::Teacher && schedule.is_null() {
                 return error(StatusCode::NOT_FOUND, "преподаватель не найден");
             }
+            let Some(coding) = coding else {
+                return crate::http::not_acceptable();
+            };
             V1 {
-                gzip: matches!(encoding(accept), Some(Encoding::Gzip)),
-                if_none_match: conditional.map(str::to_owned),
+                gzip: matches!(coding, Encoding::Gzip),
+                if_none_match: conditional,
             }
-            .render(&schedule, respond)
+            .render(&schedule, identity_allowed, respond)
         };
         result.unwrap_or_else(|_| {
             error(
@@ -407,41 +430,53 @@ pub(crate) fn notice(dir: &Path, now: DateTime<Utc>) -> Option<Value> {
     Some(result)
 }
 
-fn header_text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
-    headers.get(name)?.to_str().ok()
+pub(crate) fn conditional(headers: &HeaderMap) -> Option<String> {
+    let mut fields = headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok());
+    let mut condition = fields.next()?.to_owned();
+    for field in fields {
+        condition.push(',');
+        condition.push_str(field);
+    }
+    Some(condition)
 }
 
-pub(crate) fn encoding(accept: &str) -> Option<Encoding> {
-    let mut qualities = HashMap::new();
-    for token in accept.split(',') {
+pub(crate) fn encoding(headers: &HeaderMap) -> (Option<Encoding>, bool) {
+    let (mut gzip, mut plain, mut wildcard) = (None, None, None);
+    for token in headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+    {
         let (name, parameter) = token.trim().split_once(';').unwrap_or((token, ""));
         let quality = parameter
             .trim()
             .split_once('=')
             .filter(|(parameter, _)| parameter.eq_ignore_ascii_case("q"))
             .map_or(1.0, |(_, q)| q.trim().parse::<f32>().unwrap_or(0.0));
-        qualities.insert(
-            name.trim().to_ascii_lowercase(),
-            if (0.0..=1.0).contains(&quality) {
-                quality
-            } else {
-                0.0
-            },
-        );
+        let q = if (0.0..=1.0).contains(&quality) {
+            quality
+        } else {
+            0.0
+        };
+        match name.trim() {
+            "*" => wildcard = Some(q),
+            name if name.eq_ignore_ascii_case("gzip") => gzip = Some(q),
+            name if name.eq_ignore_ascii_case("identity") => plain = Some(q),
+            _ => (),
+        }
     }
-    let wildcard = qualities.get("*").copied();
-    if qualities.get("gzip").copied().or(wildcard).unwrap_or(0.0) > 0.0 {
+    let identity = plain.map_or(wildcard != Some(0.0), |q| q > 0.0);
+    let gzip = gzip.or(wildcard).unwrap_or(0.0);
+    let coding = if gzip > 0.0 && gzip >= plain.unwrap_or(0.0) {
         Some(Encoding::Gzip)
-    } else if qualities
-        .get("identity")
-        .copied()
-        .unwrap_or(if wildcard == Some(0.0) { 0.0 } else { 1.0 })
-        > 0.0
-    {
-        Some(Encoding::Identity)
     } else {
-        None
-    }
+        identity.then_some(Encoding::Identity)
+    };
+    (coding, identity)
 }
 
 fn http_response(head: Header<'_>, body: &[u8], home: bool) -> Response {
@@ -456,10 +491,10 @@ fn http_response(head: Header<'_>, body: &[u8], home: bool) -> Response {
             },
         );
     }
-    if head.status == 200 || home && head.status != 404 {
+    if matches!(head.status, 200 | 304) || home && head.status != 404 {
         response = response.header(header::CACHE_CONTROL, "public, no-cache");
     }
-    if home && head.status != 404 || matches!(head.encoding, Some(Encoding::Gzip)) {
+    if head.status != 404 {
         response = response.header(header::VARY, "Accept-Encoding");
     }
     if let Some(tag) = head.etag {

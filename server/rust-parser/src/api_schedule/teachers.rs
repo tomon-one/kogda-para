@@ -134,8 +134,7 @@ impl Index {
                                 && other.cancelled == l.cancelled
                                 && other.room == l.room
                                 && other.url == l.url
-                                && (other.online == l.online
-                                    || l.url.as_ref().is_some_and(|url| !url.is_empty()))
+                                && other.online == l.online
                         });
                         if let Some(entry) = same {
                             entry.groups.insert(group.name.clone());
