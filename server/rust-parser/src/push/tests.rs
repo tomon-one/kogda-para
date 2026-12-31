@@ -3,7 +3,7 @@ use crate::{push::subscribe, push_store, service::write_json};
 use axum::{extract::State, http::StatusCode};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use chrono::Duration as Delta;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::{Generate, sec1::ToSec1Point};
 
 fn at(hour: u32, minute: u32) -> NaiveDateTime {
     Date::from_ymd_opt(2026, 9, 29)
@@ -35,8 +35,8 @@ async fn api_validates_endpoint_choice_and_persists_atomically() {
     let config = Arc::new(Config::for_push_test(dir.path().into()));
     let call = |sub: &Value| subscribe(State(config.clone()), sub.to_string().into());
     let mut body = sub();
-    let key = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
-    body["keys"] = json!({"p256dh":B64.encode(key.public_key().to_encoded_point(false)),"auth":B64.encode([17;16])});
+    let key = p256::SecretKey::generate();
+    body["keys"] = json!({"p256dh":B64.encode(key.public_key().to_sec1_point(false)),"auth":B64.encode([17;16])});
     assert_eq!(call(&body).await.status(), StatusCode::SERVICE_UNAVAILABLE);
     snapshot(dir.path(), "211");
     for key in [

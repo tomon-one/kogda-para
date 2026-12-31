@@ -10,7 +10,12 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.unit.roundToIntSize
+import androidx.compose.ui.unit.toSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -114,10 +119,23 @@ internal fun AppTheme(theme: ThemeChoice, glass: Boolean, content: @Composable (
     CompositionLocalProvider(LocalGlassAmount provides glassAmount, LocalTile provides tile, LocalDivider provides divider) {
         MaterialTheme(colorScheme = scheme) {
             Surface(
-                modifier = Modifier.fillMaxSize().drawBehind {
-                    drawRect(backdrop)
-                    val glassLevel = glassAmount.value
-                    if (glassLevel > 0f) glowBackdrop(dark, glassLevel, drawBase = false)
+                modifier = Modifier.fillMaxSize().drawWithCache {
+                    val level = glassAmount.value
+                    if (level == 1f && backdrop == glassBase(dark) && size.minDimension >= 6f) {
+                        // Свет неподвижен. Для плавных градиентов достаточно одной точки на шесть
+                        // пикселей по каждой оси. Текст и карточки остаются в полном разрешении.
+                        val small = (size / 6f).roundToIntSize()
+                        val light = ImageBitmap(small.width, small.height, hasAlpha = false)
+                        CanvasDrawScope().draw(this, layoutDirection, Canvas(light), small.toSize()) { glowBackdrop(dark) }
+                        val screen = size.roundToIntSize()
+                        onDrawBehind { drawImage(light, dstSize = screen) }
+                    } else {
+                        // При смене темы меняются и цвет подложки, и яркость света.
+                        onDrawBehind {
+                            drawRect(backdrop)
+                            if (level > 0f) glowBackdrop(dark, level, drawBase = false)
+                        }
+                    }
                 },
                 color = androidx.compose.ui.graphics.Color.Transparent,
                 contentColor = scheme.onBackground,

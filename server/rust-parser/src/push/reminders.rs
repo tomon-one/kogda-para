@@ -366,7 +366,7 @@ impl Reminders {
             let Some(endpoint) = sub["endpoint"].as_str() else {
                 continue;
             };
-            let mark = format!("{:x}", Sha256::digest(endpoint))[..16].to_owned();
+            let mark = crate::hex(&Sha256::digest(endpoint)[..8]);
             if (10..=240).contains(&minutes) {
                 let alarms = current
                     .entry(minutes)

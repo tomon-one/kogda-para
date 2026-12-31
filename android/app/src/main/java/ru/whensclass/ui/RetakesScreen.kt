@@ -64,7 +64,7 @@ internal fun RetakesScreen(
         if (failed) {
             Explanation("Пересдачи не загрузились", failureText(answered, unsupported), onRetry = onRetry)
         } else {
-            Loading()
+            Loading("Загрузка пересдач…")
         }
         return
     }

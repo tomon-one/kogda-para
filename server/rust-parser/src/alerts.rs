@@ -62,7 +62,7 @@ pub(crate) async fn notify(dir: &Path, kind: &str, text: &str, good: bool) -> bo
         (4, "rotating_light")
     };
     let url = std::env::var("WHENSCLASS_NTFY_URL").unwrap_or_else(|_| "https://ntfy.sh/".into());
-    let Ok(client) = reqwest::Client::builder()
+    let Ok(client) = crate::fetch::client_builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))

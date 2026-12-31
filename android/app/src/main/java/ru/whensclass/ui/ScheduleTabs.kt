@@ -59,7 +59,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -140,7 +139,7 @@ internal fun assessmentTime(value: String): String {
 internal const val SHORT_SCREEN_DP = 480
 
 /**
- * Низ рядов вкладок на экране. «Стекло»: список уходит под шапку и вкладки и по этой границе
+ * Низ рядов вкладок с отступом до списка. «Стекло»: список уходит под шапку и вкладки и по этой границе
  * размывает себя под ними (DayList.kt).
  */
 internal val LocalTabsBottom = androidx.compose.runtime.compositionLocalOf<androidx.compose.runtime.State<Float>?> { null }
@@ -244,8 +243,6 @@ internal fun ScheduleTabs(
         // Сдвиг читается только при раскладке: прокрутка не пересобирает экран.
         Box(
             Modifier
-                // Свёрнутый ряд — нулевой высоты, у такого boundsInRoot пустой: считаем сами.
-                .onGloballyPositioned { tabsBottom.floatValue = it.positionInRoot().y + it.size.height }
                 .clipToBounds()
                 .layout { measurable, constraints ->
                     val row = measurable.measure(
@@ -269,7 +266,10 @@ internal fun ScheduleTabs(
         // Под рядами для «Стекла».
         TabPages(
             transition, preload, { collapse.scrolling },
-            Modifier.weight(1f).zIndex(-1f).nestedScroll(collapse),
+            // У свёрнутого ряда нулевая высота. Начало списка известно и в этом случае,
+            // а сдвиг входящей вкладки внутри TabPages на него не влияет.
+            Modifier.weight(1f).zIndex(-1f).nestedScroll(collapse)
+                .onGloballyPositioned { tabsBottom.floatValue = it.positionInRoot().y },
             content,
         )
     }
@@ -278,11 +278,13 @@ internal fun ScheduleTabs(
 
 internal val LocalTabActive = staticCompositionLocalOf<State<Boolean>> { mutableStateOf(true) }
 private val LocalListPreparation = staticCompositionLocalOf { Mutex() }
+private val LocalTabTransition = staticCompositionLocalOf<Transition<Tab>?> { null }
+internal val LocalRoomsLayout = staticCompositionLocalOf { mutableStateOf(false) }
 
 private val LazyListState.scrolled: Boolean
     get() = firstVisibleItemIndex != 0 || firstVisibleItemScrollOffset != 0
 
-/** При раннем входе сначала рисуем шапку графика. Для восстановления прокрутки сразу нужны все строки. */
+/** При раннем входе сначала рисуем шапку. Для восстановления прокрутки сразу нужны все строки. */
 @Composable
 internal fun LazyListState.showRowsAfterHeader(): Boolean {
     val active = LocalTabActive.current
@@ -291,42 +293,52 @@ internal fun LazyListState.showRowsAfterHeader(): Boolean {
     return ready
 }
 
-/** Скрытый список измеряем по четвертям. При раннем входе показываем первые строки сразу. */
+/** Скрытый список измеряем меньшими порциями, чтобы не задержать нажатие на соседнюю вкладку. */
 @Composable
 internal fun preloadedList(list: LazyListState): Modifier {
     val active = LocalTabActive.current.value
-    val steps = 4
+    val steps = 8
+    val quarter = steps / 4
     var step by remember {
         // При возврате на сохранённую позицию список нужен во всю высоту с первого кадра.
         mutableIntStateOf(if (list.scrolled) steps else 0)
     }
     val measured = remember { MutableStateFlow(-1) }
     val preparation = LocalListPreparation.current
+    val transition = LocalTabTransition.current
+    val roomsLayout = LocalRoomsLayout.current
     LaunchedEffect(active) {
         if (step == steps) return@LaunchedEffect
         if (active) {
-            // После шапки отдельно измеряем начало списка, затем половину и оставшиеся строки.
-            while (step < steps / 2) withFrameNanos { step++ }
-            withFrameNanos { step = steps }
+            while (step < steps) withFrameNanos { step = (step + quarter).coerceAtMost(steps) }
             return@LaunchedEffect
         }
         preparation.withLock {
             while (step < steps) {
                 // При прокрутке TabPages пропускает скрытые списки. Не копим шаги за это время.
                 measured.first { it >= step }
-                delay(32)
+                delay(12)
                 withFrameNanos { step++ }
             }
             measured.first { it == steps }
         }
     }
     return Modifier.layout { child, bounds ->
-        val part = if (active) maxOf(step, 1) else step
+        // Пока открывается соседняя вкладка, сохраняем прежнюю высоту скрытого списка.
+        val last = measured.value
+        val part = when {
+            // На первом кадре с поиском строки ещё не готовы. Пустой список измерять незачем.
+            active || last !in 0 until step -> step
+            roomsLayout.value || transition != null && transition.currentState != transition.targetState -> last
+            else -> step
+        }
+        measured.value = part
+        // Даже при нулевой высоте LazyColumn может собрать первую строку вместе с поиском.
+        if (part == 0) return@layout layout(bounds.minWidth, bounds.minHeight) {}
         val list = if (part == steps) child.measure(bounds) else {
             val height = bounds.maxHeight / steps * part
             child.measure(bounds.copy(minHeight = minOf(bounds.minHeight, height), maxHeight = height))
         }
-        measured.value = part
         layout(list.width, list.height) { list.place(0, 0) }
     }
 }
@@ -343,6 +355,7 @@ private fun TabPages(
     val current = transition.targetState
     var prepared by remember { mutableStateOf(setOf(current)) }
     val preparation = remember { Mutex() }
+    val roomsLayout = remember { mutableStateOf(false) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val focus = LocalFocusManager.current
     LaunchedEffect(current) {
@@ -380,9 +393,11 @@ private fun TabPages(
                 CompositionLocalProvider(
                     LocalTabActive provides rememberUpdatedState(active),
                     LocalListPreparation provides preparation,
+                    LocalTabTransition provides transition,
+                    LocalRoomsLayout provides roomsLayout,
                 ) {
-                    // Скрытые кабинеты уже размещены, но не должны участвовать в навигации.
-                    val hidden = if (page == Tab.ROOMS && !active) Modifier
+                    // Списки за экраном не должны участвовать в навигации.
+                    val hidden = if (!active) Modifier
                         .clearAndSetSemantics { hideFromAccessibility() }
                         .focusProperties { onEnter = { cancelFocusChange() } }.focusGroup()
                     else Modifier
@@ -391,9 +406,11 @@ private fun TabPages(
                             .graphicsLayer {
                                 // Без отдельного буфера. Новые строки видны уже в первом кадре.
                                 compositingStrategy = CompositingStrategy.ModulateAlpha
-                                alpha = 0.3f + 0.7f * progress.value
+                                // Сдвигаем готовый слой, чтобы при возврате не строить заново стекло и карточки.
+                                translationX = if (active) 0f else size.width * 2
+                                alpha = if (active) 0.3f + 0.7f * progress.value else 0f
                                 // Дробный сдвиг меняет способ отрисовки размытого слоя расписания.
-                                translationY = ((1f - progress.value) * 12.dp.toPx()).roundToInt().toFloat()
+                                translationY = if (active) ((1f - progress.value) * 12.dp.toPx()).roundToInt().toFloat() else 0f
                             },
                     ) { content(page) }
                 }
@@ -402,15 +419,17 @@ private fun TabPages(
     ) { children, constraints ->
         val visible = children.first { it.layoutId == current }.measure(constraints)
         // Пока прячется ряд вкладок, доступная высота меняется на каждом пикселе.
-        var rooms: Placeable? = null
-        if (!scrolling()) children.forEach {
-            if (it.layoutId == current) return@forEach
+        val hidden = if (scrolling()) emptyList() else children.mapNotNull {
+            if (it.layoutId == current) return@mapNotNull null
             val page = it.measure(constraints)
-            if (it.layoutId == Tab.ROOMS) rooms = page
+            // Графикам достаточно предварительного замера.
+            when (it.layoutId) {
+                Tab.STUDENTS, Tab.TEACHERS, Tab.ROOMS -> page
+                else -> null
+            }
         }
         layout(visible.width, visible.height) {
-            // Первую раскладку этажей выполняем за экраном до нажатия на вкладку.
-            rooms?.place(visible.width * 2, 0)
+            hidden.forEach { it.place(0, 0) }
             visible.place(0, 0)
         }
     }

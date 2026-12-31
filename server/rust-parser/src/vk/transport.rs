@@ -235,7 +235,7 @@ pub(crate) async fn run(dir: PathBuf) -> io::Result<()> {
         .and_then(|v| Duration::try_from_secs_f64(v).ok())
         .filter(|t| !t.is_zero())
         .ok_or_else(|| io::Error::other("неверный HTTP_TIMEOUT"))?;
-    let client = Client::builder()
+    let client = crate::fetch::client_builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(
@@ -378,7 +378,7 @@ mod tests {
             .route("/messages.send", send);
         let server = tokio::spawn(async move { axum::serve(socket, server).await.unwrap() });
         let mut api = Api {
-            client: Client::builder()
+            client: crate::fetch::client_builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(3))
                 .build()

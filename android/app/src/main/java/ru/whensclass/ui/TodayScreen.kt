@@ -179,12 +179,10 @@ fun TodayScreen(
 
     // В альбомной шапка уезжает при прокрутке вместе с вкладками (ScheduleTabs): неподвижная
     // отнимает больше половины высоты.
-    val short = shortScreen()
-    val bar = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    LaunchedEffect(short) { if (!short) bar.state.heightOffset = 0f }
+    val bar = if (shortScreen()) TopAppBarDefaults.exitUntilCollapsedScrollBehavior() else null
 
     Scaffold(
-        modifier = if (short) Modifier.nestedScroll(bar.nestedScrollConnection) else Modifier,
+        modifier = if (bar != null) Modifier.nestedScroll(bar.nestedScrollConnection) else Modifier,
         snackbarHost = {
             SnackbarHost(snackbar) { data ->
                 // Своя плашка: у Material она светлая в любой теме, а цвета карточки сливаются с
@@ -226,7 +224,7 @@ fun TodayScreen(
                 hasUpdate = hasUpdate,
                 onSettings = if (hasUpdate) onUpdateBadge else onSettings,
                 onTally = { showTally = true },
-                scrollBehavior = if (short) bar else null,
+                scrollBehavior = bar,
             )
         },
     ) { padding ->
@@ -295,7 +293,8 @@ fun TodayScreen(
                         return@ScheduleTabs
                     }
                     val otherEmpty = if (page == Tab.EXAMS) retakes?.rows?.isEmpty() else exams?.rows?.isEmpty()
-                    if (otherEmpty != true) {
+                    // До первого ответа ещё неизвестно, нужны ли две кнопки. При ошибке оставляем выбор.
+                    if (otherEmpty != true && (exams != null || retakes != null || retakesFailed)) {
                         Segmented(
                             listOf(Tab.EXAMS.title to Tab.EXAMS, Tab.RETAKES.title to Tab.RETAKES),
                             selected = page,

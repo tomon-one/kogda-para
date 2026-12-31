@@ -99,7 +99,7 @@ internal fun WeekStrip(
     val dark = MaterialTheme.colorScheme.isDark
     // У «Стекла» полоска висит над списком: размыто только под ней, вокруг список виден как есть.
     Box(modifier = modifier.fillMaxWidth().holdTouches().padding(start = 12.dp, end = 12.dp, top = STRIP_TOP, bottom = if (hasPicker) 2.dp else 8.dp)) {
-    if (glass != null) {
+    if (glass != null && glass.head == null) {
         Box(
             Modifier
                 .matchParentSize()

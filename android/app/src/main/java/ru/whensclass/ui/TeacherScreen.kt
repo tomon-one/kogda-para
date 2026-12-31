@@ -268,6 +268,7 @@ fun TeacherScreen(
                     else candidates.partition { it.id in pinned }
                 }
 
+                val showRows = listState.showRowsAfterHeader()
                 // Без общего зазора: строки одной буквы — одна карточка ([lettered]); отдельные сверху отступают сами.
                 val separate = Modifier.fillMaxWidth().padding(bottom = 6.dp)
                     .clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surface)
@@ -276,6 +277,7 @@ fun TeacherScreen(
                     state = listState,
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 24.dp),
                 ) {
+                    if (!showRows) return@LazyColumn
                     self?.let { own ->
                         item(key = "self-title") { SectionTitle("Ваше расписание") }
                         item(key = "self") {
@@ -320,7 +322,7 @@ fun TeacherScreen(
                         item(key = "others") { SectionTitle(othersTitle) }
                     }
                     // По буквам, как в «Найдите себя»: одна карточка на букву.
-                    lettered(others) { teacher, modifier ->
+                    lettered(others, batch = 2) { teacher, modifier ->
                         TeacherRow(
                             teacher = teacher,
                             pinned = false,

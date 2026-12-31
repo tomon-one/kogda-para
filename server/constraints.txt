@@ -10,15 +10,15 @@
 #
 
 annotated-doc==0.0.7
-annotated-types==0.8.0
-anyio==4.16.0
+annotated-types==0.9.0
+anyio==4.17.0
 APScheduler==3.11.4
 certifi==2026.11.20
 # Уведомления сайта: cryptography и то, что она тянет.
 cffi==2.1.1
 click==8.5.1
 cryptography==51.0.1
-fastapi==0.169.0
+fastapi==0.170.8
 h11==0.16.0
 httpcore==1.0.9
 httptools==0.9.0

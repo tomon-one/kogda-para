@@ -8,7 +8,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import androidx.emoji2.text.EmojiCompat
 import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
 import ru.whensclass.AppContainer
@@ -98,15 +97,18 @@ class ScheduleActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.Default) {
             AppContainer.store(applicationContext).screen.collect { screen.value = it }
         }
-        // Иначе через полсекунды после старта EmojiCompat заставит заново измерить весь текст.
-        if (EmojiCompat.isConfigured()) {
-            val emoji = EmojiCompat.get()
-            if (emoji.loadState == EmojiCompat.LOAD_STATE_DEFAULT) emoji.load()
+        // После установки сохранённое расписание может устареть. Проверяем его, пока готовится первый кадр.
+        val opening = mutableStateOf(true)
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                AppContainer.get(applicationContext).repository.refresh()
+            } finally {
+                opening.value = false
+            }
         }
         val savedIcon = savedInstanceState?.getString(KEY_ICON)
         if (savedIcon != null) pendingIcon = LauncherIcon.entries.find { it.name == savedIcon }
         enableEdgeToEdge()
-        // За свежим расписанием сходит сам экран (App): он же покажет результат.
         rotated = savedInstanceState != null
 
         // Виджет мог попросить конкретный день, а уведомление о версии — настройки с кнопкой установки.
@@ -119,8 +121,10 @@ class ScheduleActivity : ComponentActivity() {
         )
         setContent {
             val open = opened.value
+            val snapshot = screen.value
             App(
-                snapshot = screen.value,
+                snapshot = snapshot,
+                loading = snapshot?.shownSchedule == null && opening.value,
                 startDay = open.day,
                 openUpdate = open.update,
                 openExams = open.exams,

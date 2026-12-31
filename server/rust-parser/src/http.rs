@@ -9,7 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -392,7 +392,7 @@ pub(crate) async fn listen(
         .and_then(|b| p256::SecretKey::from_slice(&b).ok());
     let public_key = secret
         .as_ref()
-        .map(|k| URL_SAFE_NO_PAD.encode(k.public_key().to_encoded_point(false).as_bytes()));
+        .map(|k| URL_SAFE_NO_PAD.encode(k.public_key().to_sec1_point(false).as_bytes()));
     let min_build = std::env::var("WHENSCLASS_MIN_BUILD")
         .unwrap_or_else(|_| "0".into())
         .parse()

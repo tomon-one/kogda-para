@@ -6,8 +6,6 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.layout
 import kotlin.math.roundToInt
@@ -324,17 +322,15 @@ internal fun ScheduleDays(
             val under = if (source.head == null) Modifier else {
                 // Строки стоят там же, где без этого: на сколько список вытянут
                 // вверх, на столько больше отступ над первой строкой.
-                Modifier
-                    .onGloballyPositioned { reach = maxOf(reach, it.positionInRoot().y.roundToInt()) }
-                    .layout { measurable, constraints ->
-                        // До первой раскладки уже известны низ списка и доступная ему высота.
-                        if (reach == 0 && contentBottomPx > constraints.maxHeight) {
-                            reach = contentBottomPx - constraints.maxHeight
-                        }
-                        val height = constraints.maxHeight + reach
-                        val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
-                        layout(placeable.width, constraints.maxHeight) { placeable.place(0, -reach) }
-                    }
+                Modifier.layout { measurable, constraints ->
+                    // При известной нижней границе не ждём координат вкладок и повторного замера.
+                    val top = if (contentBottomPx > 0) contentBottomPx - constraints.maxHeight
+                        else source.head.value.roundToInt()
+                    reach = maxOf(reach, top)
+                    val height = constraints.maxHeight + reach
+                    val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
+                    layout(placeable.width, constraints.maxHeight) { placeable.place(0, -reach) }
+                }
             }
             val cover = Modifier.glassSource(source) { (stripHeight + reach).toFloat() }
             // Измеряем полоску до списка, чтобы уже в первом кадре учесть её высоту.

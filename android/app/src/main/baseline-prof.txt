@@ -10,13 +10,18 @@ HSPLru/whensclass/ui/TodayTopBarKt**->**(**)**
 HSPLru/whensclass/ui/ScheduleTabsKt**->**(**)**
 HSPLru/whensclass/ui/WeekStripKt**->**(**)**
 HSPLru/whensclass/ui/DayListKt**->**(**)**
+HSPLru/whensclass/ui/DayCardKt**->**(**)**
+HSPLru/whensclass/ui/GlassKt**->**(**)**
 HSPLru/whensclass/ui/ScheduleComparisonKt**->**(**)**
 HSPLru/whensclass/data/ScheduleStore**->**(**)**
 HSPLru/whensclass/data/StoreScreenKt**->**(**)**
 HSPLru/whensclass/data/ScheduleDto**->**(**)**
 HSPLru/whensclass/data/DayDto**->**(**)**
 
-# Первое открытие и прокрутка списка преподавателей.
+# Первое открытие вкладок и прокрутка списков.
 HPLru/whensclass/ui/TeacherScreenKt**->**(**)**
+HPLru/whensclass/ui/RoomsScreenKt**->**(**)**
+HPLru/whensclass/ui/ExamsScreenKt**->**(**)**
+HPLru/whensclass/ui/RetakesScreenKt**->**(**)**
 HPLru/whensclass/ui/ListPartsKt**->**(**)**
 HPLru/whensclass/ui/ControlsKt;->SearchField**(**)**

@@ -40,7 +40,7 @@ enum Outcome {
 }
 impl Sender {
     pub(crate) fn new(key: p256::SecretKey) -> std::io::Result<Self> {
-        let client = Client::builder()
+        let client = crate::fetch::client_builder()
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
@@ -274,6 +274,7 @@ pub(super) fn dispatch(config: &Arc<Config>, mut job: Job) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use p256::elliptic_curve::Generate;
     #[test]
     fn transient_and_dead_subscriptions() {
         assert!(matches!(classify(202, None, None), Outcome::Delivered));
@@ -297,10 +298,7 @@ mod tests {
     fn only_a_dead_subscription_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let config = Config::for_push_test(dir.path().into());
-        let sender = Sender::new(p256::SecretKey::random(
-            &mut p256::elliptic_curve::rand_core::OsRng,
-        ))
-        .unwrap();
+        let sender = Sender::new(p256::SecretKey::generate()).unwrap();
         let known = json!({"endpoint":"https://web.push.apple.com/a","ok":true});
         let other = json!({"endpoint":"https://web.push.apple.com/b"});
         let invented = json!({"endpoint":"https://web.push.apple.com/c"});

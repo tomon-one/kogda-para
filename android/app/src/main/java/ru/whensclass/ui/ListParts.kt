@@ -106,7 +106,7 @@ private data class SectionShape(val first: Boolean, val last: Boolean, val corne
  * Список с разделами по букве: у каждого заголовок и одна карточка, строки в ней через тонкую
  * черту. Порядок — как в списке с сервера.
  */
-internal fun LazyListScope.lettered(list: List<GroupDto>, row: @Composable (GroupDto, Modifier) -> Unit) {
+internal fun LazyListScope.lettered(list: List<GroupDto>, batch: Int = 4, row: @Composable (GroupDto, Modifier) -> Unit) {
     list.groupBy { letterOf(it.name) }.forEach { (letter, rows) ->
         item(key = "буква $letter", contentType = "letter") {
             Text(
@@ -119,7 +119,6 @@ internal fun LazyListScope.lettered(list: List<GroupDto>, row: @Composable (Grou
         }
         // Несколько строк на один элемент LazyColumn, чтобы при открытии не создавать
         // отдельную композицию на каждое имя. Длинный раздел не строится целиком.
-        val batch = 4
         items(
             count = (rows.size + batch - 1) / batch,
             key = { "строки $letter $it" },

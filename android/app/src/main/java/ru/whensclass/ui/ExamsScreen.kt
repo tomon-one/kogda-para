@@ -58,7 +58,7 @@ internal fun ExamsScreen(ownName: String, recipient: String, published: ExamsDto
     val rows = (published ?: data)?.rows
     if (rows == null) {
         if (failed) Explanation("Экзамены не загрузились", "Проверьте соединение и повторите попытку.", onRetry = { attempt++ })
-        else Loading()
+        else Loading("Загрузка экзаменов…")
         return
     }
     if (rows.isEmpty()) {

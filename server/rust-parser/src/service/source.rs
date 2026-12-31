@@ -173,7 +173,7 @@ impl Source {
             };
             match result {
                 Ok(text) => {
-                    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+                    let digest = crate::hex(&Sha256::digest(text.as_bytes()));
                     data.hashes.push((sheet.clone(), digest));
                     data.sheets.push(window::Sheet {
                         title: title.clone(),

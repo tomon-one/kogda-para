@@ -14,7 +14,7 @@
 ```bash
 git clone https://github.com/android/keyattestation.git .local/scratch/keyattestation
 lib="$PWD/.local/scratch/keyattestation"
-git -C "$lib" checkout --detach 32cdbd817c68e3a3d24066f679154633db088000
+git -C "$lib" checkout --detach 0ec989f0b7c9298ed6a9272059bbf514289c3a6a
 "$lib/gradlew" -p "$lib" --no-configuration-cache \
   -I "$PWD/server/attestation/build.init.gradle" \
   -PwhensclassAttestation="$PWD/server/attestation" installWhensClassVerifier

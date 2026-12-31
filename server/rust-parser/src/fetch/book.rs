@@ -99,7 +99,7 @@ impl Book {
         self.api.key = Some("test".into());
         self.api.exit = None;
         self.csv.exit = None;
-        self.csv_client = Client::builder().no_proxy().build().unwrap();
+        self.csv_client = super::client_builder().no_proxy().build().unwrap();
         self.api_client = self.csv_client.clone();
     }
 

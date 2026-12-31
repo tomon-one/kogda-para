@@ -457,10 +457,11 @@ internal fun SearchField(
     }
 }
 
-/** Крутилка, пока список грузится. */
+/** При раннем входе в аттестацию показываем текст без затрат на отрисовку кругового индикатора. */
 @androidx.compose.runtime.Composable
-internal fun Loading() = Row(Modifier.fillMaxWidth().padding(32.dp), horizontalArrangement = Arrangement.Center) {
-    if (LocalTabActive.current.value) androidx.compose.material3.CircularProgressIndicator()
+internal fun Loading(label: String? = null) = Row(Modifier.fillMaxWidth().padding(32.dp), horizontalArrangement = Arrangement.Center) {
+    if (label != null) Text(label)
+    else if (LocalTabActive.current.value) androidx.compose.material3.CircularProgressIndicator()
 }
 
 /**

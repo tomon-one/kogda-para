@@ -96,7 +96,7 @@ impl Vapid {
         let header = B64.encode(br#"{"typ":"JWT","alg":"ES256"}"#);
         let unsigned = format!("{header}.{}", B64.encode(claims.to_string()));
         let signature: Signature = self.key.sign(unsigned.as_bytes());
-        let public = self.key.verifying_key().to_encoded_point(false);
+        let public = self.key.verifying_key().to_sec1_point(false);
         let token = format!(
             "vapid t={unsigned}.{}, k={}",
             B64.encode(signature.to_bytes()),
@@ -115,6 +115,7 @@ impl Vapid {
 mod tests {
     use super::*;
     use p256::ecdsa::signature::Verifier;
+    use p256::elliptic_curve::Generate;
     #[test]
     fn rfc8291_appendix_a() {
         let decode = |s| B64.decode(s).unwrap();
@@ -166,9 +167,7 @@ mod tests {
     }
     #[test]
     fn vapid_signed_per_origin() {
-        let mut signer = Vapid::new(p256::SecretKey::random(
-            &mut p256::elliptic_curve::rand_core::OsRng,
-        ));
+        let mut signer = Vapid::new(p256::SecretKey::generate());
         let auth = signer.header("https://example.org", 10);
         let (token, _) = auth
             .strip_prefix("vapid t=")

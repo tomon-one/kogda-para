@@ -55,6 +55,7 @@ internal enum class Screen { WELCOME, GROUPS, TODAY, SETTINGS, SUBJECTS }
 @Composable
 internal fun App(
     snapshot: ScreenState?,
+    loading: Boolean,
     startDay: String? = null,
     openUpdate: Boolean = false,
     openExams: Boolean = false,
@@ -225,11 +226,6 @@ internal fun App(
         }
     }
 
-    // И сразу забираем свежее расписание: после установки старые данные выглядят как поломка.
-    var opening by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        try { container.repository.refresh() } finally { opening = false }
-    }
     LaunchedEffect(lifecycle, current) {
         if (current != Screen.TODAY) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -473,7 +469,7 @@ internal fun App(
                     fetchedAt = main.fetchedAt,
                     hasUpdate = upd.update != null,
                     refreshing = refreshing,
-                    loading = state.shownSchedule == null && opening,
+                    loading = loading,
                     refreshFailed = refreshFailed,
                     refreshError = refreshError,
                     onErrorShown = { refreshError = null },

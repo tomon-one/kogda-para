@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -47,13 +48,16 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import ru.whensclass.data.RoomDto
 import ru.whensclass.data.RoomUseDto
 import ru.whensclass.data.RoomsAnswer
 import ru.whensclass.data.RoomsDto
@@ -101,7 +105,6 @@ class RoomsMemory {
  * /v2/rooms), как вкладка на сайте. «По расписанию» всерьёз: ключей, переносов и мероприятий
  * таблица не знает.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun RoomsScreen(
     load: suspend (String?) -> RoomsAnswer,
@@ -169,7 +172,9 @@ internal fun RoomsScreen(
     val ready = shown != null && loadedFor == request
     if (shown == null) {
         if (!visible) return
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        // Пока загружается одна строка, прокрутка нужна только в низком окне.
+        val scroll = if (failed || missing || shortScreen()) Modifier.verticalScroll(rememberScrollState()) else Modifier
+        Column(Modifier.fillMaxSize().then(scroll)) {
             Status(failed, missing, active == null, answered, unsupported) { retry++ }
         }
         return
@@ -209,10 +214,15 @@ internal fun RoomsScreen(
     val list = rememberLazyListState()
     // Не собираем обе строки кнопок и первый корпус в кадре перехода на вкладку.
     // При восстановлении прокрутки все ключи нужны списку сразу.
-    val lastSection = 1 + ROOM_PARTS.size
+    // В последнем кадре добавляем остальные корпуса, занятые кабинеты и пояснение.
+    val lastSection = 2 + ROOM_PARTS.size
     var section by remember {
         val atStart = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0
         mutableIntStateOf(if (atStart) 0 else lastSection)
+    }
+    // Пока добавляются этажи первого корпуса, состав строк списка не меняется.
+    val listSection by remember {
+        derivedStateOf { if (section == lastSection) lastSection else section.coerceAtMost(2) }
     }
     val measured = remember { MutableStateFlow(-1) }
     // Размещаем кнопки за экраном в отдельном кадре. Иначе при раннем входе
@@ -223,17 +233,31 @@ internal fun RoomsScreen(
         withFrameNanos { }
         placeList = true
     }
-    LaunchedEffect(ready) {
-        if (!ready) return@LaunchedEffect
-        while (section < lastSection) {
-            // Во время прокрутки TabPages пропускает скрытые вкладки. Не копим шаги к её концу.
-            measured.first { it >= section }
-            if (!visible) delay(32)
-            // Если вкладку успели открыть, оставляем кадр анимации до добавления кабинетов.
-            if (visible) withFrameNanos { }
-            // Между кадрами касание может вызвать замер списка прямо в обработчике ввода.
-            withFrameNanos { section++ }
+    val roomsLayout = LocalRoomsLayout.current
+    // Смена вкладки останавливает подготовку, но не пересобирает уже готовые строки.
+    suspend fun prepare(opened: Boolean) {
+        // За экраном готовим выбор дня и пары. Раскладка этажей задерживает касания соседних вкладок.
+        val target = if (opened) lastSection else 1
+        if (section >= target) return
+        // Между этажами оставляем кадры для анимации и ввода, без новых строк скрытого списка.
+        if (opened) roomsLayout.value = true
+        try {
+            while (section < target) {
+                // Во время прокрутки TabPages пропускает скрытые вкладки. Не копим шаги к её концу.
+                measured.first { it >= section }
+                if (!opened) delay(32)
+                // Если вкладку успели открыть, оставляем кадр анимации до добавления кабинетов.
+                if (opened) withFrameNanos { }
+                // Между кадрами касание может вызвать замер списка прямо в обработчике ввода.
+                withFrameNanos { section++ }
+            }
+            if (opened) measured.first { it == lastSection }
+        } finally {
+            roomsLayout.value = false
         }
+    }
+    LaunchedEffect(ready) {
+        if (ready && section < lastSection) snapshotFlow { visible }.collectLatest { prepare(it) }
     }
     // Корпус занимает одну строку LazyColumn. Замер даже части её высоты собирал сразу все кабинеты.
     val staged = Modifier.layout { child, bounds ->
@@ -262,7 +286,7 @@ internal fun RoomsScreen(
         if (!ready) {
             item(key = "статус") { Status(failed, missing, active == null, answered, unsupported) { retry++ } }
         } else {
-        if (section == 0) return@LazyColumn
+        if (listSection == 0) return@LazyColumn
         item(key = "пары") {
             ChipsLabel("Пара")
             // Номера пар делят строку поровну: семь кнопок не переносятся и на узком экране.
@@ -279,7 +303,7 @@ internal fun RoomsScreen(
                 modifier = Modifier.padding(start = 4.dp, top = 2.dp),
             )
         }
-        if (section < 2) return@LazyColumn
+        if (listSection < 2) return@LazyColumn
         shown.buildings.forEach { building ->
             item(key = "корпус:${shown.date}:$chosen:${building.name}") {
                 val free = remember(building, busy) {
@@ -309,11 +333,10 @@ internal fun RoomsScreen(
                         }
                         // На одном этаже может быть больше половины кабинетов. Добавляем их
                         // по порядку, а счётчик и ширина подписей сразу за весь корпус.
-                        val byFloor = remember(free, section) {
-                            val total = ROOM_PARTS.last()
-                            val count = (free.size * ROOM_PARTS[section - 2] + total - 1) / total
-                            free.subList(0, count).groupBy { it.floor }
-                        }
+                        val byFloor = remember(free) { free.groupBy { it.floor } }
+                        val part = (section - 2).coerceAtMost(ROOM_PARTS.lastIndex)
+                        val total = ROOM_PARTS.last()
+                        var remaining = (free.size * ROOM_PARTS[part] + total - 1) / total
                         // Десятки свободных кабинетов используют один стиль и фон на весь корпус.
                         val green = MaterialTheme.colorScheme.online
                         val style = MaterialTheme.typography.bodyMedium.copy(color = green, fontWeight = FontWeight.SemiBold)
@@ -321,27 +344,16 @@ internal fun RoomsScreen(
                             drawRoundRect(green.copy(alpha = 0.14f), cornerRadius = CornerRadius(10.dp.toPx()))
                         }.padding(horizontal = 8.dp, vertical = 3.dp)
                         // Этажа не знает ни один кабинет корпуса (Вход 2) — без пустой колонки подписей.
-                        val floors = free.any { it.floor.isNotEmpty() }
-                        byFloor.forEach { (floor, rooms) ->
-                            Row(Modifier.padding(top = 6.dp)) {
-                                // В одну строку и шире при крупном шрифте: «эта / ж» не читается.
-                                if (floors) Text(
-                                    if (floor.isNotEmpty()) "$floor этаж" else "",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.widthIn(min = 48.dp).padding(top = 4.dp, end = 4.dp),
-                                )
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    rooms.forEach { BasicText(it.room.removePrefix("Восход "), modifier = chip, style = style) }
-                                }
-                            }
+                        val floors = byFloor.keys.any { it.isNotEmpty() }
+                        for ((floor, rooms) in byFloor) {
+                            if (remaining <= 0) break
+                            RoomFloor(floor, rooms, minOf(remaining, rooms.size), floors, chip, style)
+                            remaining -= rooms.size
                         }
                     }
                 }
             }
-            if (section < lastSection) return@LazyColumn
+            if (listSection < lastSection) return@LazyColumn
         }
         if (clashes.isNotEmpty()) {
             item(key = "накладки") {
@@ -352,7 +364,7 @@ internal fun RoomsScreen(
                 Card { clashes.forEachIndexed { i, c -> if (i > 0) CardDivider(); Uses(place(c.room), c.lessons) } }
             }
         }
-        if (section < lastSection) return@LazyColumn
+        if (listSection < lastSection) return@LazyColumn
         if (busy.isNotEmpty()) {
             item(key = "заняты") {
                 var open by rememberSaveable { mutableStateOf(false) }
@@ -376,6 +388,26 @@ internal fun RoomsScreen(
                         ", которым колледж ещё не выложил этот день."),
             )
         }
+        }
+    }
+}
+
+// Уже показанный этаж получает тот же список и размер при добавлении следующих кабинетов.
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RoomFloor(floor: String, rooms: List<RoomDto>, count: Int, floors: Boolean, modifier: Modifier, style: TextStyle) {
+    Row(Modifier.padding(top = 6.dp)) {
+        // В одну строку и шире при крупном шрифте: «эта / ж» не читается.
+        if (floors) Text(
+            if (floor.isNotEmpty()) "$floor этаж" else "",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.widthIn(min = 48.dp).padding(top = 4.dp, end = 4.dp),
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            repeat(count) { BasicText(rooms[it].room.removePrefix("Восход "), modifier = modifier, style = style) }
         }
     }
 }
@@ -405,9 +437,8 @@ private const val ROOMS_FRESH_MILLIS = 5 * 60 * 1000L
 
 /** Сколько дней показывать: сегодня, завтра и следующий учебный — дальше колледж всё равно переставит. */
 private const val DAYS_SHOWN = 3
-// В первом кадре строится ещё и карточка корпуса, в последнем — занятые кабинеты
-// и пояснение. Оставляем на эти кадры вдвое меньше номеров, чем на промежуточные.
-private val ROOM_PARTS = intArrayOf(1, 3, 5, 6)
+// В первом кадре строится ещё и карточка корпуса, поэтому на него оставляем меньше номеров.
+private val ROOM_PARTS = intArrayOf(1, 3, 5, 7)
 
 @Composable
 private fun Note(text: String) = Text(

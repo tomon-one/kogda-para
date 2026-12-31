@@ -15,6 +15,19 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::{Instant, timeout, timeout_at};
 
+// Статическая сборка использует ring и встроенные корни независимо от хранилища сертификатов ОС.
+pub(crate) fn client_builder() -> reqwest::ClientBuilder {
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let provider = rustls::crypto::ring::default_provider();
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider.into())
+        .with_safe_default_protocol_versions()
+        .expect("ring поддерживает стандартные версии TLS")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Client::builder().tls_backend_preconfigured(tls)
+}
+
 // null — лист уже прочитан при поиске. Для остальных передаются gid и прежний хеш.
 type WindowSheet = Option<(String, Option<String>)>;
 
@@ -112,7 +125,7 @@ impl Request {
             Policy::limited(20)
         };
         let limit = seconds(self.http_timeout)?;
-        Ok(Client::builder()
+        Ok(client_builder()
             .user_agent(&self.user_agent)
             .https_only(self.url.starts_with("https://"))
             .redirect(redirects)
@@ -358,7 +371,7 @@ async fn window(
         }
         match fetch(req, client, deadline).await {
             Ok((bytes, fallback)) => {
-                let digest = format!("{:x}", Sha256::digest(&bytes));
+                let digest = crate::hex(&Sha256::digest(&bytes));
                 unchanged &= known.as_ref() == Some(&digest);
                 items.push(json!({"length":bytes.len(),"digest":digest,"fallback":fallback}));
                 bodies.push(bytes);
@@ -445,7 +458,7 @@ pub(crate) fn run(mut req: Request, out: &mut impl Write) -> io::Result<()> {
             if req.gid.is_some()
                 && req
                     .if_digest
-                    .is_some_and(|known| known == format!("{:x}", Sha256::digest(&bytes)))
+                    .is_some_and(|known| known == crate::hex(&Sha256::digest(&bytes)))
             {
                 return writeln!(out, "{}", json!({"fallback": fallback, "unchanged": true}));
             }

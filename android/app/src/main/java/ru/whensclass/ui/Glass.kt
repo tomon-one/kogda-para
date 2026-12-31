@@ -50,26 +50,24 @@ internal class GlassSource(
 internal fun Modifier.glassSource(source: GlassSource, clearTop: () -> Float): Modifier =
     onGloballyPositioned { source.origin = it.positionInRoot() }
         .drawWithContent {
-            val strip = source.window?.translate(-source.origin)
             val amount = source.amount.value
-            if (strip == null || amount == 0f) {
-                clipRect(top = clearTop()) { this@drawWithContent.drawContent() }
-                return@drawWithContent
-            }
+            val top = clearTop()
+            clipRect(top = top) { this@drawWithContent.drawContent() }
+            if (amount == 0f) return@drawWithContent
             source.moved()
-            if ((source.head?.value ?: 0f) > 0f) {
+            if (source.head != null) {
                 // Под неделей может быть ещё строка выбора групп. Размываем до нижней
-                // границы всей закреплённой области. Чёткий список — только
-                // ниже: здесь размытая копия, а сквозь неё свет за экраном; закрывать список листом
-                // на всю шапку стоило рывка на каждом кадре.
-                val window = androidx.compose.ui.geometry.Rect(0f, -source.origin.y, size.width, maxOf(strip.bottom, clearTop()))
-                clipRect(top = window.bottom) { this@drawWithContent.drawContent() }
+                // границы всей закреплённой области. Список и шапка едут вместе, поэтому
+                // в координатах списка эта область не меняется при смене вкладки.
+                // Чёткий список — только ниже: здесь размытая копия, а сквозь неё свет
+                // за экраном; закрывать список листом на всю шапку стоило рывка на каждом кадре.
+                val window = androidx.compose.ui.geometry.Rect(0f, 0f, size.width, top)
                 // Под шапкой плашки и подписи: список там смазан сильнее и проступает слабее, иначе
                 // текст поверх плохо читается.
                 drawBlurred(source, window, 18.dp.toPx(), 0.45f * amount)
                 return@drawWithContent
             }
-            clipRect(top = clearTop()) { this@drawWithContent.drawContent() }
+            val strip = source.window?.translate(-source.origin) ?: return@drawWithContent
             val outline = androidx.compose.ui.graphics.Path().apply {
                 addRoundRect(androidx.compose.ui.geometry.RoundRect(strip, androidx.compose.ui.geometry.CornerRadius(14.dp.toPx())))
             }

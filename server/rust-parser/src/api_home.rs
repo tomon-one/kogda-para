@@ -1,13 +1,9 @@
 use crate::Date;
-use blake2::{
-    Blake2bVar,
-    digest::{Update, VariableOutput},
-};
+use blake2::{Blake2b, Digest, digest::consts::U12};
 use chrono::Duration;
 use flate2::{Compress, Compression, FlushCompress, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::fmt::Write as _;
 use std::io::{self, Write};
 
 const LIMIT: usize = 14_000;
@@ -244,15 +240,7 @@ pub(crate) fn etag(raw: &[u8]) -> String {
 }
 
 pub(crate) fn digest(raw: &[u8]) -> String {
-    let mut hasher = Blake2bVar::new(12).unwrap();
-    hasher.update(raw);
-    let mut sum = [0; 12];
-    hasher.finalize_variable(&mut sum).unwrap();
-    let mut tag = String::with_capacity(24);
-    for byte in sum {
-        write!(tag, "{byte:02x}").unwrap();
-    }
-    tag
+    crate::hex(&Blake2b::<U12>::digest(raw))
 }
 
 pub(crate) fn matches(header: Option<&str>, tag: &str) -> bool {

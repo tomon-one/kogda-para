@@ -6,7 +6,7 @@ use tokio::{io::AsyncWriteExt, time::Instant};
 
 async fn certificate(cfg: &Settings) {
     let domain = std::env::var("WHENSCLASS_DOMAIN").unwrap_or_else(|_| "kogda-para-nsk.ru".into());
-    let Ok(client) = reqwest::Client::builder()
+    let Ok(client) = crate::fetch::client_builder()
         .https_only(true)
         .tls_info(true)
         .redirect(reqwest::redirect::Policy::none())

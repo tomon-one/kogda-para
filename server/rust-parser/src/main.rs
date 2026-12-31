@@ -46,6 +46,15 @@ macro_rules! re {
 }
 pub(crate) use re;
 
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(text, "{byte:02x}").unwrap();
+    }
+    text
+}
+
 type Row = Vec<String>;
 type Days<T> = Map<Date, T>;
 type ByGroup<T> = IndexMap<String, T>;

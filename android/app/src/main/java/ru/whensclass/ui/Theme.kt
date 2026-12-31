@@ -43,6 +43,7 @@ internal val ColorScheme.tile: Color
 
 @Composable
 internal fun Transition<ColorScheme>.animatedScheme(): ColorScheme {
+    if (!isRunning && currentState === targetState) return targetState
     val background by paletteColor { it.background }
     val surface by paletteColor { it.surface }
     val variant by paletteColor { it.surfaceVariant }
@@ -62,7 +63,6 @@ internal fun Transition<ColorScheme>.animatedScheme(): ColorScheme {
     val error by paletteColor { it.error }
     val inverse by paletteColor { it.inverseSurface }
     val inverseText by paletteColor { it.inverseOnSurface }
-    if (!isRunning && currentState === targetState) return targetState
     return targetState.copy(
         background = background, surface = surface, surfaceVariant = variant, onSurface = text,
         onBackground = backgroundText, onSurfaceVariant = secondaryText, primary = accent,
