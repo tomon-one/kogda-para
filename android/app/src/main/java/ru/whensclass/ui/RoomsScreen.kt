@@ -71,20 +71,17 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 
-/**
- * Последний ответ вкладки «Аудитории». Живёт выше вкладки: иначе каждое переключение стирало бы его
- * и кабинеты грузились бы заново.
- */
+/** Кэш хранится вне вкладки «Аудитории», чтобы при возврате не загружать данные заново. */
 @Stable
 class RoomsMemory {
     var body by mutableStateOf<RoomsDto?>(null)
     internal var pending by mutableIntStateOf(0)
     internal val awaitingFirst get() = body == null && pending > 0
-    // На какой запрос ответ в `body` и когда он пришёл: полежавший перечитывается.
+    // Для проверки кэша нужны запрошенный день и время получения ответа.
     var loadedFor by mutableStateOf<String?>(null)
     var loadedAt by mutableLongStateOf(0L)
     var loadedRetry by mutableIntStateOf(-1)
-    // ⟳ на экране: не загрузившееся — заново.
+    // При ручном обновлении повторяем неудачные запросы.
     var nudge by mutableIntStateOf(0)
     private var attempted: String? = null
     private var attemptedAt = 0L
@@ -101,9 +98,8 @@ class RoomsMemory {
 }
 
 /**
- * Кабинеты: какие свободны по расписанию на паре дня, какие заняты и где накладки (docs/api.md,
- * /v2/rooms), как вкладка на сайте. «По расписанию» всерьёз: ключей, переносов и мероприятий
- * таблица не знает.
+ * Занятость и пересечения в аудиториях рассчитаны по расписанию (docs/api.md, /v2/rooms).
+ * Внеплановые переносы и мероприятия могут не попасть в таблицу.
  */
 @Composable
 internal fun RoomsScreen(
@@ -113,7 +109,7 @@ internal fun RoomsScreen(
     memory: RoomsMemory = remember { RoomsMemory() },
     unsupported: Boolean = false,
 ) {
-    // Выбранные день и пара — на тот день, когда их выбрали: назавтра вкладка открывается на сегодняшнем.
+    // Выбор даты и пары сохраняется до смены суток.
     var date by rememberSaveable { mutableStateOf<String?>(null) }
     var pair by rememberSaveable { mutableIntStateOf(0) }
     var chosenOn by rememberSaveable { mutableStateOf<String?>(null) }
@@ -182,20 +178,19 @@ internal fun RoomsScreen(
 
     val numbers = shown.bells.keys.mapNotNull { it.toIntOrNull() }.sorted()
     val days = shown.days.ifEmpty { listOf(shown.date) }.take(DAYS_SHOWN)
-    // Время пар — теми же функциями, что у расписания и виджетов: пара идёт до последней минуты
-    // включительно, иначе вкладки расходились бы на звонке.
+    // Момент окончания входит в интервал пары, как в расписании и виджетах.
     val moment = LocalDateTime.of(today, now)
-    // Поздно вечером сегодняшние пары кончились — сразу к следующему дню, с первой пары.
+    // После последней пары открываем расписание следующего дня.
     if (ready && active == null && shown.date == today.toString() && days.size > 1 && openingDay(shown.bells, moment) != today && visible) {
         LaunchedEffect(Unit) { choose(days[1], 0) }
     }
-    // Сегодня — идущая или следующая пара, иначе первая.
+    // Для сегодняшней даты выбираем текущую или следующую пару, для остальных — первую.
     val chosen = activePair.takeIf { it in numbers } ?: run {
         if (shown.date != today.toString()) numbers.firstOrNull() ?: 1
         else numbers.firstOrNull { n -> parseTime(shown.bells[n.toString()]?.getOrNull(1))?.let { now <= it } == true }
             ?: numbers.lastOrNull() ?: 1
     }
-    // Идущая сейчас пара — своей рамкой, чтобы её было видно и при другой выбранной.
+    // Рамка отмечает текущую пару, даже если выбрана другая.
     val running = runCatching { LocalDate.parse(shown.date) }.getOrNull()?.let { currentLessonNumber(shown.bells, it, moment) }
     val busy = shown.busy[chosen.toString()].orEmpty()
     // Кабинет в списках — с корпусом, если он не главный: «Вход 2, 55», «Восход, 221»,
@@ -208,7 +203,7 @@ internal fun RoomsScreen(
         return "$building, " + room.removePrefix("$building ")
     }
     val clashes = shown.clashes.filter { it.number == chosen }
-    // Кнопка горит у дня на экране, а пока выбранный грузится или не пришёл — у него.
+    // До получения ответа подсвечиваем запрошенный день, затем дату из расписания.
     val selected = if (ready) shown.date else active ?: shown.date
 
     val list = rememberLazyListState()
@@ -316,7 +311,7 @@ internal fun RoomsScreen(
                 ) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Text(building.name, fontWeight = FontWeight.SemiBold)
-                        // Из тех, где по таблице бывают пары: других кабинетов колледжа в ней нет (пояснение внизу).
+                        // В список входят только кабинеты, встречающиеся в расписании.
                         Text(
                             "свободно ${free.size} из " + plural(building.rooms.size, "кабинета", "кабинетов", "кабинетов"),
                             style = MaterialTheme.typography.bodyMedium,
@@ -343,7 +338,7 @@ internal fun RoomsScreen(
                         val chip = Modifier.drawBehind {
                             drawRoundRect(green.copy(alpha = 0.14f), cornerRadius = CornerRadius(10.dp.toPx()))
                         }.padding(horizontal = 8.dp, vertical = 3.dp)
-                        // Этажа не знает ни один кабинет корпуса (Вход 2) — без пустой колонки подписей.
+                        // Если ни у одного кабинета не указан этаж, скрываем пустую колонку.
                         val floors = byFloor.keys.any { it.isNotEmpty() }
                         for ((floor, rooms) in byFloor) {
                             if (remaining <= 0) break
@@ -357,8 +352,7 @@ internal fun RoomsScreen(
         }
         if (clashes.isNotEmpty()) {
             item(key = "накладки") {
-                // В таблице на одно время в кабинет поставлены разные пары — ошибка колледжа или
-                // перенос: кто-то будет в другом месте.
+                // Разные занятия в одном кабинете в одно время считаем пересечением в расписании.
                 Section("Две пары в одном кабинете")
                 Note("По таблице здесь в одно время разные пары — уточните, где ваша.")
                 Card { clashes.forEachIndexed { i, c -> if (i > 0) CardDivider(); Uses(place(c.room), c.lessons) } }
@@ -397,7 +391,7 @@ internal fun RoomsScreen(
 @Composable
 private fun RoomFloor(floor: String, rooms: List<RoomDto>, count: Int, floors: Boolean, modifier: Modifier, style: TextStyle) {
     Row(Modifier.padding(top = 6.dp)) {
-        // В одну строку и шире при крупном шрифте: «эта / ж» не читается.
+        // При крупном шрифте расширяем колонку, чтобы слово «этаж» оставалось на одной строке.
         if (floors) Text(
             if (floor.isNotEmpty()) "$floor этаж" else "",
             style = MaterialTheme.typography.bodySmall,
@@ -421,7 +415,7 @@ private fun Status(failed: Boolean, missing: Boolean, today: Boolean, answered: 
             "Колледж ещё не выложил расписание.",
         )
         failed -> ExplanationContent("Аудитории не загрузились", failureText(answered, unsupported), onRetry = retry)
-        // При быстром ответе создание и первая отрисовка крутилки задерживают сами кабинеты.
+        // При быстром ответе первая отрисовка индикатора может задержать показ кабинетов.
         else -> Text(
             "Загрузка аудиторий…",
             modifier = Modifier.fillMaxWidth().padding(32.dp)
@@ -432,10 +426,10 @@ private fun Status(failed: Boolean, missing: Boolean, today: Boolean, answered: 
     }
 }
 
-/** Ответ полежал — при возврате на экран перечитать: колледж правит лист и днём. */
+/** Срок действия кэша аудиторий при возврате на экран. */
 private const val ROOMS_FRESH_MILLIS = 5 * 60 * 1000L
 
-/** Сколько дней показывать: сегодня, завтра и следующий учебный — дальше колледж всё равно переставит. */
+/** Сколько дней доступно для выбора на вкладке. */
 private const val DAYS_SHOWN = 3
 // В первом кадре строится ещё и карточка корпуса, поэтому на него оставляем меньше номеров.
 private val ROOM_PARTS = intArrayOf(1, 3, 5, 7)
@@ -496,7 +490,7 @@ private fun RowScope.RoomChoice(label: String, selected: Boolean, running: Boole
             color = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
             fontWeight = if (running) FontWeight.Bold else base.fontWeight,
         ),
-        // Крупный шрифт — надпись мельчает, а не обрезается до «Сегод» (FIT, как у кнопок).
+        // При крупном шрифте уменьшаем размер подписи с помощью FIT, чтобы название дня оставалось целым.
         autoSize = if (label.length > 1) FIT else null,
         modifier = Modifier.weight(1f)
             .selectable(selected, role = Role.RadioButton, onClick = onClick)

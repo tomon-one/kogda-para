@@ -10,10 +10,7 @@ import ru.whensclass.data.LessonDto
 import ru.whensclass.data.ScheduleDto
 import ru.whensclass.data.SubjectNames
 
-/**
- * Маленький виджет «Ближайшая пара»: какую пару он называет и что говорит,
- * когда пары нет.
- */
+/** Выбор ближайшей пары и подпись виджета, когда подходящих пар нет. */
 class NextLessonTest {
 
     private val bells = mapOf(
@@ -42,9 +39,9 @@ class NextLessonTest {
             tuesday to listOf(lesson(1, "Физика", cancelled = true), lesson(2, "Химия")),
             wednesday to listOf(lesson(1, "История", cancelled = true), lesson(3, "Право")),
         )
-        // Во время отменённой первой — не «идёт сейчас», а вторая.
+        // Вместо отменённой первой пары виджет показывает вторую.
         assertEquals("Химия", nextLesson(s, tuesday.atTime(9, 30))?.lesson?.subject)
-        // Вечером — не зачёркнутая первая завтра, а настоящая.
+        // На завтра тоже выбирается первая неотменённая пара.
         assertEquals("Право", nextLesson(s, tuesday.atTime(19, 0))?.lesson?.subject)
     }
 
@@ -58,7 +55,7 @@ class NextLessonTest {
 
     @Test
     fun `своя пара с подписью своей группы — своя`() {
-        // На общем номере склейка подписывает и свою пару.
+        // При совпадении номеров в объединённом расписании у своей пары тоже есть подпись.
         val s = schedule(
             tuesday to listOf(lesson(1, "Физика", groups = "ИСП-924/1"), lesson(1, "Химия", groups = "ИСП-924/2")),
         )
@@ -83,8 +80,7 @@ class NextLessonTest {
         assertEquals("Сбой: расписание не обновляется", noNextLesson("ИСП-924/1", endOfSheet, now, true))
         assertEquals("Нужно обновить приложение", noNextLesson("ИСП-924/1", endOfSheet, now, true, unsupported = true))
         assertEquals("Дальше расписание не загружено", noNextLesson("ИСП-924/1", endOfSheet, now, false, checked = false))
-        // Лист идёт дальше скачанной недели, а в ней пар больше нет: не «дальше
-        // пар нет» (за краем недели они есть), а до какого дня их нет.
+        // Если лист длиннее загруженной недели, виджет указывает дату, до которой точно нет пар.
         val window = schedule(now to emptyList(), now.plusDays(2) to emptyList(), cov = "2026-10-10")
         assertEquals("Пар нет по пн, 28 сент.", noNextLesson("ИСП-924/1", window, now, false))
         assertEquals(
@@ -109,11 +105,11 @@ class NextLessonTest {
     fun `ночью не «завтра» и не «сегодня», а день недели или часть дня`() {
         val fri = LocalDate.of(2026, 10, 16)
         val sat = fri.plusDays(1)
-        // 01:47 пятницы: для не спавшего ещё четверг — «завтра» прочтут как пятницу.
+        // В 01:47 слово «завтра» неоднозначно, поэтому виджет указывает день недели.
         assertEquals("сб, 17 октября", nextLessonWhen(sat, fri.atTime(1, 47), false, "09:00"))
         assertEquals("утром", nextLessonWhen(fri, fri.atTime(1, 47), false, "09:00"))
         assertEquals("днём", nextLessonWhen(fri, fri.atTime(1, 47), false, "14:20"))
-        // Днём — как всегда.
+        // Днём виджет пишет «сегодня» и «завтра».
         assertEquals("завтра", nextLessonWhen(sat, fri.atTime(13, 0), false, "09:00"))
         assertEquals("сегодня", nextLessonWhen(fri, fri.atTime(8, 0), false, "09:00"))
     }
@@ -123,7 +119,7 @@ class NextLessonTest {
         assertEquals("14:20 · пн, 28 сентября", nextLessonHead("14:20", "пн, 28 сентября", false, null))
         assertEquals("идёт сейчас · 14:20", nextLessonHead("14:20", "идёт сейчас", true, null))
         assertEquals("09:00 · завтра · ИСП-924/2", nextLessonHead("09:00", "завтра", false, "ИСП-924/2"))
-        // Непрочитанный день — после времени: многоточие съест пометку, а не время.
+        // Время стоит перед пометкой об ошибке чтения, чтобы оно уместилось даже в короткой строке.
         assertEquals("09:00 · пн, 5 октября · сегодня не прочитан",
             nextLessonHead("09:00", "пн, 5 октября", false, null, unread = "сегодня не прочитан"))
     }
@@ -145,7 +141,7 @@ class NextLessonTest {
             subject = "Основы алгоритмизации и программирования",
             shortSubject = "Алг",
         )
-        // Словарь службы и своё имя — те же, что у названия пары строкой выше.
+        // Для обоих предметов действуют одни и те же правила сокращения.
         assertEquals(
             "потом 3 пара · Алг",
             thenLine("3 пара", listOf(then), SubjectNames(short = true)),
@@ -154,7 +150,7 @@ class NextLessonTest {
             "потом 3 пара · Алг",
             thenLine("3 пара", listOf(then), SubjectNames(custom = mapOf(then.subject to "Алг"))),
         )
-        // Полные имена по умолчанию — как и было.
+        // По умолчанию видны полные названия.
         assertEquals(
             "потом 3 пара · Основы алгоритмизации и программирования",
             thenLine("3 пара", listOf(then), SubjectNames()),
@@ -188,13 +184,13 @@ class NextLessonTest {
         assertEquals(2, nextLesson(s, tuesday.atTime(19, 0))?.lessons?.size)
         assertEquals(1, nextLesson(s, tuesday.atTime(8, 0))?.lessons?.size)
 
-        // Немецкую половинку отменили — английская названа, и отмена тоже.
+        // При отмене немецкого остаются английский и пометка об отмене.
         val off = schedule(tuesday to listOf(german.copy(cancelled = 1), english))
         val left = nextLesson(off, tuesday.atTime(8, 0))
         assertEquals(listOf("Английский"), left?.lessons?.map { it.subject })
         assertEquals("каб. 467 · отменена: Немецкий", left?.let(::places))
 
-        // Половинки одного названия: какую сняли — по преподавателю.
+        // Если предметы совпадают, подгруппу с отменённой парой можно узнать по преподавателю.
         val anderson = LessonDto(number = 2, subject = "Иностранный язык", room = "201",
             teachers = listOf("Андерсон Т. А."), cancelled = 1)
         val bergman = LessonDto(number = 2, subject = "Иностранный язык", room = "305",

@@ -46,7 +46,7 @@ test('по уведомлению «выберите заново» пропаж
   repo.expectGone('group:old');
   assert.equal((await repo.refresh(true)).kind, 'gone');
   assert.equal(repo.gone(), true);
-  // Подсказка — один раз: следующая группа снова ждёт час.
+  // Подсказка действует один раз. Для следующей группы час отсчитывается заново.
   repo.selectGroup({ id: 'other', name: 'Другая' });
   assert.equal((await repo.refresh(true)).kind, 'failed');
 });
@@ -55,14 +55,14 @@ test('подсказка уведомления снимается ответо�
   mock.server = healthy('G1', [['/v2/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]]]);
   repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
   repo.expectGone('group:isp-1');
-  // Опечатку исправили, пока уведомление висело: группа ответила.
+  // К моменту открытия уведомления опечатку исправили, группа снова доступна.
   assert.equal((await repo.refresh(true)).kind, 'updated');
-  // Новая короткая пропажа через пять часов — снова час ожидания.
+  // Через пять часов группа снова пропала. Начинается новый час ожидания.
   mock.clock += 5 * HOUR;
   mock.server = healthy('G1', []);
   assert.equal((await repo.refresh(true)).kind, 'failed');
   assert.equal(repo.gone(), false);
-  // Нажали, но выбрали заново ещё до запроса — новой группе подсказка не достаётся.
+  // До отправки запроса группа сменилась. Подсказка относится к прежней группе.
   reset();
   mock.server = healthy('G1', []);
   repo.selectGroup({ id: 'old', name: 'Старая' });
@@ -93,7 +93,7 @@ test('сервер молчит — сбой через полчаса цепо�
   await repo.refresh(false);
   assert.equal(repo.serverState().status, 'unreachable');
   assert.equal(repo.serverState().since, new Date(MONDAY_NOON).toISOString());
-  // Ответил — снова ok.
+  // Успешный ответ восстанавливает статус ok.
   mock.server = healthy('G1', [['/v2/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]]]);
   await repo.refresh(false);
   assert.equal(repo.serverBroken(), false);
@@ -154,9 +154,8 @@ test('редкие заходы: сбой — от последнего отве
   repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
   await repo.refresh(true);
   const answered = mock.clock;
-  // Двое суток спустя сервер молчит. Одна неудача — ещё не сбой (своя сеть
-  // могла пропасть); повтор через минуту — «не отвечает», с давностью от
-  // последнего ответа.
+  // После двух суток без проверок первый сбой может быть локальным.
+  // При повторном сбое через минуту срок недоступности считаем от последнего ответа.
   mock.clock += 48 * HOUR;
   mock.server = () => 'down';
   await repo.refresh(false);
@@ -176,7 +175,7 @@ test('meta сорвался, а расписание пришло — серве
 });
 
 test('сервер занят (429 на meta) — ни своего, ни других групп не просим', async () => {
-  // При лимите nginx каждая попытка стоила N+2 запросов.
+  // Лимит nginx уже достигнут на запросе meta. Запросы групп только увеличат нагрузку.
   mock.server = (url) => (url === '/v2/meta' ? [429, { error: 'занят' }] : [200, schedule('isp-1', 'ИСП-1', 'G1')]);
   repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
   repo.addExtras([{ id: 'isp-2', name: 'ИСП-2' }]);
@@ -188,8 +187,7 @@ test('сервер занят (429 на meta) — ни своего, ни дру
 });
 
 test('только что добавленная группа не пришла — «её пары придут», первое 404 — не «не обновилась»', async () => {
-  // У новой группы прежних пар нет, а неподтверждённое 404
-  // гоняло обновление каждую минуту.
+  // У новой группы нет сохранённых пар, поэтому при 429 она попадает и в fresh.
   mock.server = healthy('G1', [
     ['/v2/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]],
     ['/v2/schedule/isp-2?', [429, { error: 'занят' }]],
@@ -198,13 +196,13 @@ test('только что добавленная группа не пришла 
   repo.addExtras([{ id: 'isp-2', name: 'ИСП-2' }]);
   assert.deepEqual(await repo.refresh(true), { kind: 'partial', missed: ['ИСП-2'], fresh: ['ИСП-2'] });
 
-  // Группу переименовали: первое 404 — подозрение, заход удачный.
+  // Первый ответ 404 ещё не подтверждает исчезновение группы.
   mock.server = healthy('G1', [['/v2/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]]]);
   assert.equal((await repo.refresh(true)).kind, 'updated');
 });
 
 test('неудача вечером и утром через ночь — не «не отвечает»', async () => {
-  // Цепочка рвётся после трёх часов без проверок.
+  // После трёх часов без проверок начинается новая серия ошибок.
   mock.server = () => 'down';
   repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
   store.set('lastOk', mock.clock - 11 * HOUR);
@@ -228,7 +226,7 @@ test('непрочитанные дни: прежним версиям stale, с
   assert.equal(repo.serverBroken(), false);
   assert.equal(repo.serverState().since, undefined);
   assert.equal(repo.saved().days[0].un, 'kept');
-  // Само обновление стоит — это сбой, как и был.
+  // Статус refresh=stale указывает на сбой обновления всей таблицы.
   meta.refresh = 'stale';
   await repo.refresh(true);
   assert.equal(repo.serverBroken(), true);

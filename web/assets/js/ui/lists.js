@@ -19,7 +19,7 @@ function findRows(list, query) {
   return list.filter(function (r) { return matches(r.name); });
 }
 
-/** Список не загрузился — куда написать, повтор и сведения для отчёта. */
+/** При ошибке загрузки доступны повторная попытка и сведения для отчёта. */
 function loadFailed(app, what) {
   return h('div', { class: 'load-failed' },
     h('p', null, what + (app.state.listsBusy ? ' не загрузился: сервер занят. Попробуйте через минуту или напишите автору в Telegram:'
@@ -29,7 +29,7 @@ function loadFailed(app, what) {
     h('button', { type: 'button', class: 'text-link', 'data-key': 'report', onclick: app.showReport }, 'Сведения для отчёта'));
 }
 
-/** Строка смены роли — первой строкой списка, такой же заметной, как остальные. */
+/** Переключение роли доступно до первой строки списка. */
 function roleRow(text, onClick) {
   return h('button', { type: 'button', class: 'role-row', onclick: onClick },
     h('span', null, text), h('span', { class: 'chevron', 'aria-hidden': 'true' }, '›'));
@@ -43,14 +43,11 @@ function letteredList(results, rows, renderRow) {
   });
 }
 
-/**
- * Экран выбора: группы (`mode` = 'group' или 'extra' — ещё одна к своей) или
- * себя ('self').
- */
+/** Режимы выбора — основная группа (group), дополнительная (extra) или преподаватель (self). */
 export function pickerScreen(app, mode) {
   var self = mode === 'self';
   var extra = mode === 'extra';
-  // «Вторая группа», «Третья группа»: какой по счёту она встанет в значках у пар.
+  // Номер в заголовке соответствует будущему порядку групп у пары.
   var title = self ? 'Найдите себя в списке'
     : extra ? ordinalGroup(app.extras().length + 2) : 'Выберите группу';
   var key = 'pick-' + mode;
@@ -67,7 +64,7 @@ export function pickerScreen(app, mode) {
       results.appendChild(loadFailed(app, self ? 'Список преподавателей' : 'Список групп'));
       return;
     }
-    // Своя и уже выбранные — не в списке: дважды одну не показываем.
+    // Повторно выбрать основную или добавленную группу нельзя.
     if (extra) {
       var own = app.chosen();
       var taken = app.extras();
@@ -78,7 +75,7 @@ export function pickerScreen(app, mode) {
     var query = (app.state.queries[key] || '').trim();
     var found = findRows(list, query);
     if (!found.length) results.appendChild(h('p', { class: 'nothing' }, 'Ничего не нашлось'));
-    // Приложением пользуются и преподаватели: им нужна не группа, а своё расписание.
+    // В режиме преподавателя для личного расписания достаточно выбрать себя.
     if (mode === 'group') results.appendChild(roleRow('Я преподаватель', function () { app.go('pick/self', true); }));
     if (self) results.appendChild(roleRow('Я студент', function () { app.go('pick', true); }));
     letteredList(results, found, function (row) {
@@ -97,10 +94,7 @@ export function pickerScreen(app, mode) {
     results);
 }
 
-/**
- * Чужие расписания во вкладке: преподаватели (`kind` = 'teachers') или группы
- * ('groups'). Закреплённые — отдельно сверху, сам преподаватель — над всеми.
- */
+/** Списки преподавателей и групп показывают закрепления первыми. У преподавателя его собственная строка выше закреплений. */
 export function othersList(app, kind, selfId) {
   var teachers = kind === 'teachers';
   var key = 'others-' + kind;

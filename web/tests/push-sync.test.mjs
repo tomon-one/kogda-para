@@ -1,5 +1,4 @@
-// Пересылка подписки и повтор отписки против поддельного браузера и службы.
-// Запуск: node --test web/tests
+// Браузер и служба заменены заглушками для проверки синхронизации подписки и повторной отписки.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -68,7 +67,7 @@ test('выключили без сети — отписка у службы по
   assert.equal(await push.sync({ kind: 'group', id: 'isp-1' }), false);
   await tick();
   assert.deepEqual(calls, [{ path: '/v2/push/remove', body: { endpoint: 'https://fcm.googleapis.com/a' } }]);
-  // Дошло — больше не повторяется.
+  // Успешная отписка прекращает повторы.
   calls = [];
   await push.sync({ kind: 'group', id: 'isp-1' });
   await tick();
@@ -85,7 +84,7 @@ test('браузер сменил подписку сам — новый адр�
   assert.equal(sent.length, 1);
   assert.equal(sent[0].body.endpoint, 'https://fcm.googleapis.com/new');
   assert.equal(store.get('push').endpoint, 'https://fcm.googleapis.com/new');
-  // Адрес тот же и сутки не прошли — молчим.
+  // При том же адресе повторная отправка нужна только через сутки.
   calls = [];
   assert.equal(await push.sync({ kind: 'group', id: 'isp-1' }), false);
   assert.deepEqual(calls, []);
@@ -99,7 +98,7 @@ test('добавление и удаление группы обновляют �
   calls = [];
   const withExtra = { ...own, extras: { 'isp-2': 'ИСП-2' } };
   assert.equal(push.behind(withExtra), true);
-  // Старый API принимает обычную подписку, список на него не уходит.
+  // Старый API принимает одну подписку без списка.
   assert.equal(await push.sync(withExtra), true);
   assert.equal(calls.find((c) => c.path === '/v2/push/subscribe').body.extras, undefined);
   extraGone = true;
@@ -123,7 +122,7 @@ test('служба сменила ключ — подписка обновляе
   store.remove('pushKeyAt');
   calls = [];
   down = false;
-  // Старую подписку браузер снимает, новую выдаёт под новый ключ.
+  // После смены ключа браузер заменяет подписку.
   const subscribe = registration.pushManager.subscribe;
   registration.pushManager.subscribe = () => Promise.resolve(current = browserSubscription('https://fcm.googleapis.com/b'));
   try {
@@ -134,7 +133,7 @@ test('служба сменила ключ — подписка обновляе
   }
   assert.equal(store.get('push').key, 'AAAA');
   assert.equal(store.get('push').endpoint, 'https://fcm.googleapis.com/b');
-  // Ключ только что сверен — следующее открытие без запросов.
+  // После сверки ключа следующее открытие обходится без запросов.
   calls = [];
   assert.equal(await push.sync({ kind: 'group', id: 'isp-1' }), false);
   assert.deepEqual(calls, []);
@@ -152,8 +151,8 @@ test('если браузер уже потерял подписку, серве
 });
 
 test('на /tested/ до своего воркера подписка основного сайта не трогается', async () => {
-  // Пока воркер /tested/ не встал, браузер отдаёт регистрацию основного
-  // сайта (scope /): выключение здесь не должно снимать её подписку.
+  // До установки воркера /tested/ браузер может вернуть регистрацию основного сайта (scope /).
+  // Отключение уведомлений в tested не должно затрагивать основную подписку.
   globalThis.location = new URL('https://kogda-para-nsk.ru/tested/');
   try {
     store.set('push', { changes: true, remind: 0, kind: 'group', id: 'isp-1', site: 'tested', sent: Date.now(),

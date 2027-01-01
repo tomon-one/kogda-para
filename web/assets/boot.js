@@ -1,9 +1,8 @@
-// Обычный скрипт до страницы: тема ставится до первой отрисовки, чтобы тёмная
-// не мигала светлой; и слово для браузера, которому модули не по силам.
+// Обычный скрипт применяет тему до первой отрисовки и сообщает, если браузер не поддерживает модули.
 (function () {
   var tested = /^\/tested(\/|$)/.test(location.pathname);
   var prefix = tested ? 'wct:' : 'wc:';
-  // У tested своё имя на домашнем экране — иначе два одинаковых значка. Теги в <head> выше.
+  // Отдельное название отличает ярлык tested от основного на домашнем экране.
   if (tested) {
     var manifest = document.querySelector('link[rel="manifest"]');
     if (manifest) manifest.setAttribute('href', 'manifest-tested.json');
@@ -14,9 +13,7 @@
   try {
     var theme = JSON.parse(localStorage.getItem(prefix + 'theme') || 'null');
     if (theme === 'dark' || theme === 'light') document.documentElement.setAttribute('data-theme', theme);
-    // «Стекло» и «Vice» — тоже до отрисовки: иначе мелькал бы обычный фон.
-    // Срок «Vice» здесь проверяется грубо, по часам браузера; точная проверка
-    // по часам колледжа — в site.js. Включённая «Vice» стекло не ставит.
+    // До загрузки site.js проверяем срок «Vice» по времени колледжа. Активная тема отключает «Стекло».
     var glass = JSON.parse(localStorage.getItem(prefix + 'glass') || 'false') === true;
     var vice = JSON.parse(localStorage.getItem(prefix + 'vice') || 'false') === true &&
       Date.now() < Date.parse('2027-01-01T00:00:00+07:00');
@@ -43,7 +40,7 @@
       say(OLD);
       return;
     }
-    // Модуль не запустился — синтаксис не по силам браузеру или файл не дошёл.
+    // Даже при поддержке модулей возможна ошибка загрузки или разбора скрипта.
     setTimeout(function () {
       if (!window.__whensclassStarted) {
         say('Страница не загрузилась. Обновите её; не поможет — возможно, браузер слишком ' +

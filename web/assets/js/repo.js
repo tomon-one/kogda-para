@@ -1,6 +1,5 @@
-// Выбор и обновление расписания (как ScheduleRepository.kt, ScheduleStore.kt):
-// сначала /v2/meta, расписание — если сервер разобрал таблицу заново, началась
-// новая неделя или сегодняшнего дня в сохранённом нет.
+// Обновление расписания по /v2/meta (ScheduleRepository.kt, ScheduleStore.kt).
+// При отсутствии снимка личное расписание можно запросить одновременно с метаданными.
 
 import * as api from './api.js';
 import * as store from './store.js';
@@ -9,8 +8,7 @@ import { expectGone as recordGoneHint, extraNotFound, goneSuspected, health, isN
 import { DAYS, MAX_GROUPS, bellsOn, cleanSchedule, combineGroups, coversDay, openingDay, ownOnly,
   rememberSubjectSources, subjectCatalogRows, subjectSourceId, windowMark } from './schedule.js';
 
-// Списки и закреплённые — в catalog.js, состояние сервера и пропажи — в
-// server.js; наружу всё отсюда.
+// repo.js объединяет доступ к спискам, закреплениям и состоянию сервера.
 export { STATUS_EDITING, STATUS_UNREACHABLE, gone, goneSuspected, health, serverBroken, serverState } from './server.js';
 export { cachedGroups, cachedTeachers, freshGroups, freshTeachers, followRenamedPins, pinned, togglePin } from './catalog.js';
 
@@ -30,11 +28,7 @@ export function expectGone(who) {
   if (own && who === (isTeacher() ? 'teacher:' : 'group:') + own.id) recordGoneHint();
 }
 
-/**
- * Остальные выбранные группы по порядку: [{id, name, gone, goneSince}]. Их
- * пары на экране рядом со своими; своя сюда не входит (ExtraGroup в
- * ScheduleMerge.kt).
- */
+/** Дополнительные группы в порядке выбора, без основной (ExtraGroup в ScheduleMerge.kt). */
 export function extras() {
   if (isTeacher()) return [];
   var list = store.get('extras');
@@ -45,8 +39,7 @@ function setExtras(list) {
   var kept = list.slice(0, MAX_GROUPS - 1);
   if (kept.length) store.set('extras', kept);
   else store.remove('extras');
-  // Снимки убранных — прочь: иначе при новом выборе той же группы её
-  // прежние пары вернулись бы на экран.
+  // Удаление снимка предотвращает показ старых пар при повторном выборе группы.
   var schedules = extraSchedules();
   var removed = Object.keys(schedules).filter(function (id) {
     return !kept.some(function (group) { return group.id === id; });
@@ -60,9 +53,8 @@ function setExtras(list) {
 }
 
 /**
- * Чьё своё расписание — роль и выбранный. Другие группы в сверку не входят,
- * иначе «Убрать» посреди обновления выбросило бы и своё свежее; их пишет
- * writeExtras по нынешнему выбору.
+ * Актуальность личного расписания зависит только от роли и id.
+ * Смена дополнительных групп не должна отменять его обновление. Их состав проверяет writeExtras.
  */
 function subject() {
   var own = chosen();
@@ -79,13 +71,13 @@ export function forgetSchedule() {
   store.remove('fetchedAt');
 }
 
-// Ответ своего или новый выбор: и пропажи нет, и подсказки уведомления о ней.
+// Успешная загрузка или новый выбор отменяет предупреждение об исчезновении расписания.
 function clearGone() {
   store.remove('gone');
   store.remove('goneHint');
 }
 
-/** Студент выбрал группу — это и значит, что он студент. */
+/** Выбор основной группы переключает сайт в режим студента. */
 export function selectGroup(group) {
   var current = store.get('group');
   var unchanged = !isTeacher() && current && current.id === group.id;
@@ -95,8 +87,7 @@ export function selectGroup(group) {
   if (unchanged) return;
   // Расписание прежней группы показывать нельзя.
   forgetSchedule();
-  // Остальные группы остаются: выбрать можно любые, к своей они не
-  // привязаны. Кроме новой своей — дважды одну не показываем.
+  // При смене основной группы сохраняются остальные. Повтор новой основной группы исключается.
   var list = store.get('extras') || [];
   if (list.some(function (g) { return g.id === group.id; })) {
     setExtras(list.filter(function (g) { return g.id !== group.id; }));
@@ -114,12 +105,11 @@ export function selectSelf(teacher) {
 }
 
 /**
- * Добавить группы к остальным — в конец, без своей и без повторов, пока
- * влезает MAX_GROUPS. Их пары придут с обновлением.
+ * Новые группы добавляются в порядке выбора без повторов до лимита MAX_GROUPS.
+ * Их расписания загружаются при обновлении.
  */
 export function addExtras(groups) {
-  // Роль сменили в другой вкладке: у преподавателя других групп нет, и список
-  // от пустого extras() стёр бы сохранённые группы студента.
+  // После смены роли в другой вкладке extras() может вернуть пустой список и затереть выбор студента.
   if (isTeacher()) return;
   var list = extras();
   var own = chosen();
@@ -131,20 +121,20 @@ export function addExtras(groups) {
   setExtras(list);
 }
 
-/** Убрать группу из остальных — вместе с её парами, сразу и без сети. */
+/** Удаление группы вместе с её парами доступно без сети. */
 export function removeExtra(id) {
   if (isTeacher()) return;
   setExtras(extras().filter(function (g) { return g.id !== id; }));
 }
 
 /**
- * Перевод со «соседней подгруппы» (до веб-0.2.0) на список групп: прежний
- * снимок склеен с парами соседки, оставляем свои. Повторный вызов ничего не делает.
+ * В снимках до веб-0.2.0 пары соседней подгруппы хранились вместе со своими.
+ * При переносе на список групп основной снимок сохраняет только свои пары.
  */
 export function migrateGroups() {
   var sub = store.get('second');
   if (!sub && store.get('partial') == null) return;
-  // Соседкой могла быть своя же группа — её не переносим.
+  // Сохранённая подгруппа может совпадать с основной.
   var group = store.get('group');
   if (sub && !store.get('extras') && !(group && group.id === sub.id)) {
     var g = store.get('secondGone');
@@ -166,21 +156,20 @@ export function migrateGroups() {
 // ——— состояние ———
 
 /**
- * День, с которого открыть список: сегодня, а после последнего звонка — завтра.
- * Звонки — того расписания, что открывается (`schedule`), иначе своего.
+ * После последнего звонка список открывается на завтрашнем дне.
+ * Приоритет у звонков открываемого расписания, затем личного.
  */
 export function openingDate(schedule) {
   var now = collegeNow();
   return openingDay(bellsOn(schedule || saved(), now.date), now);
 }
 
-// Разобранное запоминается по строке в хранилище: экран спрашивает его по
-// нескольку раз за отрисовку и каждые 10 с, а разбор недели — заметная работа.
-// Возвращённое не меняют: cleanSchedule и combineGroups дают новые объекты.
+// За одну отрисовку расписание читается несколько раз. Повторный разбор нужен только при изменении строки.
+// Значение в кэше неизменно. cleanSchedule и combineGroups возвращают новые объекты.
 var savedMemo = { raw: undefined, value: null };
 var shownMemo = { key: undefined, value: null };
 
-/** Сохранённое расписание, приведённое к форме; испорченное — забыть. */
+/** Повреждённый снимок удаляется, чтобы следующая загрузка получила актуальные данные. */
 export function saved() {
   var raw = store.raw('schedule');
   if (raw !== savedMemo.raw) {
@@ -203,7 +192,7 @@ export function fetchedAt() {
   return store.get('fetchedAt') || 0;
 }
 
-/** Снимки остальных групп, приведённые к форме: {id: расписание}. Испорченный — без него. */
+/** Кэш дополнительных расписаний по id. Повреждённые записи пропускаются. */
 var extraMemo = { raw: undefined, value: null };
 
 function extraSchedules() {
@@ -244,11 +233,7 @@ export function subjectCatalog(custom) {
   return { sources: sources, rows: subjectCatalogRows(sources, history, store.get('subjectCatalog'), custom) };
 }
 
-/**
- * Для экрана: своё расписание вместе с парами остальных групп. Пропавшая из
- * таблицы держит место в значках, но её прежних пар не показываем: они могли
- * уже поменяться.
- */
+/** В объединённом расписании исчезнувшая группа сохраняет номер значка, но её устаревшие пары скрыты. */
 export function shown() {
   var main = saved();
   var key = [main, store.raw('extras'), store.raw('extraSchedules'), isTeacher()];
@@ -259,7 +244,7 @@ export function shown() {
 }
 
 function shownOf(main) {
-  // Своя среди остальных бывает только из старого выбора — дважды не показываем.
+  // Старый список дополнительных групп может включать основную.
   var list = extras().filter(function (g) { return !main || g.id !== main.g; });
   if (!main || !list.length) return main;
   var schedules = extraSchedules();
@@ -268,7 +253,7 @@ function shownOf(main) {
 
 // ——— обновление ———
 
-/** Ответы добавленных групп ждём параллельно со своим, без записи до сверки выбора. */
+/** Дополнительные группы запрашиваются параллельно с основной. Сохранение возможно после проверки выбора. */
 function fetchExtra(group, from) {
   return api.schedule(group.id, from, DAYS).then(cleanSchedule).then(function (schedule) {
     return { id: group.id, schedule: schedule };
@@ -277,7 +262,7 @@ function fetchExtra(group, from) {
   });
 }
 
-/** Убранные во время запроса группы пропускаем. У не ответивших остаются прежние пары. */
+/** Группы, удалённые во время запроса, пропускаются. При временной ошибке остаётся прежний снимок. */
 function writeExtras(answers, serverOk) {
   var previous = extraSchedules();
   var schedules = Object.assign(Object.create(null), previous);
@@ -310,17 +295,14 @@ function writeExtras(answers, serverOk) {
 }
 
 /**
- * Снимок какой-то из остальных групп не с того же разбора таблицы (gen), что
- * своё, — её пора принести. Проверки «есть ли сегодняшний день» мало: группа,
- * не пришедшая в заходе с новым gen, держала бы прежние пары до следующей
- * правки таблицы.
+ * После частичного обновления у дополнительной группы может остаться расписание с прежним gen.
+ * Даже при наличии сегодняшнего дня такой снимок нужно запросить заново.
  */
 function extrasMissing(others, from) {
   if (!others.length) return false;
   var schedules = extraSchedules();
   var gen = store.get('gen');
-  // Gen тот же, а снимок — прошлой недели: в понедельник своё окно пришло, а
-  // запрос другой группы сорвался — без этой сверки её неделя ждала бы правки.
+  // При смене недели gen может остаться прежним, поэтому дополнительно проверяется первая дата снимка.
   return others.some(function (g) {
     var one = schedules[g.id];
     if (g.gone) return false;
@@ -330,15 +312,13 @@ function extrasMissing(others, from) {
   });
 }
 
-// Сохранённое прежней версией расписание без нынешних полей (пометки
-// непрочитанного дня) перезапрашивается один раз, а не ждёт правки таблицы.
+// Смена формата требует обновления даже при прежнем gen, например для отметок непрочитанных дней.
 var FORMAT = 2;
 
 function migrateFormat() {
   if (store.get('format') === FORMAT) return;
   store.remove('gen');
-  // Снимки остальных групп — того же прежнего формата. Без gen их приносят
-  // заново, пока не дойдут (extrasMissing), а до тех пор они на экране как были.
+  // Без gen функция extrasMissing повторно запросит дополнительные группы. Их снимки пока остаются видимыми.
   var schedules = store.get('extraSchedules') || {};
   Object.keys(schedules).forEach(function (id) { delete schedules[id].gen; });
   store.set('extraSchedules', schedules);
@@ -361,7 +341,7 @@ async function refreshOnce(force, showOwn) {
   var waitingForMeta = true;
   var accepted = null;
 
-  // При холодном открытии показываем своё сразу, даже если meta ещё не пришёл.
+  // При первом открытии личное расписание можно показать до ответа /v2/meta.
   async function fetchOwn() {
     var body = await (teacherMode ? api.teacher : api.schedule)(own.id, from, DAYS);
     var fresh = cleanSchedule(body);
@@ -373,7 +353,7 @@ async function refreshOnce(force, showOwn) {
     }
     accepted = subject();
     saveSubjectCatalog([previous, fresh]);
-    // Пока не пришли остальные группы, при следующем открытии нужно проверить их заново.
+    // Если вкладка закроется до ответа остальных групп, при открытии потребуется повторная проверка.
     store.remove('window');
     store.set('schedule', fresh);
     store.set('gen', fresh.gen);
@@ -387,7 +367,7 @@ async function refreshOnce(force, showOwn) {
   try {
     meta = await checking;
   } catch (error) {
-    // Не добавляем запросов при перегрузке или после 15 секунд молчания.
+    // После HTTP 429 или таймаута запросы расписаний только увеличат нагрузку.
     var busy = error instanceof api.HttpError && error.status === 429;
     if (busy || (error instanceof api.NetError && error.timeout)) blocked = error;
     if (!busy && !accepted) noteUnreachable();
@@ -430,10 +410,9 @@ var running = null;
 var queued = null;
 
 /**
- * Обновления — по одному: параллельные затирали бы друг друга. Обычное при
- * идущем — ждёт его; принудительное — встаёт следом, и одно на всех, кто
- * пришёл, пока идёт текущее. Отбросить его нельзя: второе «Добавить» или
- * «Добавить» сразу после смены своей группы остались бы без пар.
+ * Последовательное обновление исключает перезапись новых данных запоздавшим ответом.
+ * Обычный запрос использует текущий результат. Принудительные объединяются в один следующий запрос,
+ * чтобы загрузить группы, добавленные во время обновления.
  */
 export function refresh(force, showOwn) {
   if (running && !force) return running;
@@ -460,16 +439,14 @@ export function isRefreshing() {
 // ——— чужое расписание ———
 
 /**
- * Чужое расписание — по запросу, не хранится: {schedule} или {notFound} —
- * сервер такого не знает (ссылка устарела, опечатка), или {} — не загрузилось
- * ({answered} — сервер ответил ошибкой, дело не в интернете).
+ * Просмотр чужого расписания без записи в хранилище. Ответ — {schedule} при успехе, {notFound} при 404,
+ * {answered} при другой ошибке HTTP или {} при сбое сети и неверных данных.
  */
 export function otherSchedule(kind, id) {
   var from = weekStart(collegeNow().date);
   var request = kind === 'teachers' ? api.teacher(id, from, DAYS) : api.schedule(id, from, DAYS);
   return request.then(function (body) {
-    // Ответ не того вида (прокси, портал Wi-Fi) — «не загрузилось», как у
-    // своего, а не вечная крутилка.
+    // Неверный ответ прокси или портала Wi-Fi должен завершить загрузку с ошибкой.
     try {
       return { schedule: cleanSchedule(body) };
     } catch (e) {

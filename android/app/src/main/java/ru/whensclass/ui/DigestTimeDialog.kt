@@ -43,10 +43,7 @@ private val DIGEST_QUICK = listOf(17, 18, 19, 20, 21, 22).map { it * 60 }
 internal fun clockText(minutes: Int): String =
     "%02d:%02d".format(minutes / 60, minutes % 60)
 
-/**
- * Окно времени сводки: быстрые вечера и своё «ЧЧ:ММ». Границы те же, что у службы
- * (push/digest.py).
- */
+/** Готовые варианты и ввод времени сводки в формате «ЧЧ:ММ». Границы совпадают с push/digest.py. */
 @Composable
 internal fun DigestTimeDialog(current: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
     val quick = current in DIGEST_QUICK
@@ -111,11 +108,10 @@ internal fun DigestTimeDialog(current: Int, onDismiss: () -> Unit, onPick: (Int)
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
                 )
-                // Узко или крупный шрифт — «Готово» уходит строкой ниже: колонки полей шире, и
-                // «Минуты» не переносится на вторую строку.
+                // При нехватке ширины переносим кнопку «Готово» вниз, чтобы освободить место для полей ввода.
                 val tight = compactView(null)
                 val gap = Arrangement.spacedBy(8.dp)
-                // Подпись в одну строку: перенос «Минут|ы» читается как поломка поля.
+                // Подпись «Минуты» должна помещаться целиком.
                 val hoursField: @Composable RowScope.() -> Unit = {
                     OutlinedTextField(
                         value = hours,

@@ -58,7 +58,7 @@ internal fun DayCard(
     val date = remember(day.date) { runCatching { LocalDate.parse(day.date) }.getOrNull() }
     val isToday = date == today
     val past = date != null && date.isBefore(today)
-    // Момент — параметром от часов со звонками (rememberNow в ScheduleDays): иначе подсветка не двигается со звонком.
+    // Для обновления подсветки при звонке используем время экрана.
     val current = if (isToday) currentLessonNumber(bells, today, now) else null
 
     Surface(
@@ -70,14 +70,13 @@ internal fun DayCard(
             if (isToday) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
         ),
     ) {
-        // Прошедший день не выбрасываем, а приглушаем цветом, не прозрачностью: при ней вчерашнюю
-        // аудиторию не прочесть.
+        // Прошедшие дни приглушаем цветом, чтобы номера аудиторий оставались читаемыми.
         Column {
             val notes = unreadNotes(day) + listOfNotNull(
                 BIRTHDAY.takeIf { isToday && !teacher && today.monthValue == 4 && today.dayOfMonth == 2 },
                 date?.takeIf { isToday }?.let { holidayNote(it.monthValue, it.dayOfMonth) },
             )
-            // Метки — в шапке дня (вариант А): и график, и непрочитанность видны сразу.
+            // В шапке сразу видны календарные отметки и состояние загрузки дня.
             val unknown = day.unread == UnreadDay.MISSING
             // У своего пропущенного дня метки достаточно. Для сохранённых пар поясняем, почему они прежние.
             val shownNotes = if (unknown && day.unreadGroups.isEmpty()) notes.drop(1) else notes
@@ -114,8 +113,7 @@ internal fun DayCard(
                     )
                 }
             } else {
-                // Своих пар нет, а у выбранных групп есть: это сказала сводка под датой, подпись не
-                // повторяем; отменённые сводка не считает — у них подпись остаётся.
+                // Под датой уже указано, что пары есть только у других групп. Отменённые пары в эту сводку не входят.
                 val own = if (groups.isEmpty()) day.lessons else day.lessons.filter { 0 in it.slots }
                 val allForeign = own.isEmpty()
                 day.lessons.forEach { lesson ->
@@ -135,7 +133,7 @@ internal fun DayCard(
                 // День, в котором отменили все свои пары.
                 if (own.isNotEmpty() && own.all { it.isCancelled }) {
                     Text(
-                        // Преподавателю отмена всех пар — сорванные часы, не удача.
+                        // Для преподавателя используем нейтральную формулировку об отмене занятий.
                         if (teacher) "Все пары отменены" else "Всё отменили. Повезло",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

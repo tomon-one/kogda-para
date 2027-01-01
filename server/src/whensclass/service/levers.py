@@ -1,8 +1,4 @@
-"""Рычаги владельца: accept-next и college-editing.
-
-Часть `Refresher`: пути и флаги заводит его __init__. Рычаг — файл в каталоге
-состояния, его ставит владелец командой на сервере.
-"""
+"""Флаги `accept-next` и `college-editing` в каталоге состояния Refresher."""
 
 from __future__ import annotations
 
@@ -16,11 +12,13 @@ EDITING_TTL = dt.timedelta(hours=12)
 
 
 class Levers:
-    """Рычаги владельца; методы `Refresher`."""
+    """Проверка и сброс флагов ручного управления."""
 
     def _accept_next(self) -> bool:
-        """Поставлен ли рычаг accept-next. Старше ACCEPT_NEXT_TTL — стирается:
-        забытый файл пропустил бы без сверки настоящий сдвиг через неделю."""
+        """Ограничивает срок `accept-next` значением ACCEPT_NEXT_TTL.
+
+        Просроченный файл не должен разрешать приём другого снимка без проверки.
+        """
         try:
             age = dt.datetime.now().timestamp() - self._accept_path.stat().st_mtime
         except OSError:
@@ -33,8 +31,7 @@ class Levers:
         return True
 
     def editing(self) -> bool:
-        """Поставлен ли рычаг college-editing. Старше EDITING_TTL — стирается:
-        забытый файл прятал бы настоящий сбой."""
+        """Срок EDITING_TTL ограничивает действие `college-editing`, чтобы не скрыть сбои."""
         try:
             age = dt.datetime.now().timestamp() - self._editing_path.stat().st_mtime
         except OSError:
@@ -46,7 +43,7 @@ class Levers:
         return True
 
     def _accepted(self) -> None:
-        """Лист принят — разовый рычаг снят."""
+        """Подтверждение `accept-next` действует только до первого принятого листа."""
         if self._accepting:
             self._accepting = False
             self._lever_used = True

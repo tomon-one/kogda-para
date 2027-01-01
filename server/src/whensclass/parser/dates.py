@@ -1,8 +1,4 @@
-"""Дата в колонке A листа: «02.09.2026 среда».
-
-Дату пишут руками; день недели рядом с ней — только сверка числа, а
-расхождение — отказ. Номера строк дней нужны ссылке «открыть таблицу».
-"""
+"""Даты и номера строк из колонки A для ссылок на таблицу."""
 
 from __future__ import annotations
 
@@ -11,9 +7,7 @@ from datetime import date
 
 from ..domain.models import SourceFormatChanged
 
-# Дату пишут руками, поэтому берём и «2.09.2026 среда», и «02.09.2026, среда»,
-# и «07/09/2026», и «понедельник 07.09.2026», и запись без дня недели. День
-# недели — сверка числа: не совпал — отказ (_parse_date).
+# Ручной ввод допускает «2.09.2026 среда», «07/09/2026» и «понедельник 07.09.2026».
 _DATE_RE = re.compile(r"(\d{1,2})[./](\d{1,2})[./](\d{2,4})")
 
 _WEEKDAYS = (
@@ -23,13 +17,13 @@ _WEEKDAYS = (
 
 
 def _parse_date(cell: str) -> date | None:
-    """'02.09.2026 среда' -> date. День недели — сверка: не тот — отказ листа."""
+    """Разбирает дату и сверяет её с днём недели, если он указан."""
     text = (cell or "").replace("\xa0", " ").strip()
     m = _DATE_RE.search(text)
     if not m:
         return None
     day, month, year = m.groups()
-    # День недели — любое слово рядом с датой, до или после неё.
+    # Название дня недели может стоять до или после даты.
     words = [w.strip(" ,.;") for w in (text[: m.start()] + " " + text[m.end():]).split()]
     weekday = next((w for w in words if w.lower() in _WEEKDAYS), None)
     number = int(year)
@@ -39,17 +33,14 @@ def _parse_date(cell: str) -> date | None:
     try:
         value = date(number, int(month), int(day))
     except ValueError:
-        # Числа есть, а даты не выходит — «32.13.2026». Не наше дело гадать,
-        # что имелось в виду: пусть обход решает, что формат поехал.
+        # Некорректная дата вроде «32.13.2026» остаётся нераспознанной.
         return None
     if weekday is None:
         # День недели пишут не всегда: без него сверять нечем.
         return value
     expected = _WEEKDAYS[value.weekday()]
     if weekday.lower() != expected:
-        # Не «верю числу»: одна цифра, и понедельник уезжает в воскресенье, а
-        # вся неделя раздаёт пары следующего дня при ok. Честно слово и число
-        # не расходятся.
+        # При расхождении даже одна неверная цифра может отнести пары к соседнему дню.
         raise SourceFormatChanged(
             f"дата {value:%d.%m.%Y} помечена как {weekday.lower()}, а это {expected}"
         )
@@ -57,18 +48,17 @@ def _parse_date(cell: str) -> date | None:
 
 
 def date_rows(first_column: list[str]) -> dict[date, int]:
-    """Номера строк дней по колонке A сырого листа, как их видит человек в Sheets.
+    """Номера строк в Sheets для первой записи каждой даты.
 
-    Номера — по сырому экспорту, до схлопывания шапки и выбрасывания пустых
-    строк, иначе номер уезжает вниз по листу на десяток строк. Нужны они ссылке
-    «открыть таблицу»: `range=EQ139` подводит к ячейке, а не к верху листа.
+    Для ссылок вида `range=EQ139` важна исходная нумерация до объединения
+    заголовка и удаления пустых строк.
     """
     rows: dict[date, int] = {}
     for index, cell in enumerate(first_column):
         try:
             found = _parse_date(cell)
         except SourceFormatChanged:
-            # Отказ со строкой листа даст обход (`parse_sheet`).
+            # Ошибку с номером строки сообщит основной разбор листа.
             continue
         if found is not None and found not in rows:
             rows[found] = index + 1

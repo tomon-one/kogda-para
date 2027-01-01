@@ -1,8 +1,7 @@
-"""Лист пересдач: найти в книге, прочитать, держать последний удачный.
+"""Лист пересдач обновляется независимо от расписания групп.
 
-Живёт отдельно от расписания групп: его сбой не должен ни задерживать
-расписание, ни делать службу stale. Лист пропал из книги — пересдач нет,
-пустой список; лист не прочитался — отдаётся прежний.
+Если лист удалён из книги, возвращается пустой список. При ошибке чтения
+сохраняется предыдущий список без изменения статуса расписания.
 """
 
 from __future__ import annotations
@@ -27,21 +26,18 @@ from . import alerts
 log = logging.getLogger(__name__)
 
 _IS_RETAKES = re.compile(r"пересдач", re.IGNORECASE)
-# Сеть и Google на минуту (429, 5xx, таймаут) — не повод будить владельца:
-# прежний список отдаётся, а тревога — если сбой держится столько.
+# При временных ошибках сети и Google (429, 5xx, тайм-аут) откладываем оповещение
+# и показываем прежний список.
 NETWORK_GRACE = dt.timedelta(hours=3)
-# Сколько предметов преподавателя показывать: у почасовика их два-три, у
-# заведующего — десяток, и длинный список прячет главное.
+# В подсказке достаточно нескольких самых частых предметов преподавателя.
 SUBJECTS_SHOWN = 3
 
 
 def _who(index: TeacherIndex | None, name: str) -> tuple[str | None, list[str]]:
-    """«Абб А.А.» из листа пересдач -> id в расписании и что он сейчас ведёт.
+    """Определяет id и текущие предметы преподавателя по фамилии и инициалам.
 
-    Лист пишет фамилию с инициалами, расписание — обычно полное имя. Совпали
-    фамилия и инициалы ровно у одного, кто ведёт пары, — это он; двое —
-    не угадываем. Предметы — нынешние, а долг может быть по прошлогоднему:
-    поэтому клиенты пишут «ведёт сейчас», а не «пересдача по».
+    Нужно единственное совпадение среди преподавателей с занятиями. Предмет пересдачи
+    может относиться к прошлому году, поэтому перечень подписан «ведёт сейчас».
     """
     if index is None:
         return None, []
@@ -52,7 +48,7 @@ def _who(index: TeacherIndex | None, name: str) -> tuple[str | None, list[str]]:
     if len(found) != 1:
         return None, []
     tid = found[0]
-    # «Физическая культура.», «.Математика» и без точки — один предмет.
+    # Лишние точки на краях названия не должны разделять один предмет на несколько.
     counts = Counter(x.lesson.subject.strip(" .,;") for lessons in index.schedule[tid].values() for x in lessons)
     return tid, [subject for subject, _ in counts.most_common(SUBJECTS_SHOWN)]
 
@@ -67,7 +63,7 @@ def _row(row: Retake, index: TeacherIndex | None) -> dict:
 
 
 def _redirect(redirect: Redirect, index: TeacherIndex | None) -> dict:
-    # id — чтобы клиенты написали имя полностью, как в строках выше.
+    # По id клиент показывает полные имена и для замен.
     return {
         **asdict(redirect),
         "to_id": _who(index, redirect.to)[0],
@@ -83,7 +79,7 @@ class RetakesSource:
         # Тело ответа /v1/retakes; None — ещё ни разу не читали.
         self.payload: dict | None = None
         self._pending_write = False
-        # Когда начался сбой сети или Google подряд; None — последнее чтение удалось.
+        # Время первой ошибки в серии сетевых сбоев.
         self._network_since: dt.datetime | None = None
         try:
             self.payload = json.loads(self.path.read_text(encoding="utf-8"))
@@ -93,10 +89,10 @@ class RetakesSource:
             log.warning("retakes.json не читается (%s) — начну с пустого", exc)
 
     def refresh(self) -> None:
-        # Рычаг заморозки: в таблицу не ходит никто, пересдачи тоже.
+        # Заморозка отключает и обновление пересдач.
         if settings.freeze:
             return
-        # Google просил ходить реже — лист пересдач подождёт, отдаётся прежний.
+        # Во время паузы после ответа 429 используем прежний список, если он есть.
         if gsheets.throttled() and self.payload is not None:
             log.info("пересдачи: Google недавно ответил 429 — пропускаю заход")
             return
@@ -131,7 +127,7 @@ class RetakesSource:
             return
         self._network_since = None
         alerts.forget("retakes")
-        # Все даты листа прошли — пересдачи закончились, хоть лист и висит в книге.
+        # Этап пересдач завершается по датам, даже если лист остался в книге.
         if (not parsed.rows and not parsed.redirects) or (parsed.last is not None and parsed.last < now.date()):
             self._put({"title": None, "sheet": None, "rows": [], "redirects": []})
             return
@@ -156,7 +152,7 @@ class RetakesSource:
         try:
             write_json(self.path, body)
         except OSError as exc:
-            # В памяти список свежий, отдаётся; после перезапуска — прежний.
+            # Новый список доступен в памяти до перезапуска, после него загрузится прежний.
             log.error("пересдачи не записались на диск: %s", exc)
             alerts.notify("retakes-disk", f"Пересдачи не записались на диск: {type(exc).__name__}.")
             self._pending_write = True

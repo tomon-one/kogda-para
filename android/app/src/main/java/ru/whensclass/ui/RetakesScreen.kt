@@ -36,9 +36,8 @@ private const val RETAKES_HELP =
     "С вопросами обратитесь к куратору, декану, руководителю направления или в учебный офис (каб. 320)."
 
 /**
- * Лист пересдач колледжа: по преподавателям, без групп и предметов. Даты служба разбирает по дням,
- * а что преподаватель ведёт сейчас — берёт из расписания (docs/api.md, /v2/retakes). Как вкладка на
- * сайте. [retakes] null — грузится; [failed] — не загрузился.
+ * Сервер берёт даты из листа пересдач, а предметы преподавателя из расписания (docs/api.md, /v2/retakes).
+ * Пока [retakes] равен null, [failed] отличает ошибку от загрузки.
  */
 @Composable
 internal fun RetakesScreen(
@@ -50,10 +49,7 @@ internal fun RetakesScreen(
     answered: Boolean = false,
     /** Преподаватель найден в расписании — нажатие на имя открывает его расписание. */
     onOpenTeacher: (String) -> Unit = {},
-    /**
-     * Список преподавателей: имя полностью — оттуда по id (в листе «Фамилия И.О.», инициалы
-     * читаются хуже); нет в списке — как в листе.
-     */
+    /** По id из списка преподавателей находим полное имя. Если соответствия нет, сохраняем подпись из листа. */
     teachers: List<GroupDto>? = null,
     unsupported: Boolean = false,
 ) {
@@ -74,7 +70,7 @@ internal fun RetakesScreen(
     }
 
     var query by rememberSaveable { mutableStateOf("") }
-    // Ищут того, у кого долг: если его долги принимает другой, найдётся и строка «долги принимает», и сам принимающий.
+    // По фамилии преподавателя находим и его строку, и того, кто принимает пересдачу за него.
     val redirects = remember(retakes) {
         retakes.redirects.flatMap { r ->
             r.teachers.mapIndexed { i, name -> Moved(name, r.teacherIds.getOrNull(i), r.to, r.toId) }
@@ -121,8 +117,7 @@ internal fun RetakesScreen(
                 )
             }
         } else {
-            // Строка — свой элемент списка: одной карточкой семьдесят строк строились бы разом, и
-            // вкладка открывалась бы с заминкой.
+            // Каждая строка — отдельный элемент списка, чтобы при открытии вкладки создавать только видимые строки.
             val count = moved.size + rows.size
             moved.forEachIndexed { i, m ->
                 item(key = "перенос:$i") { Piece(i, count) { RedirectRow(named(m.id, m.name), named(m.toId, m.to)) } }
@@ -207,7 +202,7 @@ private fun Line(label: String, text: String, muted: Boolean = false) {
 @Composable
 private fun RetakeRow(row: RetakeDto, name: String, today: LocalDate, onOpenTeacher: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        // Нашёлся в расписании — имя цветом и ведёт к его парам, как на сайте.
+        // Если преподаватель есть в расписании, имя служит ссылкой на его пары.
         val id = row.teacherId
         Text(
             name,
@@ -268,10 +263,7 @@ private fun RedirectRow(name: String, to: String) {
     }
 }
 
-/**
- * Почему раздел не загрузился: сервер ответил ошибкой — дело не в интернете; сборку он не
- * обслуживает — повтор не поможет, нужна новая.
- */
+/** Различаем сбой сети, ошибку сервера и неподдерживаемую сборку. При HTTP 426 нужен переход к обновлению. */
 internal fun failureText(answered: Boolean, unsupported: Boolean = false, what: String = "их") = when {
     unsupported -> "Нужно обновить приложение: сервер больше не отдаёт данные этой версии."
     answered -> "Сервер не смог $what отдать. Повторите позже."

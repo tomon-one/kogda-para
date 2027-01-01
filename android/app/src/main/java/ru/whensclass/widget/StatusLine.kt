@@ -11,10 +11,7 @@ import androidx.glance.layout.Row
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 
-/**
- * Вторая строка шапки виджета: группа, время проверки, пометка неполного дня и ⟳.
- * Одна на недельный и дневной: расходились цвет значка при сбое и пометка «не прочитан».
- */
+/** Общая строка состояния дневного и недельного виджетов. Цвета и отметки неполных дней должны совпадать. */
 @Composable
 internal fun StatusLine(
     groupName: String?,
@@ -35,11 +32,11 @@ internal fun StatusLine(
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-            // ФИО целиком не влезает рядом со временем проверки.
+            // Рядом со временем проверки помещаются только фамилия и инициалы.
             groupName?.let { if (it.count { c -> c == ' ' } >= 2) shortenName(it) else it }.orEmpty(),
             maxLines = 1,
             style = TextStyle(fontSize = 11.sp, color = colors.textDim),
-            // Имя уступает место: статус и ⟳ меряются первыми, иначе на узком виджете режутся.
+            // Сначала измеряем статус и кнопку обновления, затем отдаём оставшееся место имени.
             modifier = GlanceModifier.defaultWeight().clickable(openApp),
         )
         // График колледжа — второй, после имени: день с парами не прячет ни пар, ни сессии.
@@ -60,8 +57,7 @@ internal fun StatusLine(
                 modifier = GlanceModifier.clickable(openApp),
             )
         }
-        // Время последней проверки — служебная мелочь: приглушённым цветом, краснеет только
-        // когда данные протухли.
+        // Выделяем красным только устаревшие данные.
         Text(
             when {
                 busy -> " · обновление…"
@@ -89,8 +85,8 @@ internal fun StatusLine(
                 if (gone || unsupported) openApp else actionRunCallback<RefreshAction>(),
             ),
         )
-        // Отдельным текстом, а не хвостом времени: внутри одного текста значок встаёт по
-        // базовой линии и висит выше цифр. Показывается всегда: иначе высота строки меняется.
+        // Выносим значок из строки времени, чтобы выровнять его с цифрами по центру.
+        // Всегда оставляем место под значок для постоянной высоты строки.
         Text(
             " ⟳",
             maxLines = 1,

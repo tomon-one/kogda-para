@@ -60,8 +60,7 @@ def contours(paths: list[str], indent: str, stroke: bool = False) -> str:
 def main() -> None:
     paths, width, height = read_source()
 
-    # У исходника система координат перевёрнута по вертикали и увеличена
-    # в десять раз — эта группа возвращает контуры на место.
+    # Преобразование компенсирует десятикратный масштаб и перевёрнутую ось Y исходного SVG.
     flip = (f'android:translateY="{height}"\n'
             f'            android:scaleX="0.1"\n'
             f'            android:scaleY="-0.1"')
@@ -157,6 +156,6 @@ def web_icon(paths: list[str], height: float, hands: tuple = HANDS) -> str:
 
 
 if __name__ == "__main__":
-    # Ключей нет; --help и опечатка в ключе — справка, а не перезапись файлов.
+    # Проверяем аргументы до записи, чтобы --help и опечатки не приводили к перезаписи файлов.
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     main()

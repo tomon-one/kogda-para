@@ -25,10 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/**
- * Значки групп под временем пары — только тех, у кого эта пара есть: своя закрашенным, другие
- * бледным (так видно совмещённые). Подпись — короткое название группы ([shortLabels]).
- */
+/** Под временем отмечаем все группы, у которых есть эта пара. Основную выделяем заливкой ([shortLabels]). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GroupMarks(slots: List<Int>, names: List<String>, modifier: Modifier = Modifier) {
@@ -64,8 +61,7 @@ fun GroupMark(label: String, own: Boolean, modifier: Modifier = Modifier, wrap: 
     ) {
         Text(
             label,
-            // Высота строки — своя, по размеру цифр: строка основного текста втрое выше значка, и
-            // подпись съезжает вниз.
+            // Высоту строки задаём по размеру цифр, иначе подпись смещается к нижнему краю значка.
             style = TextStyle(
                 fontSize = 11.sp,
                 lineHeight = 11.sp,
@@ -79,10 +75,7 @@ fun GroupMark(label: String, own: Boolean, modifier: Modifier = Modifier, wrap: 
     }
 }
 
-/**
- * Подписи групп для значков: подгруппы той же группы, что своя, — коротко («/1», «/2»), чтобы
- * влезли в колонку времени; остальные — полным названием.
- */
+/** Для подгрупп основной группы достаточно суффикса «/1», «/2». Остальные подписываем полностью. */
 fun shortLabels(names: List<String>): List<String> {
     val base = names.firstOrNull()?.let { SUBGROUP.matchEntire(it.trim())?.groupValues?.get(1) }
     return names.map { name ->
@@ -92,8 +85,8 @@ fun shortLabels(names: List<String>): List<String> {
 }
 
 /**
- * Подпись пары, которой нет у своей группы: «Только у /4», «Только у /2, БД-1125». Длинный список в
- * узкой строке не читается — тогда «Только у других групп» (кто — видно по значкам).
+ * У пар других групп указываем их названия. Длинный список заменяем общей подписью,
+ * поскольку группы уже обозначены значками.
  */
 fun onlyAt(slots: List<Int>, names: List<String>): String {
     val labels = shortLabels(names)

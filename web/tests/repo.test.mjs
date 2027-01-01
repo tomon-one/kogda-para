@@ -43,7 +43,7 @@ test('первый заход качает, второй с тем же gen — 
   assert.deepEqual(mock.requests, ['/v2/meta']);
   assert.equal(repo.fetchedAt(), mock.clock);
 
-  // Принудительное — качает и при том же gen.
+  // Принудительное обновление загружает расписание даже при прежнем gen.
   mock.requests = [];
   assert.equal((await repo.refresh(true)).kind, 'updated');
   assert.equal(mock.requests.length, 2);
@@ -175,28 +175,28 @@ test('другие группы: отдельно от своей, без отв
   await repo.refresh(true);
   repo.addExtras([{ id: 'isp-2', name: 'ИСП-2' }, { id: 'isp-1', name: 'ИСП-1' }, { id: 'isp-2', name: 'ИСП-2' }]);
   assert.deepEqual(repo.extras(), [{ id: 'isp-2', name: 'ИСП-2' }], 'своя и повтор — не добавляются');
-  // Снимка новой группы нет — перезапрос и при том же gen.
+  // Для новой группы без снимка нужен запрос даже при прежнем gen.
   mock.requests = [];
   await repo.refresh(false);
   assert.ok(mock.requests.some((u) => u.indexOf('/v2/schedule/isp-2?') === 0));
-  // Своё — только своё; на экране — вместе, с отметками.
+  // Расписания объединяются только для показа. Сохранённый снимок содержит только свои пары.
   assert.equal(repo.saved().days[0].l.length, 1);
   assert.deepEqual(repo.shown().days[0].l.map((l) => l.slots), [[0], [1]]);
 
-  // Первое 404 группы — своё обновилось, её прежний снимок на месте.
+  // После первого ответа 404 для другой группы её прежние пары остаются на экране.
   mock.server = healthy('G1', [['/v2/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]]]);
   await repo.refresh(true);
   assert.equal(repo.shown().days[0].l.length, 2);
   assert.equal(repo.extras()[0].gone, undefined);
 
-  // Через час то же — группы нет в таблице: выбор остаётся, её пар не видно.
+  // Повторный ответ 404 через час скрывает пары группы, но сохраняет её в списке.
   mock.clock += HOUR;
   await repo.refresh(true);
   assert.equal(repo.extras()[0].gone, true);
   assert.equal(repo.shown().days[0].l.length, 1);
   assert.deepEqual(repo.shown().groupNames, ['ИСП-1', 'ИСП-2']);
 
-  // Вернулась — отметка снята.
+  // После успешного ответа пометка gone снимается.
   mock.server = healthy('G1', [
     ['/v2/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]],
     ['/v2/schedule/isp-2?', [200, theirs]],
@@ -204,7 +204,7 @@ test('другие группы: отдельно от своей, без отв
   await repo.refresh(true);
   assert.deepEqual(repo.extras(), [{ id: 'isp-2', name: 'ИСП-2' }]);
 
-  // Убрать — сразу, вместе со снимком.
+  // При удалении группы удаляется и её снимок.
   repo.removeExtra('isp-2');
   assert.deepEqual(repo.extras(), []);
   assert.equal(store.get('extraSchedules'), null);
@@ -234,7 +234,7 @@ test('снимок с соседней подгруппой до веб-0.2.0 п
   assert.equal(repo.saved().days[0].l.length, 1);
   assert.equal(store.get('second'), null);
   assert.equal(store.get('partial'), null);
-  // Второй раз — ничего: своё добавленное не трогается.
+  // Повторная миграция сохраняет добавленные группы.
   repo.addExtras([{ id: 'isp-3', name: 'ИСП-3' }]);
   repo.migrateGroups();
   assert.equal(repo.extras().length, 2);
@@ -271,11 +271,11 @@ test('поле не того типа не ломает страницу: при
   const saved = repo.saved();
   assert.deepEqual(saved.days, [{ d: '2026-09-28', l: [{ n: 1, s: 'Физика', r: '101' }] }]);
   assert.deepEqual(saved.bells, {});
-  // Испорченное в хранилище — забывается, а не роняет.
+  // При чтении повреждённый снимок удаляется из хранилища.
   store.set('schedule', { days: 'мусор' });
   assert.equal(repo.saved(), null);
   assert.equal(store.get('schedule'), null);
-  // Не похоже на расписание вовсе — обновление не удалось, прежнее не тронуто.
+  // Некорректный ответ не должен заменять сохранённое расписание.
   store.set('schedule', odd);
   mock.server = healthy('G2', [['/v2/schedule/isp-1?', [200, { error: 'странное' }]]]);
   assert.equal((await repo.refresh(true)).kind, 'failed');
@@ -294,7 +294,7 @@ test('закреплённые преподаватели — за исправ�
 });
 
 test('другая группа, не пришедшая с новым gen, перезапрашивается; без сегодняшнего дня — нет', async () => {
-  // Свежесть снимка группы — по gen, а не по сегодняшнему дню.
+  // Актуальность снимка группы определяется по gen независимо от наличия пар сегодня.
   const practice = schedule('isp-2', 'ИСП-2', 'G1', { days: [] });
   mock.server = healthy('G1', [
     ['/v2/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G1')]],
@@ -308,8 +308,7 @@ test('другая группа, не пришедшая с новым gen, пе
   assert.equal((await repo.refresh(false)).kind, 'fresh', 'группа на практике — не качается заново');
   assert.deepEqual(mock.requests, ['/v2/meta']);
 
-  // Новый gen, а группа не ответила (429) — «не обновилась», и следующий заход
-  // при том же gen приносит её.
+  // После ошибки 429 нужен повторный запрос расписания группы даже при том же gen.
   mock.server = healthy('G2', [
     ['/v2/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G2')]],
     ['/v2/schedule/isp-2?', [429, { error: 'занят' }]],
@@ -345,7 +344,7 @@ test('«Убрать» посреди обновления не выбрасыв
   assert.equal(repo.saved().gn, 'ИСП-1');
   assert.deepEqual(repo.extras().map((g) => g.id), ['isp-2']);
 
-  // 404 другой группы пришло, когда человек уже «Я преподаватель».
+  // Ответ 404 для другой группы пришёл уже после переключения на роль преподавателя.
   let release2;
   const slow2 = new Promise((resolve) => { release2 = resolve; });
   mock.server = healthy('G2', [['/v2/schedule/isp-1?', [200, schedule('isp-1', 'ИСП-1', 'G2')]]]);
@@ -361,7 +360,7 @@ test('«Убрать» посреди обновления не выбрасыв
 });
 
 test('принудительное при идущем принудительном встаёт следом', async () => {
-  // Второе «Добавить» сразу после смены группы выбрасывалось сверкой.
+  // Если сразу после смены группы добавить ещё одну, нужны оба обновления.
   let release;
   const slow = new Promise((resolve) => { release = resolve; });
   mock.server = healthy('G1', [
@@ -392,7 +391,7 @@ test('расписание, сохранённое прежней версией
   mock.server = (url) => url === '/v2/meta' ? [200, meta] : [200, schedule('isp-1', 'ИСП-1', 'G1')];
   repo.selectGroup({ id: 'isp-1', name: 'ИСП-1' });
   await repo.refresh(false);
-  // Как оставила прежняя версия: окно и gen те же, отметки формата нет.
+  // Снимок старой версии с теми же датами и gen, но без метки формата.
   store.remove('format');
   mock.requests = [];
   await repo.refresh(false);
@@ -414,7 +413,7 @@ test('другая группа, не ответившая при перевод
   theirs = [200, schedule('isp-2', 'ИСП-2', 'G1')];
   repo.addExtras([{ id: 'isp-2', name: 'ИСП-2' }]);
   await repo.refresh(false);
-  // Как оставила прежняя версия: оба снимка с тем же gen, отметки формата нет.
+  // В обоих снимках старой версии тот же gen и нет метки формата.
   store.remove('format');
   theirs = 'down';
   await repo.refresh(false);

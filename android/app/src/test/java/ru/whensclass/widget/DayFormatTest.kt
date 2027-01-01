@@ -12,13 +12,13 @@ class DayFormatTest {
 
     @Test
     fun `ближайшие дни называются словами`() {
-        // «Сегодня» — колледжа, а не машины, где гоняют тесты.
+        // «Сегодня» определяется по времени колледжа, даже если тесты запущены в другом часовом поясе.
         val today = collegeToday()
         assertTrue(formatDayTitle(today).startsWith("сегодня"))
         assertTrue(formatDayTitle(today.plusDays(1)).startsWith("завтра"))
         // Прошедшие дни остаются в списке, поэтому вчерашний назван словом.
         assertTrue(formatDayTitle(today.minusDays(1)).startsWith("вчера"))
-        // А послезавтра человек посчитает и сам — там только дата.
+        // Для послезавтра показывается только дата.
         assertTrue(!formatDayTitle(today.plusDays(2)).startsWith("послезавтра"))
     }
 
@@ -55,8 +55,7 @@ class DayFormatTest {
 
     @Test
     fun `подсветка живёт от звонка до звонка`() {
-        // Момент приходит снаружи (см. currentLessonNumber), поэтому расчёт
-        // можно проверить на любом часе.
+        // currentLessonNumber принимает время явно, поэтому тест не зависит от системных часов.
         val bells = mapOf("4" to listOf("14:20", "15:50"), "5" to listOf("16:00", "17:30"))
         val day = LocalDate.of(2026, 9, 14)
         assertEquals(4, currentLessonNumber(bells, day, day.atTime(14, 20)))
@@ -90,8 +89,7 @@ class DayFormatTest {
 
     @Test
     fun `время обновления показывается по-человечески`() {
-        // «Проверено»: время ставится при каждой удачной проверке, даже когда
-        // ничего не обновилось.
+        // Время проверки меняется при каждом успешном ответе, даже если расписание осталось прежним.
         assertEquals("ещё не проверялось", formatFetchedAt(0))
         assertTrue(formatFetchedAt(System.currentTimeMillis()).startsWith("проверено в"))
     }
@@ -144,7 +142,7 @@ class DayFormatTest {
         assertEquals("онлайн", onlineLabel(plain))
         val numbered = plain.copy(room = "12")
         assertEquals("онлайн · 12", onlineLabel(numbered))
-        // «каб.» — про кабинеты, а комната внутри онлайна не кабинет.
+        // Приставка «каб.» относится только к очным занятиям.
         assertTrue(!onlineLabel(numbered).contains("каб"))
     }
 
@@ -159,8 +157,7 @@ class DayFormatTest {
 
     @Test
     fun `давность сбоя — по-русски и по местному времени`() {
-        // Тесты идут в UTC (build.gradle.kts): «местное» — часы телефона, а
-        // не колледжа; ожидание — числом, а не той же формулой, что код.
+        // Тесты идут в UTC. Ожидаемое местное время задано явно, чтобы не повторять расчёт приложения.
         val since = java.time.Instant.parse("2026-09-11T04:00:00Z")
         val prefix = "11 сентября, 04:00"
         assertEquals("$prefix — уже 40 минут", formatSince("2026-09-11T04:00:00Z", since.plusSeconds(40 * 60)))
@@ -171,8 +168,7 @@ class DayFormatTest {
 
     @Test
     fun `время колледжа — в абсолютное по Новосибирску, в любом поясе телефона`() {
-        // Будильники напоминаний и звонков ставятся через millisOf: 09:00 по
-        // колледжу — это 02:00 UTC, где бы ни шёл тест.
+        // Для будильников millisOf переводит 09:00 по времени колледжа в 02:00 UTC.
         assertEquals(
             java.time.Instant.parse("2026-09-08T02:00:00Z").toEpochMilli(),
             millisOf(java.time.LocalDateTime.of(2026, 9, 8, 9, 0)),
@@ -186,12 +182,12 @@ class DayFormatTest {
         val checked = now.toString()
         // Часы службы — отдельно от «проверено» телефона.
         assertTrue(serviceLine("ok", checked, null)!!.startsWith("Последняя проверка на сервере: "))
-        // Сбоя нет, времени чтения нет — сказать нечего.
+        // Без ошибки и времени чтения подпись сервера не нужна.
         assertNull(serviceLine("ok", null, null))
         assertNull(serviceLine("ok", "не дата", null))
         assertNull(serviceLine("stale", checked, "не дата"))
         assertNull(serviceLine("editing", checked, "не дата"))
-        // Сервер не отвечает телефону или сборка не та — тоже нечего: останется время телефона.
+        // При недоступности сервера или несовместимой сборке видно только время проверки на телефоне.
         assertNull(serviceLine("unreachable", checked, "2026-09-11T04:00:00Z"))
         assertNull(serviceLine("unsupported", checked, "2026-09-11T04:00:00Z"))
         assertEquals(

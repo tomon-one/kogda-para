@@ -44,7 +44,7 @@ import ru.whensclass.widget.formatFetchedAt
 import ru.whensclass.widget.serviceLine
 import ru.whensclass.widget.plural
 
-/** Главный экран: расписание на неделю, вкладки студентов и преподавателей, плашки сбоя и пропажи группы. */
+/** Главный экран расписания с вкладками и сообщениями о состоянии данных. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TodayScreen(
@@ -54,7 +54,7 @@ fun TodayScreen(
     compact: Boolean? = null,
     showAnthem: Boolean = false,
     startDay: String? = null,
-    /** Растёт на каждое открытие с днём по живому экрану (onNewIntent). */
+    /** Увеличивается при каждом переходе к дате через onNewIntent. */
     startKey: Int = 0,
     groupName: String,
     teachers: () -> List<GroupDto>?,
@@ -70,7 +70,7 @@ fun TodayScreen(
     fetchedAt: Long,
     hasUpdate: Boolean,
     refreshing: Boolean,
-    /** Идёт загрузка, которую ⟳ не показывает (при открытии): без снимка — «загружается», а не «проверьте интернет». */
+    /** При начальной загрузке без сохранённого снимка показываем индикатор до получения ответа. */
     loading: Boolean = false,
     teacherMode: Boolean = false,
     reloadKey: Int = 0,
@@ -94,12 +94,12 @@ fun TodayScreen(
     serverBroken: Boolean = false,
     /** Сервер не отвечает телефону — не то же, что «не прочитал таблицу». */
     unreachable: Boolean = false,
-    /** Колледж правит таблицу (сказал автор) — не сбой сервера. */
+    /** Во время правки таблицы показываем статус ожидания. */
     editing: Boolean = false,
     /** Сервер больше не обслуживает эту сборку — нужно обновить приложение. */
     unsupported: Boolean = false,
     sourceUrl: String? = null,
-    /** С какого момента сервер лежит (ISO, UTC) — для давности на плашке. */
+    /** Время начала сбоя в UTC для расчёта его длительности. */
     serverSince: String? = null,
     /** Когда служба читала таблицу (ISO, UTC) — строка под названием группы. */
     serverChecked: String? = null,
@@ -117,7 +117,7 @@ fun TodayScreen(
     retakesFailed: Boolean = false,
     retakesAnswered: Boolean = false,
     onRetryRetakes: () -> Unit = {},
-    /** Кабинеты дня; null — сервер не ответил или дня в таблице нет. */
+    /** График аттестации. До загрузки данных или при их отсутствии значение равно null. */
     exams: ru.whensclass.data.ExamsDto? = null,
     startExams: Boolean = false,
     examRecipient: String = "",
@@ -140,9 +140,8 @@ fun TodayScreen(
     val today = now.toLocalDate()
     val session = remember(exams, retakes, today) { assessment(exams, retakes, today) }
 
-    // Преподаватель открывает приложение на своём разделе; вкладка переживает поворот. Имя в
-    // «Пересдачах» нажали — открыть его во вкладке преподавателей (только на новое нажатие), с
-    // ролью: вкладка у каждой роли своя ("teachers:$teacherMode").
+    // Начальная вкладка зависит от роли. После поворота сохраняем выбор.
+    // Нажатие на имя в «Пересдачах» открывает вкладку преподавателей для текущей роли.
     var openTeacher by rememberSaveable(teacherMode) { mutableStateOf<String?>(null) }
     var openTeacherKey by rememberSaveable(teacherMode) { mutableIntStateOf(0) }
     // Нажали на саму вкладку преподавателей — к тому, что было открыто на ней.
@@ -150,12 +149,10 @@ fun TodayScreen(
     val home = if (teacherMode) Tab.TEACHERS else Tab.STUDENTS
     val initialTab = if (startExams) Tab.EXAMS else home
     var tab by rememberSaveable(teacherMode) { mutableStateOf(initialTab) }
-    // Вкладка помнит своё (открытого преподавателя или группу, поиск, прокрутку): иначе при
-    // переключении её экран уходит из композиции, и вернувшийся снова ищет в списке (как на сайте:
-    // state.opened в today.js).
+    // При переключении вкладок сохраняем выбор, поиск и позицию прокрутки каждой вкладки (state.opened в today.js).
     val tabStates = rememberSaveableStateHolder()
-    // Нажали на день в виджете по живому экрану — к своему расписанию. Только на новое нажатие:
-    // экран переживает поворот и поход в настройки.
+    // Возвращаемся к своему расписанию только по новому нажатию на виджет.
+    // Поворот и возврат из настроек не должны сбрасывать выбор вкладки.
     var handledStart by rememberSaveable { mutableIntStateOf(startKey) }
     LaunchedEffect(startKey) {
         if (startKey != handledStart) {
@@ -164,7 +161,7 @@ fun TodayScreen(
         }
     }
     val snackbar = remember { SnackbarHostState() }
-    // Неудачу показываем плашкой, чтобы человек не ушёл уверенным в свежих данных.
+    // После ошибки обновления предупреждаем о возможной неактуальности данных.
     LaunchedEffect(refreshError) {
         refreshError?.let {
             snackbar.showSnackbar(it)
@@ -177,8 +174,7 @@ fun TodayScreen(
         TallyDialog(loadTally = loadTally, onDismiss = { showTally = false })
     }
 
-    // В альбомной шапка уезжает при прокрутке вместе с вкладками (ScheduleTabs): неподвижная
-    // отнимает больше половины высоты.
+    // В низком окне шапка прокручивается вместе с вкладками, чтобы оставить место для расписания.
     val bar = if (shortScreen()) TopAppBarDefaults.exitUntilCollapsedScrollBehavior() else null
 
     Scaffold(
@@ -197,7 +193,7 @@ fun TodayScreen(
         topBar = {
             TodayTopBar(
                 groupName = groupName,
-                // О службе, а не о телефоне; телефона время — только когда служба молчит.
+                // При недоступности сервера вместо времени проверки таблицы показываем время запроса с телефона.
                 status = serviceLine(
                     status = when {
                         unreachable -> ru.whensclass.data.STATUS_UNREACHABLE
@@ -210,7 +206,7 @@ fun TodayScreen(
                     sinceIso = serverSince,
                 ) ?: formatFetchedAt(fetchedAt),
                 refreshing = refreshing,
-                // Почему крестик — у каждой причины своё.
+                // Пояснение к индикатору ошибки зависит от причины сбоя.
                 brokenWhy = when {
                     refreshFailed -> "Не удалось обновить расписание"
                     gone -> if (teacherMode) "Вас нет в таблице" else "Группы нет в таблице"
@@ -232,8 +228,8 @@ fun TodayScreen(
         val contentBottomPx = constraints.maxHeight + with(androidx.compose.ui.platform.LocalDensity.current) {
             padding.calculateTopPadding().roundToPx()
         }
-        // «Назад» с любой вкладки, кроме своей, — к своему расписанию; открытого преподавателя или
-        // группу закрывает раньше их экран (его обработчик зарегистрирован позже).
+        // «Назад» возвращает к своему расписанию. У открытой группы или преподавателя обработчик зарегистрирован
+        // позже и срабатывает первым, закрывая карточку.
         BackHandler(enabled = tab != home) { tab = home }
         // В таблицу — к своей колонке и сегодняшнему дню, если сервер сказал, где они; иначе в книгу.
         val plates: @Composable () -> Unit = {
@@ -250,8 +246,7 @@ fun TodayScreen(
                 )
             }
         }
-        // Мало высоты (альбомная, половина экрана): плашки едут со списком, иначе неподвижная шапка
-        // отнимает всё место. Дней нет — плашки над объяснением, которое тоже листается.
+        // В низком окне сообщения прокручиваются вместе со списком. При отсутствии дней ставим их над пояснением.
         val listPlates = if (maxHeight < 480.dp && (tab == Tab.STUDENTS || tab == Tab.TEACHERS)) plates else null
         CompositionLocalProvider(LocalShowAnthem provides showAnthem) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -333,18 +328,16 @@ fun TodayScreen(
                     }
 
                     Tab.TEACHERS -> {
-                        // Отсутствие своего расписания преподавателя объясняется так же, как у
-                        // студента, — до списка чужих фамилий. Пропажа без снимка — объяснение на
-                        // плашке: «проверьте интернет» под ней было бы неправдой. Своих дней нет, а
-                        // ответ есть — объяснение над списком: без него имя из «Пересдач» вело бы в
-                        // тупик.
+                        // Если преподаватель ещё не получил расписание, сначала поясняем причину.
+                        // При подтверждённом отсутствии преподавателя достаточно плашки. Если ответ есть, но дней нет,
+                        // оставляем доступ к списку, чтобы работал переход из «Пересдач».
                         val noOwnDays = teacherMode && schedule != null && schedule.days.isEmpty()
                         if (teacherMode && !noOwnDays &&
                             explainMissing(schedule, today, sourceUrl, loading = refreshing || loading, header = listPlates)
                         ) {
                             return@ScheduleTabs
                         }
-                        // С ролью — своя память: у преподавателя это его вкладка.
+                        // Состояние вкладки преподавателей храним отдельно для каждой роли.
                         tabStates.SaveableStateProvider("teachers:$teacherMode") {
                           Column {
                             if (noOwnDays) {
@@ -369,7 +362,7 @@ fun TodayScreen(
                                 // День, на который нажали в виджете.
                                 startDay = if (teacherMode) startDay else null,
                                 startKey = startKey,
-                                // Себя отмечаем, только когда человек и правда преподаватель.
+                                // Собственную строку выделяем только в режиме преподавателя.
                                 selfId = if (teacherMode) selfTeacherId else null,
                                 openId = openTeacher,
                                 openKey = openTeacherKey,
@@ -392,7 +385,7 @@ fun TodayScreen(
 
                     Tab.RETAKES -> {
                         tabStates.SaveableStateProvider("retakes") {
-                            // Не загрузились — при входе на вкладку пробовать снова, а не ждать возврата в приложение.
+                            // После неудачной загрузки повторяем запрос при открытии вкладки.
                             if (LocalTabActive.current.value) LaunchedEffect(Unit) { if (retakesFailed) onRetryRetakes() }
                             RetakesScreen(retakes, retakesFailed, today, onRetryRetakes, answered = retakesAnswered, unsupported = unsupported, teachers = teachers(), onOpenTeacher = { id ->
                                 openTeacher = id

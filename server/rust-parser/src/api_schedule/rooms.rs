@@ -42,7 +42,7 @@ pub(crate) fn buildings(snapshot: &Snapshot) -> Vec<Value> {
                 let Some((index, name)) = room(raw) else {
                     continue;
                 };
-                // Один поток у нескольких групп считается одной встречей аудитории.
+                // Общая пара нескольких групп занимает аудиторию один раз.
                 let slot = (*day, lesson.number);
                 let first = seen.entry((index, name.clone())).or_insert(Some(slot));
                 if first.is_some_and(|s| s != slot) {

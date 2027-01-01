@@ -5,7 +5,7 @@ import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Листание «Дня» не переживает смену суток, даже без будильника. */
+/** Вчерашнее смещение сбрасывается, даже если будильник не сработал. */
 class DayOffsetTest {
     private val tuesday = LocalDate.of(2026, 11, 10)
 

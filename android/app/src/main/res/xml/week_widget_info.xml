@@ -1,10 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  Неделя целиком. Размер в клетках оболочка считает сама по этим точкам, и
-  ровно четыре на четыре получаются не у всех: 260 в высоту — это три-четыре
-  ряда на обычной сетке. Нижняя граница 250×200 — ширина под время, название
-  и кабинет в одну строку, высота хотя бы под два дня.
--->
+<!-- При размере 250×200 dp видны хотя бы два дня.
+     Ширины хватает на время, предмет и кабинет в одной строке. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/widget_week_description"
     android:initialLayout="@layout/glance_default_loading_layout"

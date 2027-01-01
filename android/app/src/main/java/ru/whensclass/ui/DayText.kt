@@ -14,8 +14,7 @@ import ru.whensclass.data.UnreadDay
 import ru.whensclass.widget.parseTime
 import ru.whensclass.widget.plural
 
-// Чистые правила дней: какие дни показать, подписи свободного и непрочитанного дня.
-// Без Compose: их проверяют тесты.
+// Выбор дат и подписей дней без зависимости от Compose.
 
 /** Первый день не раньше [date]; все раньше — последний. */
 internal fun dayIndex(days: List<DayDto>, date: String): Int {
@@ -43,10 +42,8 @@ internal class DayRows(val headerAt: Int) {
 }
 
 /**
- * Дни, которых в ответе нет, а по листу они есть: воскресений в листе не бывает, сервер их не
- * присылает; так же молча пропал бы будний день без строки. Такой день — пустая карточка
- * «выходной», как у дневного виджета, сверяющего дату с `cov`. Дыры заполняются только между первым
- * и последним пришедшим днём и внутри `cov`: за краем листа расписания может не быть.
+ * Между первым и последним днём ответа заполняем пропуски в пределах `cov` карточками выходных.
+ * Так видны воскресенья и будни без отдельной строки. За границей `cov` расписание может быть ещё не опубликовано.
  */
 internal fun daysWithGaps(schedule: ScheduleDto): List<DayDto> {
     val present = schedule.days
@@ -98,8 +95,8 @@ internal fun holidayNote(month: Int, day: Int): String? = when (month to day) {
 }
 
 /**
- * Пометки дня, который сервер не прочитал (unreadNotes в schedule.js сайта): своего — без имени, у
- * преподавателя — с группами из `ug` (и `uk`, где пары прежние), у других групп — с их именами.
+ * Для непрочитанного дня подписываем дополнительные группы и группы преподавателя из `ug`.
+ * В `uk` перечислены группы с прежними парами. См. unreadNotes в schedule.js.
  */
 internal fun unreadNotes(day: DayDto): List<String> {
     val base = "Сервер не смог прочитать этот день"
@@ -133,10 +130,7 @@ private fun joinNames(names: List<String>): String {
     return if (n > 1) names.dropLast(1).joinToString(", ") + " и " + names.last() else names.first()
 }
 
-/**
- * Что написать в свободный день. Новость хорошая, поэтому не теми же словами, что об отсутствии
- * данных. Строка выбирается по дате, чтобы у дня не менялась.
- */
+/** Выбор по дате сохраняет подпись свободного дня при повторном открытии расписания. */
 internal fun freeDay(
     date: String,
     teacher: Boolean = false,
@@ -148,9 +142,9 @@ internal fun freeDay(
 ): String {
     val day = runCatching { LocalDate.parse(date) }.getOrNull()
         ?: return "Пар нет"
-    // В воскресенье пар не бывает никогда — радоваться нечему.
+    // Для воскресенья всегда используем обычную подпись выходного.
     if (day.dayOfWeek == DayOfWeek.SUNDAY) return "Выходной"
-    // Преподавателю — только прежние фразы: новые пишутся студенту.
+    // Дополнительные фразы предназначены только для студентов.
     if (!teacher) {
         if (idle && now != null && now.toLocalDate() == day) return "Непросто решить, чем занять свободный день, да?"
         if (freePairStart) return "Пар нет. Повезло дважды"
@@ -160,10 +154,7 @@ internal fun freeDay(
     return phrases[day.dayOfYear % phrases.size]
 }
 
-/**
- * С какого дня открыть список (openingDay в schedule.js сайта): сегодня, а когда последний звонок
- * прозвенел — завтра, как «Аудитории». Сегодняшние пары остаются выше.
- */
+/** После последнего звонка открываем завтрашний день, оставляя сегодняшние пары выше (openingDay в schedule.js). */
 internal fun openingDay(todayBells: Map<String, List<String>>, now: LocalDateTime): LocalDate {
     val today = now.toLocalDate()
     val last = todayBells.keys.mapNotNull { it.toIntOrNull() }.maxOrNull() ?: return today
@@ -171,10 +162,7 @@ internal fun openingDay(todayBells: Map<String, List<String>>, now: LocalDateTim
     return if (!now.toLocalTime().isBefore(end)) today.plusDays(1) else today
 }
 
-/**
- * Под названием дня: «2 пары · до 12:10» (daySummary в schedule.js сайта). Свои и не отменённые;
- * считаются номера: две подгруппы дают одну пару.
- */
+/** В сводке дня считаем уникальные номера активных пар своей группы (daySummary в schedule.js). */
 internal fun daySummary(lessons: List<LessonDto>, groups: List<String>, bells: Map<String, List<String>>): String? {
     val numbers = lessons
         .filter { !it.isCancelled && (groups.isEmpty() || 0 in it.slots) }
@@ -211,24 +199,24 @@ internal fun startsFreePair(date: String, days: List<DayDto>, groups: List<Strin
 private fun freeOwnDay(date: LocalDate, absent: Boolean, unread: UnreadDay?, own: Boolean): Boolean =
     own && !absent && unread != UnreadDay.MISSING && date.dayOfWeek != DayOfWeek.SUNDAY
 
-/** Что говорит календарный график: словами, как их ждёт человек в дне. */
+/** Подпись календарной отметки в карточке дня. */
 internal fun stateWord(state: DayState): String = when (state) {
     DayState.SESSION -> "сессия"
     DayState.HOLIDAYS -> "каникулы"
     DayState.PRACTICE -> "практика"
 }
 
-/** Пустой день по графику: вместо шутки «пар нет» — что на самом деле. */
+/** Для дня без пар по календарю указываем причину. */
 internal fun stateDayText(state: DayState): String =
     stateWord(state).replaceFirstChar { it.titlecase() }
 
 /**
- * День, которого в ответе нет, а по листу он есть (воскресенье, праздник). Не фраза свободного дня
- * — та утверждала бы, что колледж выложил день пустым, — а то же, что пишет виджет.
+ * Для пропуска в расписании используем подпись виджета. Подпись свободного дня подразумевает,
+ * что колледж явно опубликовал день без занятий.
  */
 internal fun absentDay(): String = "Выходной"
 
-/** Про будни, у которых пар не оказалось. Редкая новость, и хорошая. */
+/** Подписи будних дней без занятий. */
 private val FREE = listOf(
     "Пар нет. Повезло",
     "Пар нет. Это не ошибка",
@@ -236,5 +224,5 @@ private val FREE = listOf(
     "Пусто. Так тоже бывает",
 )
 
-/** Ещё одна — только студенту. */
+/** Дополнительные подписи для студентов. */
 private val FREE_STUDENT = listOf("Пар нет. Можно одичать")

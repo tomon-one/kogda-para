@@ -4,18 +4,14 @@ import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/**
- * Раскладка недельного виджета по высоте. Числа — константы виджета: сводка
- * 21 dp, заголовок дня 21, пара 19, шапка 62.
- */
+/** При масштабе шрифта 100 % сводка и заголовок дня занимают по 21 dp, пара — 19 dp, шапка — 62 dp. */
 class WeekFitTest {
 
     private fun day(lessons: Int) = 21f + 19f * lessons
 
     @Test
     fun `понедельник, объявленная высота — сегодняшний день парами`() {
-        // 260 dp, семь дней, сегодня 4 пары: сегодняшний разворачивается, даже
-        // если сводки всех дней не влезут.
+        // На высоте 260 dp приоритет у четырёх сегодняшних пар, даже если часть сводок не поместится.
         val week = listOf(day(4), day(4), day(3), day(5), day(4), day(3), day(4))
         val fit = fitWeek(week, free = 260f - 62f, summary = 21f)
         assertEquals(1, fit.open)
@@ -58,7 +54,7 @@ class WeekFitTest {
         assertEquals(1, pairsShown(175.dp, 19.dp, fit, 3))
         // Две пары входят и со сводкой: строки «ещё» нет.
         assertEquals(2, pairsShown(175.dp, 19.dp, fit, 2))
-        // Скрытых две и больше — посреди дня и «прошло N», и «ещё N»: обе строки в счёт.
+        // Строки о прошедших и скрытых парах занимают место одновременно.
         val room = pairsRoom(400.dp, 0.dp, fit)
         assertEquals(pairsRoom(400.dp, 34.dp, fit), pairsShown(400.dp, 0.dp, fit, room + 5))
     }

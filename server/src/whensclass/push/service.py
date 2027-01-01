@@ -1,15 +1,12 @@
-"""Уведомления сайта: подписки, изменения после обновления, напоминания о паре.
+"""Подписки и расписание отправки Web Push.
 
-Приложение считает всё это само, на телефоне; сайт так не может — браузер не
-будит страницу по расписанию. Поэтому для сайта то же считает служба и шлёт
-через службу рассылки браузера (Web Push). Правила — как в приложении
-(changes.py).
+Браузер не запускает страницу по расписанию. Поэтому служба рассчитывает
+уведомления по тем же правилам, что и Android (changes.py).
 
-Что хранится: адрес подписки браузера и два его ключа, основная и добавленные
-группы или преподаватель, что присылать, какой сайт, дата последней пересылки
-подписки, дата первой доставки и отметки уведомления «нет в таблице». Больше
-ничего — ни адреса человека, ни браузера. Выключил уведомления — запись
-стёрта; служба рассылки ответила, что подписки нет, — тоже.
+В записи хранятся адрес и ключи подписки, выбранные группы или преподаватель,
+сайт, параметры уведомлений, даты обновления и первой доставки, отметки о пропаже
+из таблицы. При отключении уведомлений или подтверждённой утрате подписки
+запись удаляется.
 """
 
 from __future__ import annotations
@@ -45,10 +42,9 @@ from .subscription import _host
 
 log = logging.getLogger(__name__)
 
-# Потолок подписок: запись в файл целиком, и без потолка его можно раздуть.
+# Файл подписок перезаписывается целиком, поэтому число записей ограничено.
 MAX_SUBSCRIPTIONS = 20000
-# Раз в столько секунд — сводка отказов по службам рассылки (тревога владельцу)
-# и проверка пропавших групп.
+# Интервал проверки пропавших групп и ошибок доставки в секундах.
 CHECK_EVERY = 600
 ALARM_MIN_FAILS = 5
 # Группа или преподаватель пропали из таблицы: через час (как в приложении) —
@@ -71,18 +67,15 @@ class Push(Delivery, Quiet, Reminders):
         self.vapid = vapid
         self._lock = threading.RLock()
         self._subs: dict[str, dict] = self._load()
-        # Своя очередь у каждой службы рассылки: пока Google не отвечает, его
-        # подписки не держат айфоны.
+        # Отдельные очереди не дают сбою одного поставщика задержать другие рассылки.
         self._pools: dict[str, concurrent.futures.ThreadPoolExecutor] = {}
         self._client = httpx.Client(timeout=TIMEOUT, headers={"User-Agent": settings.user_agent})
-        # Какие напоминания уже ушли: (хеш адреса, номер пары) за день — на
-        # диске, чтобы догонялка после перезапуска не повторила ушедшее.
+        # Хеш адреса и номер пары сохраняются на день для защиты от повторов после перезапуска.
         self._reminded: set[tuple[str, int]] = set()
         self._reminded_day: str | None = None
         self._last_remind: dt.datetime | None = None
         self._load_reminded()
-        # Вечерняя сводка: кому за какой завтрашний день уже ушла — на диске,
-        # чтобы выкладка в минуту сводки не прислала её дважды.
+        # Отметка о доставке сводки за конкретный день предотвращает дубли после перезапуска.
         self._digest_path = state_dir / "push-digest.json"
         self._digest_sent: set[str] = set()
         self._load_digest()
@@ -95,8 +88,8 @@ class Push(Delivery, Quiet, Reminders):
         self._delivered: dict[str, float] = {}
         # За окно сводки: служба рассылки -> [доставлено, отказов, последний отказ].
         self._stats: dict[str, list] = {}
-        # Отказы подряд по службе рассылки через окна CHECK_EVERY: у служб, где
-        # подписчиков единицы, в одно окно ALARM_MIN_FAILS не набирается никогда.
+        # У служб с малым числом подписчиков ошибки могут не достичь ALARM_MIN_FAILS
+        # за один интервал CHECK_EVERY. Учитываем серию за несколько интервалов.
         self._fail_streak: dict[str, int] = {}
         self._checked = time.monotonic()
         # Кого нет в снимке: (kind, id) -> с какого часа (monotonic).
@@ -124,10 +117,9 @@ class Push(Delivery, Quiet, Reminders):
             log.error("подписки уведомлений не записались: %s", exc)
 
     def subscribe(self, sub: dict, today: dt.date, *, known: bool = True) -> bool | None:
-        """Записать или заменить подписку. False — мест нет, None — неизвестный выбор.
+        """Записывает подписку и отправляет подтверждение на новый адрес.
 
-        Новый адрес — сразу «Уведомления включены»: человек видит, что они
-        доходят, а не ждёт первой отмены пары.
+        False означает отсутствие места, None — неизвестную группу или преподавателя.
         """
         with self._lock:
             old = self._subs.get(sub["endpoint"])
@@ -143,21 +135,19 @@ class Push(Delivery, Quiet, Reminders):
             if new and len(self._subs) >= MAX_SUBSCRIPTIONS and not self._evict_undelivered():
                 return False
             record = {**sub, "since": today.isoformat()}
-            # Страница пересылает подписку раз в сутки: отметка «доставлялось»
-            # при этом не стирается, иначе настоящая подписка снова выглядит
-            # мусором и под потолком уходит раньше свежего мусора.
+            # При ежедневном обновлении подписки сохраняем отметку о первой доставке.
+            # Иначе действующую подписку можно удалить при нехватке мест.
             if old is not None and old.get("ok"):
                 record["ok"] = old["ok"]
-            # И отметка «нет в таблице» о том же выборе: иначе «выберите
-            # заново» приходило бы после каждой пересылки.
+            # Пока выбор тот же, повторно сообщать о пропаже из таблицы не нужно.
             if same_subject and old.get("gone"):
                 record["gone"] = old["gone"]
             if old is not None and old.get("extras_gone") and sub.get("extras"):
                 record["extras_gone"] = sorted(set(old["extras_gone"]) & sub["extras"].keys())
             self._subs[sub["endpoint"]] = record
             self._save()
-        # В журнал — служба рассылки и выбор, без адреса и группы: по ним
-        # видно, откуда взялось лишнее «Уведомления включены».
+        # Для поиска повторных подтверждений достаточно хоста и параметров уведомлений.
+        # Адрес подписки и название группы не записываются.
         log.info("%s подписка на уведомления: %s, изменения %s, напоминание %s, "
                  "сводка %s, всего %d",
                  "новая" if new else "обновлена", _host(sub["endpoint"]),
@@ -169,10 +159,10 @@ class Push(Delivery, Quiet, Reminders):
         return True
 
     def _evict_undelivered(self) -> bool:
-        """Мест нет — снять самую старую подписку, которой ни разу не
-        доставили (у настоящей «Уведомления включены» доходит сразу). Мусор с
-        выдуманными адресами забивает потолок за часы, и новые люди получили бы
-        «сервер не принял». Под замком."""
+        """При нехватке мест удаляет старейшую подписку без успешных доставок.
+
+        Вызывается под блокировкой. Подписки с подтверждённой доставкой сохраняются.
+        """
         victim = min((s for s in self._subs.values() if not s.get("ok")),
                      key=lambda s: s.get("since", ""), default=None)
         if victim is None:
@@ -183,10 +173,11 @@ class Push(Delivery, Quiet, Reminders):
         return True
 
     def move(self, old: str, fresh: dict) -> bool:
-        """Браузер сменил подписку сам (pushsubscriptionchange): прежний выбор —
-        на новый адрес. Знать прежний адрес — и есть право: он секретен.
-        False — прежней записи нет (её уже стёрли по 410): маршрут отвечает
-        404, и страница перешлёт подписку сама."""
+        """Переносит настройки на новый адрес при событии pushsubscriptionchange.
+
+        Для переноса нужен прежний секретный адрес. Если запись отсутствует,
+        возвращается False и маршрут отвечает 404. Страница отправит подписку заново.
+        """
         with self._lock:
             record = self._subs.pop(old, None)
             if record is None:
@@ -233,8 +224,7 @@ class Push(Delivery, Quiet, Reminders):
             streak = 0 if ok else self._fail_streak.get(name, 0) + failed
             self._fail_streak[name] = streak
             if streak >= ALARM_MIN_FAILS:
-                # Сплошной отказ (ключ VAPID, 403 FCM, служба лежит) иначе
-                # виден только строками в журнале.
+                # О массовом сбое, например из-за ключа VAPID, важно сообщить владельцу.
                 alerts.notify(
                     f"push-{name}",
                     f"Уведомления сайта через {name} не доходят: {streak} отказов подряд "
@@ -244,9 +234,10 @@ class Push(Delivery, Quiet, Reminders):
             self._check_gone(snapshot, teachers, today)
 
     def _check_gone(self, snapshot, teachers, today: dt.date) -> None:
-        """Группы или преподавателя больше нет в таблице (переименовали): через
-        час — одно уведомление «выберите заново», через GONE_DROP_DAYS — запись
-        стёрта."""
+        """Если группа или преподаватель пропали, через час приходит одно уведомление.
+
+        Через GONE_DROP_DAYS дней без восстановления запись удаляется.
+        """
         now = time.monotonic()
         subs = self._snapshot_subs()
         groups = {g.id for g in snapshot.groups}
@@ -316,7 +307,7 @@ class Push(Delivery, Quiet, Reminders):
         self._send_changes(subs, {k: v for k, v in lines_for.items() if k in keys}, now.date())
 
     def after_refresh(self, before, before_teachers, snapshot, teachers, today: dt.date) -> None:
-        """Снимок обновился — сравнить сегодня и завтра у каждого, кто подписан."""
+        """Сравнивает расписание подписчиков на сегодня и завтра после обновления снимка."""
         if not self.enabled or before is None or settings.freeze:
             return
         old_payload = self._payload_for(before, before_teachers, today)
@@ -335,7 +326,7 @@ class Push(Delivery, Quiet, Reminders):
                     continue
                 lines = changes.change_lines(old, new, today, same=True)
             except Exception:
-                # Сбой одного не глушит остальных.
+                # Ошибка в одном расписании не должна прерывать всю рассылку.
                 log.exception("изменения для %s не посчитались", key[0])
                 continue
             if suspects:
@@ -354,8 +345,8 @@ class Push(Delivery, Quiet, Reminders):
             self._hold(lines_for)
             return
         if self._held:
-            # Утро без выпуска (служба лежала в 7:00, заморозка): сначала ночное,
-            # потом свежее — иначе последней строкой у получателя встанет старое.
+            # После пропуска утренней отправки сначала доставляем ночные изменения,
+            # чтобы последнее сообщение отражало актуальное расписание.
             with self._lock:
                 held, self._held = self._held, {}
                 self._save_held()
@@ -373,13 +364,11 @@ class Push(Delivery, Quiet, Reminders):
         self._dispatch(jobs)
 
     def _suspects(self, before, snapshot, today: dt.date) -> dict | None:
-        """Группы, чья правка похожа на пары соседа (сдвиг, который отказ не
-        поймал): им — без уведомлений, владельцу — тревога."""
+        """Находит группы со сдвигом для исключения из рассылки и сообщает владельцу."""
         from ..parser.shift import neighbour_runs, vertical_groups
 
         try:
-            # И пары, съехавшие по вертикали в одной колонке: лист принят с
-            # подозрением, номера пар под вопросом.
+            # Сдвиг в одной колонке допускает приём листа с неверными номерами пар.
             tomorrow = today + dt.timedelta(days=1)
             ids = neighbour_runs(snapshot, before, today, until=tomorrow) | vertical_groups(
                 snapshot, before, since=today, until=tomorrow,
@@ -423,9 +412,10 @@ def _clock_text(minutes: int | None) -> str | None:
 def _payload(
     snapshot, teachers, key: tuple[str, str], today: dt.date, known_teacher=None, *, counts=None
 ) -> dict | None:
-    """Сегодня и завтра этого субъекта — как их отдал бы API: у преподавателя
-    тем же путём, что /v1/teacher, с полной записью по краткой и днями без пар
-    для того, кто был в прежних снимках."""
+    """Ответ API на сегодня и завтра для выбранной группы или преподавателя.
+
+    Как в /v1/teacher, учитывает варианты имени и преподавателей из прежних снимков.
+    """
     from ..api.payloads import schedule_payload, teacher_answer
     from ..service.bells import BELLS
 
@@ -442,7 +432,7 @@ def _payload(
 
 
 def load_vapid() -> webpush.Vapid | None:
-    """Ключ из окружения; нет или битый — уведомлений сайта нет, служба живёт."""
+    """Без действительного ключа из окружения отключается только Web Push."""
     if not settings.vapid_key:
         return None
     try:

@@ -20,8 +20,7 @@ import ru.whensclass.work.SyncWorker
 class ScheduleActivity : ComponentActivity() {
     internal var pendingIcon by mutableStateOf<LauncherIcon?>(null)
 
-    // Разрешения и состояние телефона меняются в его настройках, за пределами приложения, — поэтому
-    // перечитываются при каждом возвращении (onResume). Точное время напоминаний.
+    // Разрешения могли измениться в системных настройках. Проверяем точные будильники и уведомления в onResume.
     private val exactAlarms = mutableStateOf(false)
 
     // Уведомления.
@@ -33,9 +32,8 @@ class ScheduleActivity : ComponentActivity() {
     private var rotated = false
 
     /**
-     * С чем открыли: день из виджета, настройки из уведомления о версии. [seq] растёт на каждое
-     * нажатие по живому экрану: SINGLE_TOP — экран не пересоздаётся, а получает onNewIntent (со
-     * своими вкладкой, поиском и прокруткой).
+     * При SINGLE_TOP повторные нажатия передаются в onNewIntent без пересоздания экрана.
+     * Счётчик [seq] отличает новое нажатие от восстановления вкладки, поиска и прокрутки.
      */
     private data class Opened(val day: String?, val update: Boolean, val exams: Boolean, val seq: Int)
 
@@ -71,7 +69,7 @@ class ScheduleActivity : ComponentActivity() {
         (application as WhensClassApp).coverWidgets(!isInMultiWindowMode)
         // Часы экрана пересчитываются при каждом возвращении: см. rememberNow.
         ScreenClock.resumes++
-        // Расписание — при каждом открытии и при возврате из фона: Activity жива, onCreate не зовётся.
+        // При возврате из фона onCreate может не вызываться, но расписание уже могло измениться.
         if (started) SyncWorker.now(this)
         started = true
         notifications.value = Notifications.allowed(this)
@@ -116,7 +114,7 @@ class ScheduleActivity : ComponentActivity() {
             intent?.getStringExtra(EXTRA_DAY),
             intent?.getBooleanExtra(EXTRA_UPDATE, false) == true,
             intent?.getBooleanExtra(EXTRA_EXAMS, false) == true,
-            // После поворота — прежний счёт: экран помнит исполненные нажатия, и с нуля счёл бы старое новым.
+            // Сохраняем счётчик при повороте, чтобы не обработать прежний переход повторно.
             savedInstanceState?.getInt(KEY_SEQ) ?: 0,
         )
         setContent {

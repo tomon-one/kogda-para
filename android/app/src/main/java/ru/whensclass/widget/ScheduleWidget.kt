@@ -20,9 +20,8 @@ import ru.whensclass.AppContainer
 import ru.whensclass.data.ScheduleDto
 
 /**
- * Дневной виджет. Рисуется только из локального хранилища, в сеть не ходит (обновляет
- * [ru.whensclass.work.SyncWorker]). Без сети показывает последнее известное и говорит, когда это
- * было.
+ * Дневной виджет показывает последний локальный снимок и время проверки.
+ * За загрузку из сети отвечает [ru.whensclass.work.SyncWorker].
  */
 class ScheduleWidget : GlanceAppWidget() {
 
@@ -31,21 +30,17 @@ class ScheduleWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val store = AppContainer.get(context).store
-        // Хранилище не открылось (бывает при обновлении приложения) — виджет должен сказать об
-        // этом, а не остаться пустым.
+        // При ошибке чтения хранилища показываем пояснение вместо пустого виджета.
         val first = runCatching { store.widgetState() }.getOrNull()
 
         provideContent {
-            // Следим за хранилищем из самой разметки: provideGlance на перерисовку заново не
-            // зовётся ([ScheduleStore.widgetStates]). Первое значение — прочитанное: иначе первый
-            // кадр моргнул бы «ещё не загружено».
+            // Glance не вызывает provideGlance при каждой перерисовке. Наблюдаем за [ScheduleStore.widgetStates]
+            // внутри разметки и используем сохранённый снимок уже в первом кадре.
             val state by store.widgetStates.collectAsState(initial = first)
             val schedule = state?.schedule
             // Палитра своя (WidgetColors): оболочки слишком по-разному понимают динамические цвета.
             val colors = WidgetColors.resolve(context, ThemeChoice.from(state?.theme))
-            // Часы — только здесь и дальше параметром: корень перекомпонуется на каждую
-            // перерисовку, а Content с теми же входами Compose пропускает, и «сегодня» внутри
-            // замирало бы.
+            // Передаём время из корня, поскольку Compose может пропустить Content при неизменных параметрах.
             val now = moment(currentState(KEY_TICK))
             val base = currentState(KEY_DAY_BASE)?.let { LocalDate.ofEpochDay(it) }
             val offset = dayOffset(base, currentState(KEY_DAY_OFFSET) ?: 0, now)
@@ -66,16 +61,12 @@ class ScheduleWidget : GlanceAppWidget() {
         }
     }
 
-    /**
-     * Сменились ли сутки с прошлой проверки — чтобы утром виджет показывал сегодня, а не вчерашнее
-     * «завтра». По дате в хранилище, а не по часу будильника: он неточный и не переживает
-     * перезагрузку.
-     */
+    /** Смену суток определяем по сохранённой дате. Будильник может задержаться или сброситься при перезагрузке. */
     suspend fun newDay(context: Context): Boolean {
         val store = AppContainer.get(context).store
         val today = collegeToday().toString()
         if (store.lastWidgetDay() == today) return false
-        // Не записалось (память забита) — сутки всё равно сменились.
+        // Даже при ошибке записи даты нужно сбросить смещение дня.
         bestEffort("Запись даты виджета") { store.setLastWidgetDay(today) }
         return true
     }
@@ -111,10 +102,7 @@ class ScheduleWidget : GlanceAppWidget() {
     }
 }
 
-/**
- * Сдвиг листания: листали в прошлые сутки — не в счёт. Сброс на смене суток делает будильник, но
- * где фон ограничен, он не приходит, и вчерашний сдвиг лёг бы на новый день.
- */
+/** Игнорируем вчерашнее смещение, если из-за фоновых ограничений не сработал будильник смены суток. */
 internal fun dayOffset(stored: LocalDate?, offset: Int, now: LocalDateTime): Int =
     if (stored != null && stored.isBefore(now.toLocalDate())) 0 else offset
 

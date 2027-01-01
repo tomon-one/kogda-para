@@ -6,14 +6,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/**
- * Чьё расписание просили — и то ли пришло. Пока идёт запрос, человек успевает
- * сменить группу или роль, и пришедший ответ тогда чужой.
- *
- * Здесь закреплено, что в сравнении участвуют все три части и что сама сверка
- * исполняется через writeIfStillAsked, а не только equals data class. Вызов из
- * refresh() unit-тест не видит — но записи вне сверки там нет.
- */
+/** Перед записью ответа [writeIfStillAsked] сверяет текущую роль, идентификатор и список групп. */
 class SubjectTest {
 
     private val asked = Subject(teacher = false, id = "isp-924-1", extras = listOf("isp-924-2", "isp-924-3"))
@@ -25,14 +18,13 @@ class SubjectTest {
 
     @Test
     fun `сменилась роль — ответ уже чужой`() {
-        // Идентификатор при этом может и совпасть: у преподавателя он свой,
-        // но однажды совпадёт по случайности, и полагаться на это нельзя.
+        // У группы и преподавателя могут совпасть идентификаторы.
         assertNotEquals(asked, asked.copy(teacher = true))
     }
 
     @Test
     fun `сменилась другая группа — ответ уже чужой`() {
-        // Их пары идут своими запросами, и с прежними группами это не то.
+        // Изменение набора дополнительных групп делает общий ответ неактуальным.
         assertNotEquals(asked, asked.copy(extras = listOf("isp-924-2", "isp-924-4")))
     }
 
@@ -44,7 +36,7 @@ class SubjectTest {
 
     @Test
     fun `порядок групп — тоже часть выбора`() {
-        // По порядку раздаются номера значков у пар.
+        // Порядок групп определяет их обозначения у пар.
         assertNotEquals(asked, asked.copy(extras = asked.extras.reversed()))
     }
 
@@ -73,7 +65,7 @@ class SubjectTest {
 
     @Test
     fun `кто выбран, спрашивается в момент записи, а не заранее`() = runBlocking {
-        // Выбор сменился между запросом и записью: сверка берёт нынешний.
+        // Перед записью ответа повторно проверяется выбранная группа.
         var now = asked
         val result = writeIfStillAsked(asked, { now }) { "записано" }
         assertEquals("записано", result)
@@ -82,8 +74,7 @@ class SubjectTest {
     }
     @Test
     fun `своё сверяется без других групп`() = runBlocking {
-        // «Убрать» другую группу посреди обновления не выбрасывает своё свежее:
-        // своё пишется по роли и группе, другие — по нынешнему выбору.
+        // Удаление дополнительной группы не мешает сохранить новое расписание основной.
         val removed = asked.copy(extras = listOf("isp-924-2"))
         assertEquals("записано", writeIfStillAsked(asked.own(), { removed.own() }) { "записано" })
         assertNull(writeIfStillAsked(asked.own(), { removed.copy(id = "isp-924-3").own() }) { "записано" })

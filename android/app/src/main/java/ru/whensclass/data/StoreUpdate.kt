@@ -3,9 +3,9 @@ package ru.whensclass.data
 import androidx.datastore.preferences.core.edit
 import kotlinx.coroutines.flow.first
 
-// ScheduleStore: что приложение помнит об обновлении — объявленная версия и итог установки.
+// Состояние обновления приложения в ScheduleStore.
 
-/** Про какую сборку уже сказали — чтобы не повторяться каждый час. */
+/** Номер сборки, о которой уже показано уведомление. */
 suspend fun ScheduleStore.announcedVersion(): Int =
     context.dataStore.data.first()[KEY_UPDATE_ANNOUNCED]?.toIntOrNull() ?: 0
 
@@ -13,12 +13,12 @@ suspend fun ScheduleStore.setAnnouncedVersion(code: Int) {
     context.dataStore.edit { it[KEY_UPDATE_ANNOUNCED] = code.toString() }
 }
 
-/** Сборка, отданная установщику из приложения: после замены сказать, что встала. */
+/** Номер переданной установщику сборки для сверки после обновления. */
 suspend fun ScheduleStore.setInstalling(code: Int) {
     context.dataStore.edit { it[KEY_INSTALL_PENDING] = code.toString() }
 }
 
-/** Ждали эту сборку — забыть ожидание; true — её и ставили из приложения. */
+/** Сбрасывает ожидание установки. Возвращает true, если установлена ожидаемая сборка. */
 suspend fun ScheduleStore.takeInstalling(code: Int): Boolean {
     var mine = false
     context.dataStore.edit {
@@ -28,7 +28,7 @@ suspend fun ScheduleStore.takeInstalling(code: Int): Boolean {
     return mine
 }
 
-/** Чем кончилась последняя установка из приложения — для «Сведений для отчёта». */
+/** Результат последней установки для раздела «Сведения для отчёта». */
 suspend fun ScheduleStore.lastInstall(): String? = context.dataStore.data.first()[KEY_LAST_INSTALL]
 
 suspend fun ScheduleStore.setLastInstall(text: String) {

@@ -1,9 +1,9 @@
-# /etc/systemd/system/whensclass-canary.timer — ставит владелец.
+# Ежедневная проверка формата таблицы колледжа.
 [Unit]
 Description=WhensClass canary, daily at 06:10
 
 [Timer]
-# Пояс — явно: время не уедет, если у машины сменится пояс.
+# Время проверки привязано к часовому поясу колледжа.
 OnCalendar=*-*-* 06:10:00 Asia/Novosibirsk
 Persistent=false
 

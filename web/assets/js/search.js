@@ -8,10 +8,7 @@ function isDigit(ch) {
   return ch >= '0' && ch <= '9';
 }
 
-/**
- * Ключ поиска: без регистра, «ё» как «е», только буквы и цифры. Дефис на
- * русской клавиатуре спрятан, и «исп924» должно находить «ИСП-924/1».
- */
+/** Поиск игнорирует регистр, разделители и различие е/ё, чтобы «исп924» находило «ИСП-924/1». */
 function searchKey(text) {
   var lower = text.toLowerCase().replace(/ё/g, 'е');
   var out = '';
@@ -31,7 +28,7 @@ var TRANSLIT = {
   'ш': 'sh', 'щ': 'sch', 'ъ': '', 'ы': 'y', 'ь': '', 'э': 'e', 'ю': 'yu', 'я': 'ya'
 };
 
-/** Латиница без разночтений записи: обе стороны сравнения — через неё. */
+/** Одинаковая нормализация запроса и имени учитывает варианты транслитерации. */
 function looseLatin(text) {
   return text.replace(/shch/g, 'sch').replace(/kh/g, 'h').replace(/ts/g, 'c').replace(/j/g, 'y')
     .replace(/w/g, 'v').replace(/x/g, 'ks').replace(/ia/g, 'ya').replace(/iu/g, 'yu');
@@ -47,7 +44,7 @@ function mapChars(text, map) {
 export function queryMatcher(query) {
   var wanted = searchKey(query);
   if (!wanted) return function () { return true; };
-  // До searchKey: «;», «,» и «[» в раскладке — буквы.
+  // Раскладку нужно исправить до searchKey, пока знаки препинания можно заменить русскими буквами.
   var swapped = searchKey(mapChars(query.toLowerCase(), function (ch) {
     var i = LAYOUT_FROM.indexOf(ch);
     return i >= 0 ? LAYOUT_TO.charAt(i) : ch;
@@ -62,7 +59,7 @@ export function queryMatcher(query) {
   };
 }
 
-/** Раздел по первой букве: «Б»; имена с цифры — «0–9»; прочее — «#». */
+/** Имена группируются по первой букве. Для цифр и прочих символов выделены разделы «0–9» и «#». */
 export function letterOf(name) {
   var first = name.replace(/^\s+/, '').charAt(0);
   if (!first) return '#';

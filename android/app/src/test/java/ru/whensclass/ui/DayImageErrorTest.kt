@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import ru.whensclass.data.HttpFailure
 
-/** Неудачи картинки дня — словами: код ответа человеку ничего не говорит. */
+/** Понятные сообщения об ошибках загрузки изображения расписания. */
 class DayImageErrorTest {
 
     @Test

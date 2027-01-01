@@ -1,9 +1,5 @@
-"""Детектор сдвига: обе стороны порогов — абсолютными числами.
-
-Пороги — числами, а не от констант детектора; атаки — в обе стороны, а не
-только «сосед справа»; честная сторона — на паре живых версий листа
-18.09.2026 (17:00 и 21:20, в 21:20 впервые пришла неделя 21–26.09).
-"""
+"""Пороги проверяются на фиксированных примерах для обоих направлений сдвига.
+Контрольный пример — две версии листа от 18.09.2026 с добавлением следующей недели."""
 
 import copy
 import csv
@@ -43,7 +39,7 @@ def shifted(honest, window, k, since=7):
 
 @pytest.mark.parametrize("k", [1, -1, 3, -4])
 def test_history_rejects_six_groups_and_passes_five(k):
-    """Голоса по истории: 5 групп подряд — честный разброс, 6 — сдвиг."""
+    """При сверке по истории пять групп подряд допустимы, шесть указывают на сдвиг."""
     honest = synthetic_sheet()
     check_shift(shifted(honest, range(8, 13), k))
     side = "правее" if k > 0 else "левее"
@@ -52,8 +48,7 @@ def test_history_rejects_six_groups_and_passes_five(k):
 
 
 def test_left_neighbour_is_the_block_insertion():
-    """Вставка блока — самая частая правка колледжа — даёт группе пары соседа
-    слева."""
+    """Вставка блока смещает пары из соседней колонки слева."""
     honest = synthetic_sheet()
     ids = [g.id for g in honest.groups]
     tail = shifted(honest, range(10, len(ids)), -1)
@@ -62,8 +57,7 @@ def test_left_neighbour_is_the_block_insertion():
 
 
 def test_previous_version_rejects_three_groups_and_passes_two():
-    """Правка уже выложенной недели сверяется с прежней версией: окно в три
-    группы — сдвиг, в две — ещё нет (честный максимум по архиву — одна)."""
+    """При сравнении с предыдущей версией порог сдвига — три группы подряд."""
     honest = synthetic_sheet()
     check_shift(shifted(honest, range(8, 10), 1), previous=honest)
     with pytest.raises(SourceFormatChanged, match="против прежней версии"):
@@ -73,8 +67,7 @@ def test_previous_version_rejects_three_groups_and_passes_two():
 
 
 def test_shared_lectures_of_subgroups_are_not_votes():
-    """Подгруппы с общими парами: у соседа то же, что у своей — не голос ни
-    по истории, ни против прежней версии."""
+    """Одинаковые пары двух подгрупп не подтверждают сдвиг ни в одной из проверок."""
     honest = synthetic_sheet()
     for i in range(0, len(honest.groups) - 1, 2):
         a, b = honest.groups[i].id, honest.groups[i + 1].id
@@ -95,11 +88,8 @@ def _vertical(honest, gid, days, step=1):
 
 
 def test_vertical_shift_on_three_days():
-    """«удалить ячейки, сдвиг вверх» в блоке
-    группы — её пары съезжают на номер до конца листа. Один-два дня —
-    законная перестановка, три — сдвиг. У одной группы это подозрение, а не
-    отказ: 25.09 колледж так переставил неделю КП-923 и держал её трое суток.
-    У двух групп — отказ."""
+    """Смещение на одну пару в трёх днях у одной группы вызывает предупреждение, у двух — отказ.
+    Один или два дня могут быть обычной перестановкой пар."""
     honest = synthetic_sheet()
     gid, other = honest.groups[4].id, honest.groups[-2].id
     assert not any("по вертикали" in x for x in
@@ -114,8 +104,7 @@ def test_vertical_shift_on_three_days():
 
 
 def test_vertical_shift_of_groups_sharing_a_column_is_one_shift():
-    """КП-923 и КП-1124 делят колонку: съехавшая неделя в ней — у обеих
-    групп, но это одна правка, а не две (25.09 17:32)."""
+    """У КП-923 и КП-1124 одна колонка, поэтому её сдвиг учитывается один раз."""
     honest = synthetic_sheet()
     a, b = honest.groups[4], honest.groups[5]
     honest.groups[5] = dataclasses.replace(b, column=a.column)
@@ -125,8 +114,7 @@ def test_vertical_shift_of_groups_sharing_a_column_is_one_shift():
 
 
 def test_teacher_names_in_place_of_subjects_are_a_row_shift():
-    """Сдвиг на одну строку меняет местами строки пар и преподавателей:
-    вместо названия — ФИО. Честно такого нет ни одной пары в день."""
+    """При сдвиге на одну строку вместо названия предмета оказывается ФИО преподавателя."""
     honest = synthetic_sheet()
     day = honest.dates[6]
     two = copy.deepcopy(honest)
@@ -146,9 +134,7 @@ def test_teacher_names_in_place_of_subjects_are_a_row_shift():
 
 
 def test_cells_in_the_empty_columns_of_a_block_are_a_shift(fixture_csv):
-    """Вставка ячеек не на ширину блока уводит
-    предмет в пустые колонки +1/+2. Одна случайная ячейка там бывает, пять —
-    нет."""
+    """Для колонок +1 и +2 проверяем единичное заполнение и пять смещённых предметов."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     lesson_rows = [i for i, r in enumerate(rows) if len(r) > 1 and r[1].strip().isdigit()]
     one = [list(r) for r in rows]
@@ -161,9 +147,7 @@ def test_cells_in_the_empty_columns_of_a_block_are_a_shift(fixture_csv):
 
 
 def test_halved_block_is_two_lessons_not_a_shift(fixture_csv):
-    """Блок, поделённый пополам (подгруппы с разными языками: название и
-    аудитория слева, название и аудитория справа), — две пары с одним
-    номером, а не вставка ячеек, сколько бы таких строк ни было."""
+    """У двух подгрупп могут быть разные предметы и кабинеты на одном номере пары."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     lesson_rows = [i for i, r in enumerate(rows) if len(r) > 1 and r[1].strip().isdigit()]
     for i in lesson_rows[:6]:
@@ -199,8 +183,7 @@ def test_left_half_alone_is_one_lesson_with_its_room(fixture_csv):
 
 
 def test_two_cell_insertion_is_still_a_shift(fixture_csv):
-    """Вставка на две ячейки тоже кладёт название в +2, но в +3 у неё пусто —
-    это не половинки."""
+    """При сдвиге на две ячейки колонка +3 остаётся пустой. Это отличает сдвиг от разделения блока."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     lesson_rows = [i for i, r in enumerate(rows) if len(r) > 1 and r[1].strip().isdigit()]
     for i in lesson_rows[:10]:
@@ -338,16 +321,13 @@ def live():
 
 
 def test_live_versions_are_honest(live):
-    """Честная сторона на живом листе: версия, в которой впервые пришла
-    неделя 21–26.09, против прежней — не сдвиг."""
+    """Добавление недели 21–26 сентября в контрольной версии листа не должно считаться сдвигом."""
     before, after, _, _ = live
     check_shift(after, seed=shift_seed(before, after), previous=before)
 
 
 def test_live_new_week_with_three_inserted_blocks_is_rejected(live):
-    """Неделя пришла сразу со вставкой
-    трёх блоков — 98 групп с чужими парами при ok. Прежней версии у этих дат
-    нет, ловит история."""
+    """При первой публикации недели вставку трёх блоков можно обнаружить только по истории групп."""
     before, _, text, today = live
     with pytest.raises(SourceFormatChanged, match="по истории групп"):
         # Уже разбор зовёт ту же проверку — без прежней версии.
@@ -358,8 +338,7 @@ def test_live_new_week_with_three_inserted_blocks_is_rejected(live):
 
 
 def test_live_edit_with_one_inserted_block_is_rejected(live):
-    """Случай «а»: вставка одного блока у правого края на уже выложенной
-    неделе — 18 групп. По истории — 4–5 голосов, против прежней версии — 15."""
+    """После вставки блока справа сдвиг заметнее при сравнении с прежней версией, чем по истории групп."""
     _, after, text, today = live
     bad = parse_export(
         _insert(text, *NEW_WEEK, BLOCKS[153], 4), "лист", "656498718", around=today
@@ -386,8 +365,7 @@ def test_lesson_numbers_are_part_of_the_vertical_check():
 
 
 def test_vertical_shift_of_many_groups_on_one_day_is_rejected():
-    """Сдвиг по вертикали только в последнем дне листа: у группы один день, но
-    групп много. Честно — до четырёх групп за день, десять — сдвиг."""
+    """Даже за один день одинаковый вертикальный сдвиг у десяти групп указывает на ошибку."""
     honest = synthetic_sheet()
     day = honest.dates[8:9]
     few, many = copy.deepcopy(honest), copy.deepcopy(honest)
@@ -436,8 +414,7 @@ def test_vertical_shift_names_every_group_of_its_column():
 
 @pytest.mark.parametrize("text, head", [
     ("Дисциплина Преподаватель ИСП-924/1", (True, "ИСП-924/1")),
-    # Опечатка, другая форма, латинская «a» — та же шапка: иначе группа молча
-    # уходит из снимка при ok.
+    # Заголовок с опечаткой или латинской «a» должен распознаваться, чтобы не потерять группу.
     ("Дисциплна Преподаватель ИСП-924/1", (True, "ИСП-924/1")),
     ("Дисциплины Преподаватели ИСП-924/1", (True, "ИСП-924/1")),
     ("Дисциплинa Преподаватель ИСП-924/1", (True, "ИСП-924/1")),
@@ -451,8 +428,7 @@ def test_block_head_survives_a_typo_in_its_words(text, head):
 
 
 def test_bare_practice_on_neighbours_is_not_a_shift(fixture_csv):
-    """«Учебная практика» без преподавателя и аудитории колледж пишет одинаково
-    группам подряд: совпадение с соседом — не сдвиг, ни для отказа, ни для рассылки."""
+    """Одинаковая практика без преподавателя и кабинета у соседних групп не подтверждает сдвиг."""
     from whensclass.domain.models import Lesson
     from whensclass.parser.export import parse_csv
     from whensclass.parser.shift import neighbour_runs
@@ -465,8 +441,7 @@ def test_bare_practice_on_neighbours_is_not_a_shift(fixture_csv):
         after.schedule[gid][day] = [Lesson(number=1, subject="Учебная практика")]
         before.schedule[gid][day] = []
     assert neighbour_runs(after, before, day) == set()
-    # Практика стояла у первых двух и продлена на следующих: у новых — пара
-    # соседа, но узнать по ней сдвиг нельзя.
+    # Расширение практики на соседние группы создаёт допустимые совпадения.
     for i, gid in enumerate(groups):
         before.schedule[gid][day] = (
             [Lesson(number=1, subject="Учебная практика")] if i < 2

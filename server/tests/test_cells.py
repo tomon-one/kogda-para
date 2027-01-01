@@ -1,4 +1,4 @@
-"""Разбор ячейки: каждый случай взят из живой таблицы, не выдуман."""
+"""Разбор записей в ячейках расписания."""
 
 import pytest
 from conftest import parse_lesson, split_teachers
@@ -86,18 +86,13 @@ def test_trailing_dot_after_whole_word_is_dropped():
 
 
 def test_unknown_kind_survives():
-    """Незнакомый тип не должен ронять разбор всего дня."""
+    """Новый тип занятия сохраняется без ошибки разбора."""
     lesson = parse_lesson(1, "Практика (Вебинар)", "", "")
     assert lesson.kind == "Вебинар"
 
 
 def test_online_word_is_a_state_not_a_room():
-    """«онлайн» в колонке аудитории — это не аудитория.
-
-    Так помечено большинство онлайн-пар: ссылку дают позже или в чате. Будь
-    слово аудиторией, пара была бы очной, и в день, когда к ней допишут
-    ссылку, пришло бы «пара стала онлайн».
-    """
+    """Пометка «онлайн» определяет формат занятия ещё до появления ссылки."""
     lesson = parse_lesson(1, "Информатика (Лек)", "онлайн", "")
     assert lesson.online is True
     assert lesson.room is None
@@ -109,10 +104,7 @@ def test_online_word_survives_upper_case_and_synonyms():
 
 
 def test_numbered_online_room_is_online_with_a_number():
-    """«онлайн 12» — онлайн-комната с номером, с недели 14.09.2026 их четыре сотни.
-
-    Состояние — онлайн, номер — место внутри него: в JSON `o: 1` и `r: "12"`.
-    """
+    """У занятия «онлайн 12» формат передаётся в `o`, номер комнаты — в `r`."""
     lesson = parse_lesson(1, "Информатика (Лек)", "онлайн 12", "")
     assert lesson.online is True
     assert lesson.room == "12"
@@ -122,8 +114,7 @@ def test_numbered_online_room_is_online_with_a_number():
 
 
 def test_room_zero_or_one_means_not_assigned_yet():
-    """«0» и «1» у очной пары — кабинет ещё не назначен: не «каб. 0», а место
-    не указано. Онлайн-комната с таким номером — другое, она остаётся."""
+    """Номера 0 и 1 у очной пары означают, что кабинет не назначен. Для онлайн-комнаты они допустимы."""
     for cell in ("0", "1", " 0 "):
         lesson = parse_lesson(1, "Дизайн-проектирование (Лек)", cell, "Альварес Д. Д.")
         assert lesson.room is None and lesson.online is False, cell
@@ -133,8 +124,7 @@ def test_room_zero_or_one_means_not_assigned_yet():
 
 @pytest.mark.parametrize("room", ["Элжур", "элжур", "Эл. журнал", "Электронный журнал"])
 def test_journal_in_room_column_is_a_cancellation(room):
-    """«Элжур» — задание в электронном журнале вместо пары, по сути отмена, а
-    не кабинет: иначе переход с онлайна объявлялся бы «снова очная»."""
+    """«Элжур» означает задание вместо пары. Занятие считается отменённым."""
     lesson = parse_lesson(2, "Физика (Лек)", room, "Сеченов Дмитрий Сергеевич")
     assert lesson.cancelled and lesson.room is None and not lesson.online
     assert lesson.note == "задание в электронном журнале"
@@ -175,7 +165,7 @@ def test_two_teachers_through_slash():
     )
 
 
-# --- Случаи из живой таблицы ----------------------------------------------
+# Примеры из таблицы колледжа
 
 AUDIT_CASES = [
     (
@@ -219,8 +209,7 @@ AUDIT_CASES = [
         {"cancelled": True, "room": "279", "note": None},
     ),
     (
-        # Замена: пара — новая, прежняя — в примечании. Тип «(Лек)» был у
-        # заменённой, у новой он не написан.
+        # При замене прежний предмет указывается в примечании. Тип занятия к новому предмету не переносится.
         ("Безопасность жизнедеятельности (Лек) Замена Дизайн-проектирование", "453", ""),
         {"kind": None, "subject": "Дизайн-проектирование",
              "note": "вместо: Безопасность жизнедеятельности"},
@@ -242,16 +231,8 @@ def test_audit_cases(cells, expected):
 
 
 def test_cancellation_at_the_start_keeps_the_subject():
-    """«Отмена» в начале ячейки не должна съедать название пары.
-
-    Хвост после слова считается причиной только если перед словом что-то было,
-    иначе пара осталась бы вовсе без названия.
-
-    Пометка при этом остаётся: слово вырезается, пара считается отменённой, и
-    название выходит покалеченным. Это осознанный выбор в пользу безопасной
-    ошибки: принять настоящую отмену за обычную пару — значит отправить
-    человека на занятие, которого нет. В нынешнем листе таких ячеек нет ни одной.
-    """
+    """В начале ячейки «Отмена» помечает пару отменённой, а следующий текст остаётся названием.
+    После названия то же слово отделяет причину отмены."""
     lesson = parse_lesson(1, "Отмена крепостного права (Лек)", "", "")
     assert lesson is not None
     assert lesson.subject == "Крепостного права"
@@ -312,14 +293,12 @@ def test_online_centre_is_still_a_building():
     ("Ли", ("Ли",)),
 ])
 def test_glued_and_service_texts_in_teacher_row(cell, people):
-    """Два человека без разделителя и служебная приписка не дают фантомов в
-    /v1/teachers. Пример — живой лист 23.09.2026."""
+    """Служебные пометки и два имени без разделителя не должны создавать лишних записей в /v1/teachers."""
     assert parse_lesson(1, "Информатика", "", cell).teachers == people
 
 
 def test_same_sheet_trouble_is_logged_once(caplog):
-    """Неувязка листа — состояние, а не событие: в журнал раз, а не на каждом
-    разборе."""
+    """Повторный разбор того же расхождения не должен дублировать запись в журнале."""
     with caplog.at_level("WARNING"):
         for _ in range(3):
             parse_lesson(1, "Информатика", "", "замена")
@@ -403,8 +382,7 @@ def test_word_replacement_alone_is_not_a_replacement():
     ],
 )
 def test_students_in_a_room_is_an_offline_lesson_with_a_link(subject, room):
-    """Л-926/3, 23.09, пара 1: студенты в кабинете, преподаватель по ссылке.
-    Пара очная: кабинет — место, ссылка остаётся, «онлайн» нет."""
+    """Если студенты в кабинете, а преподаватель подключается по ссылке, пара остаётся очной."""
     lesson = parse_lesson(1, subject, "https://my.mts-link.ru/j/6/0", "Мэйн К. Р.")
     assert lesson.room == room
     assert lesson.url == "https://my.mts-link.ru/j/6/0"
@@ -431,8 +409,7 @@ def test_lesson_handed_to_curator_hour_is_a_replacement_not_a_cancellation():
 
 @pytest.mark.parametrize("room", ["онлай", "ондлайн", "онлдайн", "онлай 12"])
 def test_typo_in_online_is_still_online(room):
-    """Опечатка в «онлайн» — всё равно онлайн: иначе пара очная с
-    аудиторией-словом, а исправление даст ложное «пара стала онлайн»."""
+    """Исправление опечатки в слове «онлайн» не должно вызывать уведомление о смене формата."""
     lesson = parse_lesson(3, "Физика (Пр)", room, "")
     assert lesson.online and lesson.room in (None, "12")
 
@@ -453,8 +430,7 @@ def test_reason_on_the_line_below_cancellation_is_a_note_not_a_room():
 
 
 def test_second_curator_without_surname_is_a_person_but_not_a_teacher_id():
-    """«Банкрофт Лоуренс Игоревич Мириам Олеговна» — два куратора;
-    у второй нет фамилии, в ячейке её видно, но id она не заводит — как и «СПТ»."""
+    """Имя без фамилии остаётся в ячейке, но отдельный ID преподавателя для него не создаётся."""
     from whensclass.domain.teachers import not_a_person
 
     lesson = parse_lesson(
@@ -484,8 +460,7 @@ def test_dash_or_no_is_nothing(subject, room):
      "замена, кураторский часЗахаров Харитон Радеонович", None),
 ])
 def test_curator_hour_written_off_template_is_a_replacement(subject, teacher, why):
-    """Кураторский час вместо пары, записанный не по шаблону, — замена, а не
-    отмена с часом в причине и не прежняя лекция."""
+    """Кураторский час вместо занятия считается заменой независимо от формы записи."""
     lesson = parse_lesson(4, subject, "", teacher)
     assert lesson.subject == "Кураторский час" and not lesson.cancelled
     assert lesson.note.endswith("вместо: " + subject.split(" (")[0].split(" Отмена")[0])
@@ -494,8 +469,7 @@ def test_curator_hour_written_off_template_is_a_replacement(subject, teacher, wh
 
 
 def test_first_letter_is_capital_for_every_lesson():
-    """Заглавная — у всех пар, не только у замен: иначе «кураторский час» и
-    «Кураторский час» — разные предметы. Адрес вместо названия не трогается."""
+    """Регистр первой буквы в названиях предметов нормализуется. Адреса сохраняются без изменений."""
     assert parse_lesson(4, "кураторский час", "", "").subject == "Кураторский час"
     assert parse_lesson(4, "ОБЖ (Лек)", "", "").subject == "ОБЖ"
 
@@ -512,15 +486,13 @@ def test_curator_placeholder_is_not_a_teacher():
     ("https://a.ru/1\nhttps://b.ru/2", None),
 ])
 def test_text_next_to_a_link_is_not_a_room(room, note):
-    """Рядом со ссылкой место — только кабинет или «онлайн N»: «Ссылка:» и
-    вторая ссылка не делают онлайн-пару очной с кабинетом-словом."""
+    """Подпись «Ссылка» и второй URL рядом с первой ссылкой не считаются кабинетом."""
     lesson = parse_lesson(number=1, subject_raw="Физика (Лек)", room_raw=room, teacher_raw="")
     assert (lesson.room, lesson.online, lesson.note) == (None, True, note)
 
 
 def test_role_before_a_name_is_dropped_not_the_name():
-    """«Куратор Фальконер Квеллкрист Харлановна» — человек, а «Куратор» целиком —
-    заглушка."""
+    """Слово «Куратор» без имени не создаёт запись преподавателя."""
     assert split_teachers("Куратор") == ()
     assert split_teachers("Вакансия (ждём)") == ()
     assert split_teachers("Куратор Фальконер Квеллкрист Харлановна") == ("Фальконер Квеллкрист Харлановна",)
@@ -529,8 +501,7 @@ def test_role_before_a_name_is_dropped_not_the_name():
 
 
 def test_long_run_of_dots_after_cancellation_is_read_quickly():
-    """Ряд точек в десятки тысяч знаков после «Отмена» — ячейка Google вмещает
-    50 000 — разбирается за доли секунды, а не за минуты."""
+    """Длинная последовательность точек после «Отмена» не должна замедлять разбор."""
     import time
 
     started = time.monotonic()

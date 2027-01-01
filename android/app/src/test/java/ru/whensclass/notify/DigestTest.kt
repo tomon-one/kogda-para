@@ -56,7 +56,7 @@ class DigestTest {
     @Test
     fun `опоздавшая сводка говорит «сегодня», а суточной давности — не показывается`() {
         val morning = LocalDateTime.of(2026, 11, 19, 8, 30)
-        // За полночь, но про этот же день: сводка ещё полезна, только слово другое.
+        // После полуночи в сводке на ту же дату меняется только обозначение дня.
         assertEquals(LocalDate.of(2026, 11, 19), Digest.digestDay(LocalDate.of(2026, 11, 19), morning))
         assertNull(Digest.digestDay(LocalDate.of(2026, 11, 18), morning))
         val text = Digest.digestText(
@@ -70,7 +70,7 @@ class DigestTest {
 
     @Test
     fun `первая пара — по звонку, а не по номеру`() {
-        // Сокращённый день со своими звонками: первой идёт 3-я пара, хотя номер у 1-й меньше.
+        // При особых звонках третья пара может начинаться раньше первой.
         val text = Digest.digestText(
             schedule(
                 listOf(
@@ -87,7 +87,7 @@ class DigestTest {
 
     @Test
     fun `выключенные короткие — полное имя, включённые — словарь с заглавной, своё важнее него`() {
-        // Выключатель коротких действует и в сводке: без него — полное имя из таблицы.
+        // Если сокращения отключены, сводка показывает полные названия из таблицы.
         val full = Digest.digestText(
             schedule(listOf(lesson(3, "Основы алгоритмизации", "алгоритмы", room = "214"))),
             tomorrow, SubjectNames(),
@@ -137,7 +137,7 @@ class DigestTest {
         fun evening(day: Int, hour: Int) = Digest.nextEvening(
             LocalDateTime.of(2026, 11, day, hour, 0), Digest.DEFAULT,
         )
-        // Пятница: до срока — сегодня, после — в воскресенье: субботний вечер пропущен.
+        // После пятничной сводки следующая запланирована на воскресенье.
         assertEquals(LocalDateTime.of(2026, 11, 13, 20, 0), evening(13, 19))
         assertEquals(LocalDateTime.of(2026, 11, 15, 20, 0), evening(13, 21))
         // Суббота после срока — тоже воскресенье.

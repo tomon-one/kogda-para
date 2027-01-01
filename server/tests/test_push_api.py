@@ -58,9 +58,8 @@ def test_browser_moved_subscription_keeps_the_choice(api):
     assert list(push._subs) == ["https://web.push.apple.com/new"]
     moved = push._subs["https://web.push.apple.com/new"]
     assert moved["id"] == "isp-924-2" and moved["remind"] == 45 and moved["p256dh"] == fresh["keys"]["p256dh"]
-    # Чужой адрес вместо нового — отказ; неизвестный прежний — 404 (сервис-
-    # воркер по нему сбросит отметку, и страница перешлёт подписку) и
-    # ничего не меняет.
+    # Недопустимый новый адрес даёт 422, неизвестный прежний — 404. Подписка сохраняется.
+    # После этого сервис-воркер сбрасывает отметку, и страница пересылает подписку.
     bad = {**body, "old": "https://web.push.apple.com/new", "endpoint": "https://10.0.0.1/x"}
     assert client.post("/v1/push/move", json=bad).status_code == 422
     assert client.post("/v1/push/move", json={**body, "old": "https://web.push.apple.com/none"}
@@ -69,8 +68,7 @@ def test_browser_moved_subscription_keeps_the_choice(api):
 
 
 def test_service_wires_push_to_the_store_and_the_refresher(tmp_path):
-    """Рассылка знает прежних преподавателей (почасовику без пар — «убрали»)
-    и зовётся после каждого нового снимка."""
+    """После обновления снимка рассылка учитывает и преподавателей, у которых больше нет пар."""
     from whensclass.main import build_state
 
     store, refresher, push = build_state(tmp_path)
@@ -99,9 +97,7 @@ def test_each_push_service_has_its_own_queue(tmp_path, monkeypatch):
 
 
 def test_reminder_with_a_huge_link_still_fits_the_message():
-    """Ссылка «Войти» в тысячи знаков или название из четырёхбайтовых букв не
-    делают напоминание больше, чем примет служба рассылки: сначала уходит
-    ссылка, потом строки короче."""
+    """При превышении лимита в байтах сначала исключается ссылка, затем сокращается текст."""
     import json
 
     from whensclass.push.messages import MAX_PAYLOAD
@@ -118,8 +114,7 @@ def test_reminder_with_a_huge_link_still_fits_the_message():
 
 
 def test_rare_failures_of_a_push_service_add_up_across_windows(tmp_path, monkeypatch, sent):
-    """Подписчиков у службы единицы — по отказу в окно: тревога всё равно
-    приходит, когда отказы идут подряд, а доставка снимает счёт."""
+    """Последовательные отказы вызывают предупреждение даже при редких отправках. Успех сбрасывает счётчик."""
     push = Recorder(tmp_path, _vapid())
     clock = [1000.0]
     monkeypatch.setattr(service.time, "monotonic", lambda: clock[0])

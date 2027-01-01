@@ -1,9 +1,9 @@
-"""Пересобирает golden-файлы тестов.
-
-Зачем: golden фиксирует контракт JSON, который читает приложение на телефонах.
-Обновлять его молча нельзя — только этой командой и с осмотром diff.
+"""Обновляет эталонные ответы JSON для тестов совместимости.
 
     python tools/update_golden.py
+
+Проверьте изменения через git diff. Формат ответа должен оставаться
+совместимым с установленными версиями приложения.
 """
 
 from __future__ import annotations
@@ -41,6 +41,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    # Ключей нет; --help и опечатка в ключе — справка, а не перезапись файлов.
+    # Проверяем аргументы до записи, чтобы --help и опечатки не меняли эталоны.
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     main()

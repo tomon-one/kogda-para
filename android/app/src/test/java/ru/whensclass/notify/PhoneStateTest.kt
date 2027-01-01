@@ -19,9 +19,9 @@ class PhoneStateTest {
     @Test
     fun `пояс не колледжа и выставлен вручную — предупреждаем`() {
         assertNotNull(PhoneState.zoneWarning(false, ZoneId.of("Europe/Moscow"), now))
-        // Сам определяется — часы и пояс от сети, съехать нечему.
+        // При автоматической настройке времени и часового пояса предупреждение не нужно.
         assertNull(PhoneState.zoneWarning(true, ZoneId.of("Europe/Moscow"), now))
-        // Пояс колледжа — хоть и вручную, время то же.
+        // Установленный вручную пояс совпадает с поясом колледжа.
         assertNull(PhoneState.zoneWarning(false, ZoneId.of("Asia/Novosibirsk"), now))
         assertNull(PhoneState.zoneWarning(false, ZoneId.of("+07:00"), now))
     }
@@ -57,8 +57,7 @@ class PhoneStateTest {
 
     @Test
     fun `свежая правка длиннее шторки — сначала сегодня`() {
-        // Строки идут по дням: «последние восемь» выбросили бы сегодняшнее ради
-        // завтрашнего.
+        // При ограничении в восемь строк изменения на сегодня важнее завтрашних.
         val today = LocalDate.of(2026, 9, 29)
         val fresh = (1..3).map { "2026-09-29" to "сегодня $it" } + (1..7).map { "2026-09-30" to "завтра $it" }
         val merged = mergeChanges(listOf("2026-09-29" to "висело"), fresh, today)
@@ -68,8 +67,7 @@ class PhoneStateTest {
 
     @Test
     fun `из висящих строк сначала уходит завтрашнее, а не сегодняшнее`() {
-        // Утром висело «отменили 1 пару» и шесть строк о завтра, днём пришли ещё
-        // две о завтра: сегодняшняя должна остаться.
+        // Новые сообщения о завтрашних парах не должны вытеснять сегодняшнюю отмену.
         val today = LocalDate.of(2026, 9, 29)
         val pending = listOf("2026-09-29" to "отменили 1 пару") + (1..6).map { "2026-09-30" to "завтра $it" }
         val fresh = (7..8).map { "2026-09-30" to "завтра $it" }
@@ -86,7 +84,7 @@ class PhoneStateTest {
         assertEquals(true, quietHours(day.atTime(22, 0)))
         assertEquals(true, quietHours(day.plusDays(1).atTime(6, 59)))
         assertEquals(false, quietHours(day.plusDays(1).atTime(7, 0)))
-        // Ночью копилось про сегодня и завтра; утром сегодняшний (уже вчера) отпадает.
+        // К утру сообщения за предыдущий день теряют актуальность.
         val night = listOf("2026-10-29" to "отменили 6 пару", "2026-10-30" to "добавилась 1 пара")
         assertEquals(listOf("2026-10-30" to "добавилась 1 пара"), mergeChanges(night, emptyList(), day.plusDays(1)))
     }

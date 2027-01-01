@@ -18,7 +18,7 @@ test('время колледжа — Новосибирск, UTC+7', () => {
   assert.equal(now.date, '2026-09-28');
   assert.equal(now.sec, 3 * 3600 + 30 * 60 + 15);
   assert.equal(collegeNow(Date.UTC(2026, 8, 27, 17, 0, 0)).sec, 0);
-  // Chrome с hour12: false пишет полночь как «24» — это 0, а не сутки вперёд.
+  // Chrome с hour12: false может вернуть «24» для полуночи текущей даты.
   assert.equal(hourOf('24'), 0);
   assert.equal(hourOf('23'), 23);
 });
@@ -30,15 +30,15 @@ test('«Vice» действует до 1 января 2027 по часам ко�
   assert.equal(viceActive(true, first), false);
   assert.equal(viceActive(true, { date: '2027-01-02', sec: 0 }), false);
   assert.equal(viceActive(false, last), false);
-  // Плашка есть весь срок — и когда тема выключена: её можно включить.
+  // Плашка позволяет включить тему в течение всего срока действия.
   assert.equal(viceAvailable(last), true);
   assert.equal(viceAvailable(first), false);
 });
 
 test('граница «Vice» — по полуночи колледжа, а не UTC', () => {
-  // 31 декабря 23:59:59 в Новосибирске — ещё действует.
+  // В 23:59:59 31 декабря по Новосибирску тема ещё доступна.
   assert.equal(viceActive(true, collegeNow(Date.UTC(2026, 11, 31, 16, 59, 59))), true);
-  // 1 января 00:00 там же — уже нет: в UTC это ещё 31 декабря.
+  // В полночь 1 января тема отключается, хотя в UTC ещё 31 декабря.
   assert.equal(viceActive(true, collegeNow(Date.UTC(2026, 11, 31, 17, 0, 0))), false);
 });
 
@@ -148,11 +148,11 @@ test('ссылка в таблицу — к блоку группы и дню', 
   // Дня нет — ближайший следующий.
   assert.equal(sheetLink(schedule, '2026-09-27', null), schedule.src_url + '&range=S76:V87');
   assert.equal(sheetLink(null, '2026-09-28', 'https://docs.google.com/spreadsheets/d/fallback/edit'), 'https://docs.google.com/spreadsheets/d/fallback/edit');
-  // У преподавателя колонка — у первой пары дня.
+  // Ссылка преподавателя ведёт к колонке первой пары дня.
   assert.equal(sheetLink(null, '2026-09-28', 'https://docs.google.com.example/spreadsheets/d/id'), null);
   const teacher = { src_url: 'https://docs.google.com/spreadsheets/d/s/edit#gid=1', bells: {}, days: [{ d: '2026-09-28', row: 10, l: [{ col: 'AB' }] }] };
   assert.equal(sheetLink(teacher, '2026-09-28', null), 'https://docs.google.com/spreadsheets/d/s/edit#gid=1&range=AB10:AE21');
-  // День под повторным заголовком — в колонку дня, и без пар.
+  // Повторный заголовок задаёт колонку даже для дня без пар.
   const moved = Object.assign({}, schedule, { days: [{ d: '2026-09-28', row: 76, col: 'GA', l: [] }] });
   moved.g = 'group';
   assert.equal(sheetLink(cleanSchedule(moved), '2026-09-28', null), schedule.src_url + '&range=GA76:GD87');
@@ -161,9 +161,9 @@ test('ссылка в таблицу — к блоку группы и дню', 
 test('картинка дня — адрес от id группы и даты', () => {
   const link = dayImageLink('isp-924-2', '2026-11-18');
   assert.equal(link, '/v2/day-image/isp-924-2/2026-11-18.png');
-  // id бывает длинным, с дефисами и точками — адрес не меняется.
+  // Длинный id с дефисами целиком входит в путь.
   assert.equal(dayImageLink('01-26-r-ii-gd-d-of-9-nsk', '2026-09-07'), '/v2/day-image/01-26-r-ii-gd-d-of-9-nsk/2026-09-07.png');
-  // Лишних слэшей нет — пустых частей пути тоже.
+  // Пустые части пути недопустимы.
   assert.ok(link.indexOf('//') < 0);
   assert.equal(dayImageLink(null, '2026-11-18'), null);
   assert.equal(dayImageLink('isp-924-2', null), null);
@@ -190,7 +190,7 @@ test('подпись к картинке дня: когда пары и ссыл
     { n: 2, s: 'Физика', x: 1, u: 'https://example.org/c' },
   ], bells), 'Пары с 09:00 до 10:30\n1 Пара: Математика, https://example.org/a' +
     '\n1 Пара: Математика, https://example.org/b');
-  // Звонков нет — не выдумываем время; пар нет — пусто.
+  // Без звонков в подписи нет времени, без пар нет и самой подписи.
   assert.equal(dayCaption([{ n: 1, s: 'Математика', u: 'https://example.org/a' }], {}),
     '1 Пара: Математика, https://example.org/a');
   assert.equal(dayCaption([], bells), '');
@@ -254,35 +254,34 @@ test('«Следующая неделя» — перед понедельник�
 
 test('компактный вид: ширина сама, выбор человека сильнее', async () => {
   const { compactOn } = await import('../assets/js/ui/dom.js');
-  // Не выбирали — решает ширина экрана.
+  // По умолчанию вид зависит от ширины экрана.
   assert.equal(compactOn(null, true), true);
   assert.equal(compactOn(null, false), false);
-  // Выбрали — так и показывать на любой ширине.
+  // Явный выбор действует при любой ширине.
   assert.equal(compactOn(true, false), true);
   assert.equal(compactOn(false, true), false);
 });
 
 test('строка о службе: проверка, правка колледжа, сбой', async () => {
-  // Модуль экрана тянет полоску недели и состояние страницы, а они на загрузке
-  // трогают window и разметку.
+  // Модули недели и состояния обращаются к window и document при импорте.
   globalThis.window = { addEventListener: function () {}, pageYOffset: 0 };
   globalThis.document = { querySelector: function () { return null; }, getElementById: function () { return null; } };
   const { serviceLine } = await import('../assets/js/ui/today.js');
   const app = (server, fetchedAt) => ({ server: () => server, fetchedAt: () => fetchedAt || 0 });
-  // Обычное: время последней удачной проверки на сервере, без слов о телефоне.
+  // При наличии checked показываем время последней успешной проверки на сервере.
   const at = new Date();
   at.setHours(19, 38, 0, 0);
   assert.equal(serviceLine(app({ status: 'ok', checked: at.toISOString() })), 'Последняя проверка на сервере: 19:38');
-  // Проверяли вчера — со словом «вчера», как в приложении.
+  // Для предыдущего дня нужна пометка «вчера», как в приложении.
   const yesterday = new Date(at.getTime());
   yesterday.setDate(yesterday.getDate() - 1);
   assert.equal(serviceLine(app({ status: 'ok', checked: yesterday.toISOString() })),
     'Последняя проверка на сервере: вчера в 19:38');
-  // Колледж правит — ожидание; служба не читает — сбой.
+  // У редактирования таблицы и ошибки чтения разные статусы.
   const since = new Date(Date.now() - 5 * 60000).toISOString();
   assert.equal(serviceLine(app({ status: 'editing', since: since })), 'Колледж правит таблицу ' + sinceShort(since));
   assert.equal(serviceLine(app({ status: 'stale', since: since })), 'Сервер не читает таблицу ' + sinceShort(since));
-  // О службе знать нечего — остаётся время проверки телефона.
+  // Без checked используем локальное время последней проверки.
   assert.match(serviceLine(app({ status: 'unreachable' }, at.getTime())), /^проверено /);
   assert.equal(serviceLine(app({ status: 'ok' }, 0)), 'ещё не проверялось');
 });
@@ -291,17 +290,17 @@ test('короткие названия: по умолчанию полные, �
   const store = await import('../assets/js/store.js');
   const { subjectFormatter } = await import('../assets/js/ui/days.js');
   const lesson = { s: 'Основы алгоритмизации и программирования', sn: 'алгоритмы' };
-  // Переключатель не трогали и выключали — полное название, слово словаря не меняется.
+  // По умолчанию и при выключенном словаре название остаётся полным.
   store.remove('shortSubjects');
   assert.equal(subjectFormatter()(lesson), lesson.s);
   store.set('shortSubjects', false);
   assert.equal(subjectFormatter()(lesson), lesson.s);
   assert.equal(lesson.sn, 'алгоритмы');
-  // Включили — короткое, первая буква заглавная.
+  // Заглавная буква нужна только при показе. Значение sn сохраняется.
   store.set('shortSubjects', true);
   assert.equal(subjectFormatter()(lesson), 'Алгоритмы');
   assert.equal(lesson.sn, 'алгоритмы');
-  // Своё название важнее словаря и switch не спрашивает.
+  // Пользовательское название приоритетнее словарного.
   store.set('subjectShorts', { 'Основы алгоритмизации и программирования': 'Алгоритмы и структуры' });
   assert.equal(subjectFormatter()(lesson), 'Алгоритмы и структуры');
   store.remove('subjectShorts');
@@ -310,14 +309,14 @@ test('короткие названия: по умолчанию полные, �
 
 test('установка: кнопка, подсказка на айфоне или ничего', async () => {
   const { installKind } = await import('../assets/js/ui/dom.js');
-  // Уже открыт значком — предлагать нечего ни на айфоне, ни с кнопкой браузера.
+  // При запуске с домашнего экрана предложение установить сайт лишнее.
   assert.equal(installKind(true, true, true), null);
   assert.equal(installKind(true, false, false), null);
-  // Браузер даёт установку — кнопка.
+  // При доступном запросе установки показываем кнопку.
   assert.equal(installKind(false, true, false), 'prompt');
-  // На айфоне установки из браузера нет — подсказка про «Поделиться».
+  // На iOS без кнопки установки нужна подсказка о меню «Поделиться».
   assert.equal(installKind(false, false, true), 'ios');
-  // Ни установки, ни айфона — строки нет.
+  // В остальных случаях строка установки скрыта.
   assert.equal(installKind(false, false, false), null);
 });
 

@@ -1,4 +1,4 @@
-// Разметка без библиотек: h('div', {class: 'x', onclick: f}, детей сколько угодно).
+// Элементы создаются через h(тег, атрибуты, ...дочерниеУзлы).
 
 export function h(tag, attrs) {
   var el = document.createElement(tag);
@@ -8,8 +8,7 @@ export function h(tag, attrs) {
       var key = keys[j];
       var value = attrs[key];
       if (value == null || value === false) continue;
-      // Текст — только детьми, через createTextNode: ключа для innerHTML нет
-      // нарочно.
+      // Текст добавляется через createTextNode, чтобы браузер не интерпретировал данные как HTML.
       if (key === 'class') el.className = value;
       else if (key.indexOf('on') === 0) el.addEventListener(key.slice(2), value);
       else el.setAttribute(key, value === true ? '' : value);
@@ -55,9 +54,8 @@ export function icon(name, cls) {
 }
 
 /**
- * Кнопка на подложке (ActionButton в приложении). `key` — для фокуса после
- * перестройки экрана (data-key), `spoken` — подпись для чтеца вместо надписи:
- * «Убрать ИСП-924/2», а не «Убрать».
+ * У кнопки key помогает восстановить фокус после перерисовки.
+ * spoken уточняет действие для экранного диктора, например «Убрать ИСП-924/2».
  */
 export function actionButton(label, onClick, cls, key, spoken) {
   return h('button', {
@@ -66,7 +64,7 @@ export function actionButton(label, onClick, cls, key, spoken) {
   }, label);
 }
 
-/** Ссылка, которая выглядит как кнопка: переход — настоящей ссылкой, без window.open. */
+/** Ссылка в виде кнопки сохраняет стандартную навигацию браузера. */
 export function actionLink(label, href, cls, key) {
   return h('a', {
     class: 'action' + (cls ? ' ' + cls : ''), href: href, 'data-key': key,
@@ -118,7 +116,7 @@ export function snackbar(text) {
 
 var openDialog = null;
 
-/** Страница под окном — не для чтеца экрана, пока окно открыто. */
+/** Пока открыт диалог, экранному диктору доступно только его содержимое. */
 function setBackground(hidden) {
   var app = document.getElementById('app');
   if (!app) return;
@@ -151,7 +149,7 @@ export function fitLabels(container) {
   }
 }
 
-/** Мельчит надпись до FIT_MIN_PX; true — влезла. */
+/** Шрифт уменьшается до FIT_MIN_PX. Результат true означает, что подпись поместилась. */
 function shrink(el) {
   if (fits(el)) return true;
   var size = parseFloat(window.getComputedStyle(el).fontSize);
@@ -164,10 +162,8 @@ function shrink(el) {
 }
 
 /**
- * Ширины целые, а текст — нет: «впритык» по ним бывает на долю пикселя шире, и
- * браузер ставит многоточие. Меряется без трансформации: окно въезжает со
- * scale(0.95), и по сжатым ширинам с несжатыми полями надпись «не влезала»
- * никогда — кнопки окон мельчали до 10 px.
+ * Округлённые scrollWidth и clientWidth могут совпадать, даже когда браузер обрезает подпись.
+ * Range измеряет точную ширину текста с учётом масштаба во время анимации диалога.
  */
 function fits(el) {
   if (el.scrollWidth !== el.clientWidth) return el.scrollWidth < el.clientWidth;
@@ -175,8 +171,7 @@ function fits(el) {
   range.selectNodeContents(el);
   var style = window.getComputedStyle(el);
   var box = el.getBoundingClientRect().width;
-  // Всё в сжатых пикселях: поля — тоже, умноженные на масштаб окна. offsetWidth
-  // округлён до целого — разница до пикселя не масштаб.
+  // Отступы масштабируются вместе с текстом. Разница до пикселя возможна из-за округления offsetWidth.
   var scale = el.offsetWidth && Math.abs(box - el.offsetWidth) > 1 ? box / el.offsetWidth : 1;
   var room = box - (parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)) * scale;
   return range.getBoundingClientRect().width <= room + 0.01;
@@ -201,11 +196,7 @@ export function closeDialog() {
   }
 }
 
-/**
- * Окно с заголовком, телом и кнопками [{label, onClick}]. `opts.close` —
- * крестик справа от заголовка (окно выбора минут): тогда кнопок внизу может
- * не быть вовсе.
- */
+/** buttons содержит объекты {label, onClick}. Параметр opts.close добавляет крестик в заголовок. */
 export function dialog(title, body, buttons, opts) {
   closeDialog();
   var heading = h('h2', { class: 'dialog-title' }, title);
@@ -222,8 +213,7 @@ export function dialog(title, body, buttons, opts) {
   overlay.addEventListener('click', function (e) {
     if (e.target === overlay) closeDialog();
   });
-  // Окно держит фокус: Tab ходит по его кнопкам и ссылкам, не уходя на
-  // страницу под ним.
+  // Tab переключает фокус только между элементами диалога.
   var onKey = function (e) {
     if (e.key === 'Escape' || e.key === 'Esc') {
       closeDialog();
@@ -234,7 +224,7 @@ export function dialog(title, body, buttons, opts) {
     if (!items.length) return;
     var first = items[0];
     var last = items[items.length - 1];
-    // Фокус ушёл из окна (щелчок по тексту окна) — вернуть внутрь.
+    // Если фокус вышел за пределы диалога, Tab возвращает его внутрь.
     if (document.activeElement === card || !card.contains(document.activeElement)) {
       e.preventDefault();
       (e.shiftKey ? last : first).focus();
@@ -247,23 +237,21 @@ export function dialog(title, body, buttons, opts) {
     }
   };
   document.addEventListener('keydown', onKey);
-  // Кнопку, с которой открыли, запомнить ключом: экран под окном могут
-  // перестроить, и сам узел пропадёт.
+  // После перерисовки исходный узел может исчезнуть. Ключ позволит вернуть фокус на ту же кнопку.
   var from = document.activeElement;
   openDialog = { el: overlay, onKey: onKey, restore: from, restoreKey: from && from.getAttribute && from.getAttribute('data-key') };
   document.body.appendChild(overlay);
   fitLabels(overlay);
   document.body.classList.add('dialog-open');
   setBackground(true);
-  // Фокус — на само окно, а не на первую кнопку: иначе на телефоне вокруг неё
-  // рамка фокуса, а длинное окно открывается прокрученным к кнопкам.
+  // Фокус на диалоге предотвращает автоматическую прокрутку длинного текста до первой кнопки.
   card.setAttribute('tabindex', '-1');
   try { card.focus({ preventScroll: true }); } catch (e) { card.focus(); }
   return card;
 }
 
 
-/** Скопировать текст; обещание true — вышло. */
+/** Результат Promise равен true при успешном копировании. */
 export function copyText(text) {
   if (navigator.clipboard && window.isSecureContext) {
     return navigator.clipboard.writeText(text).then(function () { return true; }, function () {
@@ -275,7 +263,7 @@ export function copyText(text) {
 
 function copyFallback(text) {
   var area = h('textarea', { readonly: true });
-  // Свойствами, не атрибутом style: атрибут запрещает политика безопасности страницы.
+  // Политика безопасности страницы запрещает атрибут style, поэтому стили задаются отдельными свойствами.
   area.style.position = 'fixed';
   area.style.top = '0';
   area.style.left = '0';
@@ -296,25 +284,19 @@ export function standalone() {
     navigator.standalone === true;
 }
 
-/**
- * Компактный вид: выбор человека сильнее ширины экрана, а пока выбора нет —
- * решает ширина: уже 360 px — теснее.
- */
+/** Ширина экрана определяет компактный режим только при отсутствии явной настройки. */
 export function compactOn(choice, narrow) {
   return choice === true || (choice !== false && narrow);
 }
 
-/**
- * Что предложить про установку: 'prompt' — кнопка установки, 'ios' — подсказка
- * про «Поделиться», null — ничего: значок уже стоит или ставить нечем.
- */
+/** prompt означает доступную установку, ios — подсказку для меню «Поделиться», null — отсутствие предложения. */
 export function installKind(installed, prompt, ios) {
   if (installed) return null;
   if (prompt) return 'prompt';
   return ios ? 'ios' : null;
 }
 
-/** iPhone и iPad; iPadOS называет себя Mac, но с касаниями. */
+/** В iPadOS браузер может представляться как Macintosh с поддержкой нескольких касаний. */
 export function isIos() {
   var ua = navigator.userAgent || '';
   return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
@@ -325,7 +307,7 @@ export function isIpad() {
   return /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
 }
 
-/** Chrome, а не браузер на его движке: пометку «возможный спам» ставит только он. */
+/** Подсказка о возможном спаме предназначена для Chrome. Другие браузеры на Chromium исключены. */
 export function isChrome() {
   var ua = navigator.userAgent || '';
   return /Chrome\//.test(ua) && !/SamsungBrowser|YaBrowser|OPR\/|EdgA\/|Edg\/|Firefox\//.test(ua);
@@ -345,7 +327,7 @@ export function registerSectionView(name, view) {
   sectionEntry(name).view = view;
 }
 
-/** Модульный скрипт работает и в браузерах со статическими ES-модулями. */
+/** Загрузка через script type=module поддерживает браузеры без динамического import(). */
 export function loadSectionView(name) {
   var entry = sectionEntry(name);
   if (entry.view) return Promise.resolve(entry.view);
@@ -398,15 +380,15 @@ export function spinner() {
   return h('div', { class: 'centered' }, h('div', { class: 'spinner', role: 'progressbar', 'aria-label': 'Загрузка' }));
 }
 
-/** Раздел не загрузился: почему и, если есть смысл, «Повторить». */
+/** Кнопка «Повторить» доступна, когда передан обработчик повторного запроса. */
 export function loadFailed(text, onRetry) {
   return h('div', { class: 'load-failed' }, h('p', null, text),
     onRetry ? h('div', null, actionButton('Повторить', onRetry)) : null);
 }
 
 /**
- * Поле поиска списка; набранное живёт в app.state.queries[key] и переживает
- * перестройку экрана. [spoken] — для чтеца, если подсказки в поле мало.
+ * Поисковый запрос хранится в app.state.queries[key] и сохраняется при перерисовке.
+ * Параметр spoken задаёт отдельную подпись для экранного диктора.
  */
 export function searchField(app, key, label, onChange, spoken) {
   var input = h('input', {
@@ -415,8 +397,7 @@ export function searchField(app, key, label, onChange, spoken) {
     'data-query': key,
   });
   input.value = app.state.queries[key] || '';
-  // Через свойство поля: при перестройке экрана поле переезжает в новый, а
-  // список — уже другой узел.
+  // Поле поиска сохраняется при перерисовке, но обработчик должен работать с новым списком.
   input.__onChange = onChange;
   input.addEventListener('input', function () {
     app.state.queries[key] = input.value;
@@ -425,11 +406,7 @@ export function searchField(app, key, label, onChange, spoken) {
   return input;
 }
 
-/**
- * Продолжить анимацию с того места, где она была: сдвиг назад на прошедшее
- * время (--shift читают keyframes в motion.css). Иначе каждый ответ сервера
- * обрывал бы въезд и начинал его заново.
- */
+/** Отрицательная задержка --shift в motion.css продолжает анимацию с прежнего места после перерисовки. */
 export function shiftBack(el, since) {
   if (since > 0) el.style.setProperty('--shift', -since + 'ms');
 }

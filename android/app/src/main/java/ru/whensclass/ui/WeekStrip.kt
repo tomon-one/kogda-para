@@ -58,10 +58,7 @@ internal val STRIP_TOP = 6.dp
 
 private val WEEK_NAMES = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 
-/**
- * Полоска дней недели (week.js сайта): неделя дня, который наверху списка, он же выделен, точка —
- * сегодня. Выделение — одна плашка, переезжающая от дня к дню.
- */
+/** Показываем неделю верхнего видимого дня. Выбранный день выделен плашкой, сегодняшний отмечен точкой (week.js). */
 @Composable
 internal fun WeekStrip(
     modifier: Modifier = Modifier,
@@ -70,17 +67,17 @@ internal fun WeekStrip(
     shownDay: () -> LocalDate,
     today: LocalDate,
     onPick: (LocalDate) -> Unit,
-    /** Палец повёл полоску вверх-вниз — листать список под ней. */
+    /** Вертикальный жест над полоской прокручивает список дней. */
     onDrag: (Float) -> Unit,
     hasPicker: Boolean = false,
 ) {
     val shown = shownDay()
     val monday = shown.minusDays((shown.dayOfWeek.value - 1).toLong())
     val index = shown.dayOfWeek.value - 1
-    // Плашка едет только в отрисовке: при листании полоска не пересчитывается на каждом кадре. Цвет
-    // подписей переходит за то же время.
+    // Перемещаем выделение при отрисовке, чтобы не пересчитывать разметку на каждом кадре.
+    // Цвет подписей меняется синхронно с выделением.
     val pill = remember { androidx.compose.animation.core.Animatable(index.toFloat()) }
-    // Неделя сменилась — плашка уезжает вместе с днями, а не пробегает всю полоску.
+    // При смене недели выделение движется вместе с датами.
     var pillWeek by remember { mutableStateOf(monday) }
     LaunchedEffect(index, monday) {
         if (monday != pillWeek) {
@@ -116,14 +113,13 @@ internal fun WeekStrip(
                 Modifier.border(1.dp, border.copy(alpha = border.alpha * glass.amount.value), RoundedCornerShape(14.dp))
             } else Modifier)
             .padding(4.dp)
-            // Одно касание на всю полоску вместо семи кнопок: при листании она перестраивается
-            // дешевле. Чтецу — каждый день отдельно (ниже).
+            // Один обработчик касаний на семь дат уменьшает затраты при прокрутке.
+            // Для экранного чтеца каждый день остаётся отдельным элементом.
             .draggable(
                 rememberDraggableState { onDrag(it) },
                 androidx.compose.foundation.gestures.Orientation.Vertical,
             )
-            // Вбок — соседняя неделя (влево — следующая). Ось выбирает первое заметное движение,
-            // так что листание вверх-вниз с полоски не мешает.
+            // Первое движение задаёт ось жеста. По горизонтали меняем неделю, по вертикали листаем дни.
             .draggable(
                 rememberDraggableState { sideways += it },
                 androidx.compose.foundation.gestures.Orientation.Horizontal,
@@ -157,7 +153,7 @@ internal fun WeekStrip(
         label = "неделя",
         modifier = Modifier.weight(1f),
     ) { week ->
-    // Уезжающая неделя увозит плашку на том дне, где она стояла: иначе, пока новая не въехала, выделения нет вовсе.
+    // Сохраняем выделение прежней недели до окончания перехода, чтобы оно не исчезало между кадрами.
     val current = week == monday
     val kept = remember { androidx.compose.runtime.mutableIntStateOf(index) }
     if (current) androidx.compose.runtime.SideEffect { kept.intValue = index }
@@ -177,7 +173,7 @@ internal fun WeekStrip(
             val date = week.plusDays(i.toLong())
             val on = i == marked
             var focused by remember { mutableStateOf(false) }
-            // Цвет подписи меняется вместе с ездой плашки, а не до неё.
+            // Цвет подписи меняется одновременно с перемещением выделения.
             val selection by androidx.compose.animation.core.animateFloatAsState(
                 if (on) 1f else 0f,
                 androidx.compose.animation.core.tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing),

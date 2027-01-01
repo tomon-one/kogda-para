@@ -5,10 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Test
 
-/**
- * Своё расписание вместе с парами остальных выбранных групп: у
- * каждой строки — какие группы её делят, своя — место 0.
- */
+/** В общем расписании у каждой пары перечислены группы. Индекс 0 закреплён за своей группой. */
 class ScheduleMergeTest {
 
     private fun lesson(
@@ -61,7 +58,7 @@ class ScheduleMergeTest {
         )
         val lessons = merged.days.single().lessons
         assertEquals(listOf("454", "455"), lessons.map { it.room })
-        // Вторая и третья сидят вместе — это одна их пара.
+        // Вторая и третья группы посещают одну общую пару.
         assertEquals(listOf(listOf(0), listOf(1, 2)), lessons.map { it.slots })
     }
 
@@ -120,8 +117,7 @@ class ScheduleMergeTest {
 
     @Test
     fun `свои пары из снимка сборок до 0_1_4 — и подписанная своя тоже`() {
-        // Там снимок лежал склеенным: на общем номере подписывалась и своя
-        // пара, и «свои = без подписи» выбросил бы её вместе с соседской.
+        // В старом объединённом снимке у своей пары тоже могла быть подпись группы.
         val old = schedule(
             "ИСП-924/1",
             lesson(3, "Физика", room = "101").copy(groups = "ИСП-924/1"),

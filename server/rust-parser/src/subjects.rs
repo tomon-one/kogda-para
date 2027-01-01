@@ -19,7 +19,7 @@ pub fn for_snapshot(snapshot: &Snapshot) -> Map<String, String> {
         .collect()
 }
 
-// Как SequenceMatcher: самый длинный общий фрагмент, затем куски по обе стороны.
+// Как в SequenceMatcher, после самого длинного совпадения сравниваются фрагменты слева и справа.
 fn matching(a: &[char], b: &[char]) -> usize {
     let mut previous = vec![0; b.len() + 1];
     let (mut length, mut end_a, mut end_b) = (0, 0, 0);

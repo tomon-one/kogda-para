@@ -10,10 +10,7 @@ import kotlinx.coroutines.delay
 import ru.whensclass.AppContainer
 import ru.whensclass.data.RefreshResult
 
-/**
- * Переключение дня в виджете. День хранится в состоянии конкретного виджета, а не в общих
- * настройках: два виджета могут показывать разные дни.
- */
+/** Сохраняем дату в состоянии конкретного виджета, чтобы несколько виджетов могли показывать разные дни. */
 class ShiftDayAction : ActionCallback {
     override suspend fun onAction(
         context: Context,
@@ -21,8 +18,7 @@ class ShiftDayAction : ActionCallback {
         parameters: ActionParameters,
     ) {
         val step = parameters[KEY_STEP] ?: return
-        // Границы те же, что гасят стрелки (дни на телефоне): иначе быстрое второе нажатие до
-        // перерисовки уведёт за край окна.
+        // Повторно проверяем границы периода на случай второго нажатия до обновления стрелок.
         val schedule = runCatching { AppContainer.store(context).currentSchedule() }.getOrNull()
         val now = collegeNow()
         updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
@@ -33,8 +29,8 @@ class ShiftDayAction : ActionCallback {
             val next = (current + step).coerceIn(dayOffsets(schedule, base))
             prefs.toMutablePreferences().apply {
                 this[ScheduleWidget.KEY_DAY_OFFSET] = next
-                // Вернулись на день открытия: дальше он снова считается по звонкам — только если по
-                // звонкам он тот же, иначе «‹» показал бы тот же завтрашний день.
+                // Сбрасываем исходную дату только при совпадении с расчётом по звонкам.
+                // Иначе после последней пары стрелка «Назад» могла бы оставить на экране завтрашний день.
                 if (next == 0 && base == dayBase(null, schedule, now)) remove(ScheduleWidget.KEY_DAY_BASE)
                 else this[ScheduleWidget.KEY_DAY_BASE] = base.toEpochDay()
             }
@@ -47,10 +43,7 @@ class ShiftDayAction : ActionCallback {
     }
 }
 
-/**
- * Идёт ли нажатое обновление. Отметка старше [BUSY_LIMIT_MS] — след нажатия, процесс которого умер:
- * её не показываем.
- */
+/** Ограничиваем показ индикатора временем [BUSY_LIMIT_MS] на случай завершения процесса во время обновления. */
 @androidx.compose.runtime.Composable
 internal fun refreshing(): Boolean {
     val busy = androidx.glance.currentState(ScheduleWidget.KEY_BUSY) == true
@@ -60,10 +53,7 @@ internal fun refreshing(): Boolean {
 
 private const val BUSY_LIMIT_MS = 90_000L
 
-/**
- * Обновление по нажатию на виджете. Идём за расписанием сами, не через WorkManager: он вправе
- * отложить задачу на минуты, и нажатие выглядит несработавшим.
- */
+/** Обновление по нажатию запускаем сразу, так как WorkManager может отложить запрос на несколько минут. */
 class RefreshAction : ActionCallback {
     override suspend fun onAction(
         context: Context,
@@ -71,13 +61,11 @@ class RefreshAction : ActionCallback {
         parameters: ActionParameters,
     ) {
         val repository = AppContainer.get(context).repository
-        // Обновление уже идёт (другое нажатие, часовой заход, открытие): второе не запускаем и
-        // чужие отметки не трогаем.
+        // Если обновление уже идёт, оставляем его индикаторы и не запускаем второй запрос.
         if (repository.refreshing) return
         mark(context, glanceId, busy = true, done = false, failed = false)
         val result = repository.refresh(force = true)
-        // «Обновлено» на пару секунд: нажавшему нужен ответ и когда расписание не изменилось. После
-        // неудачи — «не обновилось».
+        // Кратко показываем результат запроса, даже если расписание не изменилось.
         val failed = result is RefreshResult.Failed
         mark(context, glanceId, busy = false, done = !failed, failed = failed)
         delay(DONE_MS)
@@ -95,14 +83,13 @@ class RefreshAction : ActionCallback {
         updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
             prefs.toMutablePreferences().apply {
                 this[ScheduleWidget.KEY_BUSY] = busy
-                // Момент начала: процесс может умереть посреди нажатия, и «обновляю…» висело бы
-                // навсегда ([refreshing]).
+                // Время запуска позволяет скрыть индикатор после прерванного обновления ([refreshing]).
                 if (busy) this[ScheduleWidget.KEY_BUSY_AT] = System.currentTimeMillis()
                 this[ScheduleWidget.KEY_DONE] = done
                 this[ScheduleWidget.KEY_FAILED] = failed
             }
         }
-        // Кнопка есть на обоих виджетах, перерисовать нужно тот, где нажали: чужая разметка сюда не встанет.
+        // Обновляем тот экземпляр виджета, на котором нажали кнопку.
         when (glanceId) {
             in widgetIds(context, ScheduleWidgetReceiver::class.java) ->
                 ScheduleWidget().update(context, glanceId)

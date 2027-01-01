@@ -5,9 +5,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 
-// ScheduleRepository: списки групп и преподавателей — сохранённый и свежий.
+// Списки групп и преподавателей в ScheduleRepository.
 
-/** Списки групп и преподавателей: сохранённый — сразу и без сети, свежий — следом, чтобы не крутить спиннер. */
+/** Сначала показываем сохранённый список, не дожидаясь сети. */
 internal suspend fun ScheduleRepository.cachedGroups(): List<GroupDto> = withContext(Dispatchers.IO) {
     store.groupsJson.first()
         ?.let { runCatching { json.decodeFromString<GroupsDto>(it).groups }.getOrNull() }
@@ -36,7 +36,7 @@ internal suspend fun ScheduleRepository.freshTeachers(): List<GroupDto>? = withC
 
 internal suspend fun ScheduleRepository.followRenamedPins(teachers: List<GroupDto>) =
     withContext(Dispatchers.IO) {
-        // Группы по старому имени сервер не сводит (404): закреплённая остаётся и видна, если группа вернётся.
+        // Меняем закреплённый id только при подтверждённом переименовании преподавателя.
         val teacherIds = teachers.map { it.id }.toSet()
         for (old in store.pinnedTeachers.first().filter { it !in teacherIds }) {
             val now = runCatching { api.teacher(old, days = 1).groupId }.getOrNull() ?: continue

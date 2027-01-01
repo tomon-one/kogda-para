@@ -20,10 +20,7 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 
-/**
- * Загрузка обновления: что видит человек, когда не вышло, и чего телефон не
- * делает по одному слову сервера.
- */
+/** Ошибки загрузки и проверка обновления перед установкой. */
 class AppUpdateTest {
 
     private lateinit var server: HttpServer
@@ -39,7 +36,7 @@ class AppUpdateTest {
             exchange.close()
         }
         server.createContext("/endless") { exchange ->
-            // Тело без длины и без конца: только предел остановит загрузку.
+            // Без Content-Length и конца потока загрузку должен остановить лимит размера.
             exchange.sendResponseHeaders(200, 0)
             val chunk = ByteArray(64 * 1024)
             try {
@@ -151,7 +148,7 @@ class AppUpdateTest {
         assertTrue(api.isOurs("https://github.com/tomon-one/kogda-para/releases/download/t/kogda-para-2.apk"))
         assertFalse(api.isOurs("https://github.com/someone/else/releases/download/t/kogda-para-2.apk"))
         assertFalse(api.isOurs("http://github.com/tomon-one/kogda-para/releases/download/t/kogda-para-2.apk"))
-        // Только файл сборки: не любой путь на своём сервере и в выпусках.
+        // Даже на разрешённом хосте путь должен указывать на файл сборки.
         assertFalse(api.isOurs("$base/v2/schedule/kogda-para-2.apk"))
         assertFalse(api.isOurs("$base/download/other.apk"))
         assertTrue(api.isOurs("$base/download/kogda-para-tested-501.apk"))
@@ -171,7 +168,7 @@ class AppUpdateTest {
 
     @Test
     fun `tested-сборка не ищет обновлений на GitHub`() {
-        // Там только основные сборки — для tested это другое приложение.
+        // На GitHub публикуются только основные сборки. У tested другой идентификатор приложения.
         assertNull(ScheduleApi(dir, base, githubApi = base, channel = "tested").githubRelease())
     }
 
@@ -301,14 +298,13 @@ class AppUpdateTest {
         assertTrue(shouldAnnounce(release = 82, installed = 81, announced = Int.MAX_VALUE))
         assertFalse(shouldAnnounce(release = 82, installed = 81, announced = 82))
         assertFalse(shouldAnnounce(release = 81, installed = 81, announced = 0))
-        // GitHub отстаёт: объявлена 10, фон дошёл только до GitHub с 9 — не объявлять 9.
+        // После объявления сборки 10 ответ GitHub со сборкой 9 не должен вызывать уведомление.
         assertFalse(shouldAnnounce(release = 9, installed = 8, announced = 10))
     }
 
     @Test
     fun `подпись с ротацией ключа принимается, чужая — нет`() {
-        // Установлена сборка со старым ключом; новая подписана новым с
-        // историей [старый, новый] — Android её поставит, и приложение тоже.
+        // При смене ключа подписи Android допускает обновление, если прежний ключ входит в историю.
         assertTrue(signedAlike(installedCurrent = setOf("старый"), archiveAll = setOf("старый", "новый")))
         assertTrue(signedAlike(setOf("старый"), setOf("старый")))
         assertFalse(signedAlike(setOf("старый"), setOf("чужой")))

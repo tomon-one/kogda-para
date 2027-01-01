@@ -1,9 +1,5 @@
-// Уведомления сайта (Web Push): подписка этого браузера у службы. Что и когда
-// прислать, считает служба (server/src/whensclass/push): отмены и замены своей
-// группы на сегодня и завтра, напоминание о паре.
-//
-// Здесь — только подписаться, поменять и отписаться. Выбор хранится в браузере
-// (ключ push) и уходит службе вместе с адресом подписки.
+// Сайт управляет подпиской Web Push и хранит выбор в браузере под ключом push.
+// За содержание и время отправки уведомлений отвечает служба в server/rust-parser/src/push/.
 
 import * as store from './store.js';
 import { apiFetch } from './api.js';
@@ -11,10 +7,9 @@ import { isIos, standalone } from './ui/dom.js';
 
 var KEY = 'push';
 var TIMEOUT_MS = 30000;
-// Раз в сутки подписка пересылается службе, даже если ничего не менялось:
-// браузер мог сменить её сам, служба — потерять.
+// Суточная синхронизация восстанавливает подписку после её смены браузером или потери на сервере.
 var RESYNC_MS = 24 * 60 * 60 * 1000;
-// Ключ службы сверяется не чаще раза в час: меняет его только автор.
+// Ключ службы меняется редко, поэтому достаточно одной проверки в час.
 var KEY_CHECK_MS = 60 * 60 * 1000;
 
 export var REMIND_CHOICES = [10, 15, 20, 30, 45, 60, 90, 120, 180, 240];
@@ -32,29 +27,24 @@ function supported() {
     'PushManager' in window && 'Notification' in window;
 }
 
-/** Встроенный просмотрщик приложения на Android (Telegram и др.): WebView, Push API там нет. */
+/** Встроенные браузеры на базе Android WebView могут не поддерживать Push API. */
 function webView() {
   return typeof navigator !== 'undefined' && /; wv\)/.test(navigator.userAgent || '');
 }
 
 /**
- * Почему уведомлений тут нет: 'home' — айфон во вкладке Safari (уведомления
- * только у значка на «Домой»), 'webview' — встроенный просмотрщик
- * приложения, 'unsupported' — браузер не умеет, 'denied' — запрещены в
- * настройках браузера; null — можно.
+ * Причина недоступности уведомлений или null, если подписка возможна.
+ * На iOS уведомления требуют запуска сайта с экрана «Домой» (home).
  */
 export function blocker() {
   if (isIos() && !standalone()) return 'home';
-  // Сайт раздают ссылкой из Telegram: встроенному просмотрщику — свой ответ.
+  // Для встроенного браузера Telegram и других WebView есть отдельная подсказка.
   if (!supported()) return webView() ? 'webview' : 'unsupported';
   if (Notification.permission === 'denied') return 'denied';
   return null;
 }
 
-/**
- * Что выбрано: {changes, remind, digest} — remind в минутах, digest — минута
- * дня вечерней сводки (0 — выключена).
- */
+/** remind — минуты до начала пары, digest — минуты от полуночи до сводки. Ноль отключает соответствующую опцию. */
 export function choice() {
   var saved = store.get(KEY);
   return {
@@ -69,36 +59,29 @@ export function enabled() {
   return c.changes || c.remind > 0 || c.digest > 0;
 }
 
-/** Границы вечерней сводки — те же, что у службы (push/digest.py). */
+/** Допустимый интервал сводки должен совпадать с проверкой в server/rust-parser/src/push_store.rs. */
 export var DIGEST_MIN = 16 * 60;
 export var DIGEST_MAX = 23 * 60 + 59;
 var DIGEST_DEFAULT = 20 * 60;
 
-/** Во сколько приходит сводка, если её включают впервые; выключение помнит выбор. */
+/** При повторном включении сводки восстанавливается последнее выбранное время. */
 export function lastDigest() {
   var saved = store.get(KEY);
   return (saved && (saved.digest || saved.lastDigest)) || DIGEST_DEFAULT;
 }
 
-/** За сколько напоминать при включении: прежний выбор (его помнит и выключение), иначе 20. */
+/** До первого выбора напоминание приходит за 20 минут. Выключение сохраняет выбранный интервал. */
 export function lastRemind() {
   var saved = store.get(KEY);
   return (saved && (saved.remind || saved.last)) || 20;
 }
 
-/**
- * Включены, но браузер сам снял разрешение (Chrome отзывает его у сайтов, на
- * уведомления которых не нажимают) или его сбросили: подписки больше нет,
- * хоть выбор и говорит «включено».
- */
+/** Сохранённые настройки могут остаться включёнными после отзыва разрешения в браузере. */
 export function revoked() {
   return enabled() && supported() && Notification.permission !== 'granted';
 }
 
-/**
- * Служба рассылки этой подписки словами — для «идут через серверы …»: по
- * адресу подписки, а до неё — по браузеру.
- */
+/** Служба доставки определяется по адресу подписки, а до её оформления — по браузеру. */
 export function service() {
   var saved = store.get(KEY);
   var host = '';
@@ -137,8 +120,7 @@ function request(path, body) {
     init.body = JSON.stringify(body);
   }
   return withTimeout(apiFetch(path, init).then(function (response) {
-    // 429 — лимит nginx на адрес, который делит вся группа: «подождите», а не
-    // «сервер не принял».
+    // Лимит nginx для общего IP может исчерпать вся группа. При HTTP 429 достаточно подождать.
     if (response.status === 429) throw new PushError('busy');
     if (!response.ok) throw new PushError(response.status === 404 && !body ? 'off' : 'server');
     return response.status === 204 ? null : response.json();
@@ -147,7 +129,7 @@ function request(path, body) {
   }), controller);
 }
 
-/** Разрешение показывать уведомления. Старый Safari отвечает не обещанием, а вызовом. */
+/** Старые версии Safari передают результат через callback. В новых браузерах доступен Promise. */
 function askPermission() {
   if (Notification.permission === 'granted') return Promise.resolve('granted');
   return new Promise(function (resolve) {
@@ -157,9 +139,8 @@ function askPermission() {
 }
 
 /**
- * Регистрация воркера этого сайта. На /tested/, пока свой воркер не встал,
- * getRegistration отдаёт регистрацию основного сайта (scope /): подписка с
- * неё — подписка основного сайта, и служба переписала бы её на выбор tested.
+ * До установки воркера /tested/ браузер может вернуть регистрацию основного сайта (scope /).
+ * Проверка scope защищает основную подписку от перезаписи настройками tested.
  */
 export function ownRegistration() {
   var scope = new URL('./', location.href).href;
@@ -173,7 +154,7 @@ function worker() {
     return registration || navigator.serviceWorker.register('sw.js');
   }).then(function (registration) {
     if (registration.active) return registration;
-    // ready мог исполниться для корня. Ждём установки именно своего воркера.
+    // ready может относиться к корневому воркеру, поэтому важна активация выбранной регистрации.
     var pending = registration.installing || registration.waiting;
     if (!pending) throw new PushError('off');
     return withTimeout(new Promise(function (resolve, reject) {
@@ -197,10 +178,7 @@ function keyBytes(text) {
   return out;
 }
 
-/**
- * Подписка браузера под нынешний ключ службы. Ключ сменился — прежняя
- * подписка бесполезна: служба рассылки её отвергнет.
- */
+/** После смены ключа службы подписку браузера нужно оформить заново. */
 function subscription(registration, checkedKey) {
   return (checkedKey ? Promise.resolve(checkedKey) : request('/v2/push/key')).then(function (body) {
     var key = body.key;
@@ -219,8 +197,7 @@ function subscription(registration, checkedKey) {
   });
 }
 
-// Смены — по одной: параллельные быстрые нажатия оставляли бы у службы две
-// подписки вместо одной.
+// Очередь предотвращает создание двух подписок при быстрых нажатиях.
 var queue = Promise.resolve();
 function serial(work) {
   var run = queue.then(work, work);
@@ -228,8 +205,7 @@ function serial(work) {
   return run;
 }
 
-// Очередь общая только внутри вкладки. Номер выбираем до ожидания, чтобы
-// поздний запрос и поздний ответ не затёрли более новый выбор.
+// У каждой вкладки своя очередь. Номер до постановки в очередь защищает новый выбор от позднего ответа.
 var lastRevision = 0;
 function nextRevision() {
   var last = store.get('pushRevision');
@@ -238,11 +214,10 @@ function nextRevision() {
   return lastRevision;
 }
 
-// Выбор, который ещё идёт к службе: второй выключатель, нажатый до ответа,
-// собирается из него, а не из сохранённого — иначе затёр бы первый.
+// Следующее переключение должно учитывать уже сделанный выбор, даже если сервер ещё не ответил.
 var wanted = null;
 
-/** Что человек выбрал последним, даже если служба ещё не ответила. */
+/** Последний выбор с учётом неподтверждённых изменений. */
 export function intended() {
   return wanted || choice();
 }
@@ -259,8 +234,7 @@ export function update(next, who) {
   if (!next.changes && !(next.remind > 0) && !(next.digest > 0)) {
     return settle({ changes: false, remind: 0, digest: 0 }, disable());
   }
-  // Вопрос о разрешении — в этом же нажатии, до очереди: айфон спрашивает
-  // только по нажатию.
+  // На iOS запрос разрешения должен выполняться во время нажатия, до ожидания очереди.
   var permission = askPermission();
   var revision = nextRevision();
   return settle(next, serial(function () { return subscribe(next, who, permission, revision); }));
@@ -305,11 +279,11 @@ function subscribe(next, who, permission, revision, checkedKey) {
 
 var REMOVE_KEY = 'push-remove';
 
-/** Выключить: отписать браузер и стереть запись у службы. */
+/** Отключение уведомлений удаляет подписку и в браузере, и на сервере. */
 export function disable() {
   return serial(function () {
     var previous = store.get(KEY);
-    // Минуты и время сводки — помнить для следующего включения.
+    // Интервалы сохраняются для повторного включения.
     store.set(KEY, { last: lastRemind(), lastDigest: lastDigest() });
     var active = supported() ? navigator.serviceWorker.getRegistration().then(function (registration) {
       if (!registration) return null;
@@ -321,9 +295,8 @@ export function disable() {
       var endpoint = sub ? sub.endpoint : (previous && previous.endpoint) || store.get(REMOVE_KEY);
       if (!endpoint) return null;
       store.set(REMOVE_KEY, endpoint);
-      // Сначала служба, потом браузер: отписанный браузер служба и так узнает
-      // по ответу 410, но не сразу. Не дошло (нет сети, 429) — повторить при
-      // следующем открытии: обещано «выключите — запись сотрётся».
+      // Запрос удаления отправляется сразу, поскольку о локальной отписке сервер узнает лишь при HTTP 410.
+      // При сбое адрес остаётся для повтора при следующей синхронизации.
       return request('/v2/push/remove', { endpoint: endpoint }).then(function () {
         store.remove(REMOVE_KEY);
       }, function () {
@@ -333,7 +306,7 @@ export function disable() {
   });
 }
 
-/** Отписка, не дошедшая до службы, — ещё раз. */
+/** При сбое удаления подписки на сервере запрос повторяется. */
 function retryRemove() {
   var endpoint = store.get(REMOVE_KEY);
   if (!endpoint || enabled()) {
@@ -342,7 +315,7 @@ function retryRemove() {
   }
   return request('/v2/push/remove', { endpoint: endpoint }).then(function () {
     store.remove(REMOVE_KEY);
-  }, function () { /* в другой раз */ });
+  }, function () { /* повтор при следующей синхронизации */ });
 }
 
 function selectionDiffers(saved, who) {
@@ -350,16 +323,15 @@ function selectionDiffers(saved, who) {
     JSON.stringify(saved.extras || {}) !== JSON.stringify(who.extras || {});
 }
 
-/** Выбор сменился, а служба о нём ещё не знает: пересылка не прошла. */
+/** Текущий выбор отличается от последней подтверждённой подписки. */
 export function behind(who) {
   var saved = store.get(KEY);
   return !!(saved && enabled() && who && selectionDiffers(saved, who));
 }
 
 /**
- * При открытии и после смены своей группы: служба должна знать нынешнюю
- * подписку и нынешнюю группу. Молча; true — переслано, false — не нужно,
- * 'failed' — не вышло (страница повторит).
+ * Фоновая синхронизация подписки при открытии и смене группы.
+ * true — данные отправлены, false — отправка пропущена, 'failed' — нужен повтор.
  */
 export function sync(who) {
   var revision = nextRevision();
@@ -377,13 +349,11 @@ function syncSubscription(who, revision) {
     return subscribe(choice(), who, Promise.resolve(Notification.permission), revision, checkedKey)
       .then(function () { return true; }, function () { return 'failed'; });
   }
-  // Пока другая вкладка меняла А на Б, человек мог вернуться к А.
-  // Подтверждённая запись ещё про А, но запрос для Б уже в пути.
+  // При смене группы А → Б → А в другой вкладке может оставаться незавершённый запрос для Б.
   if (saved.site !== store.CHANNEL || selectionDiffers(saved, who) || !saved.key ||
       store.get('pushRevision') > (saved.revision || 0) ||
       Date.now() - (saved.sent || 0) >= RESYNC_MS) return resend();
-  // Браузер сменил подписку сам, а перенос у службы не вышел (прежней записи
-  // уже не было) — адрес не тот, что записан: переслать сразу.
+  // Если браузер сменил адрес подписки, синхронизация нужна до очередной плановой проверки.
   return ownRegistration().then(function (registration) {
     return registration ? registration.pushManager.getSubscription() : null;
   }).then(function (sub) {

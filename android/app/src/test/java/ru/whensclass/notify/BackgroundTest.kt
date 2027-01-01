@@ -13,7 +13,7 @@ class BackgroundTest {
         assertEquals(Vendor.XIAOMI, Vendor.of("Xiaomi", "Redmi"))
         assertEquals(Vendor.XIAOMI, Vendor.of("Xiaomi", "POCO"))
         assertEquals(Vendor.HUAWEI, Vendor.of("HUAWEI", "HUAWEI"))
-        // Ранние Honor выпускала Huawei — экран у них всё равно свой.
+        // У ранних Honor производителем указан Huawei, но экран настроек у них свой.
         assertEquals(Vendor.HONOR, Vendor.of("HUAWEI", "HONOR"))
         assertEquals(Vendor.HONOR, Vendor.of("HONOR", "HONOR"))
         assertEquals(Vendor.SAMSUNG, Vendor.of("samsung", "samsung"))
@@ -24,7 +24,7 @@ class BackgroundTest {
         assertEquals(Vendor.OPPO, Vendor.of("OPPO", "OPPO"))
         assertEquals(Vendor.VIVO, Vendor.of("vivo", "vivo"))
         assertEquals(Vendor.VIVO, Vendor.of("vivo", "iQOO"))
-        // Остальным раздел не нужен: обычный Android будит приложение сам.
+        // Для остальных устройств раздел фоновой работы скрыт.
         assertNull(Vendor.of("Google", "google"))
         assertNull(Vendor.of(null, null))
     }
@@ -44,7 +44,7 @@ class BackgroundTest {
             val steps = Background.steps(vendor)
             assertTrue(vendor.name, steps.isNotEmpty())
             for (step in steps) {
-                // Нужный экран могут переименовать — тогда свойства приложения.
+                // Если нужный экран недоступен, открываются свойства приложения.
                 val last = step.targets.last()
                 assertTrue(step.label, last is SettingsTarget.Action && last.withPackage)
             }

@@ -37,7 +37,7 @@ class SheetLinkTest {
     fun `у преподавателя колонка берётся из первой пары дня`() {
         val teacher = schedule(column = null)
         assertEquals("$base&range=EQ151:ET162", sheetLink(teacher, LocalDate.of(2026, 9, 15), null))
-        // Пар в этот день нет — хотя бы строка дня.
+        // Если занятий нет, ссылка ведёт на первую ячейку строки дня.
         assertEquals("$base&range=A139", sheetLink(teacher, LocalDate.of(2026, 9, 14), null))
     }
 

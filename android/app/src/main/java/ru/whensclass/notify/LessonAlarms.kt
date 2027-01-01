@@ -27,7 +27,7 @@ import ru.whensclass.widget.roomLabel
  */
 object LessonAlarms {
 
-    /** Сколько напоминаний держим одновременно. Больше в сутки и не бывает. */
+    /** Ограничение числа одновременно запланированных напоминаний. */
     private const val MAX_ALARMS = 8
 
     fun reschedule(context: Context) {
@@ -35,10 +35,7 @@ object LessonAlarms {
         CoroutineScope(Dispatchers.Default).launch { rescheduleNow(app) }
     }
 
-    /**
-     * То же, но с ожиданием конца — для приёмника будильника: без `goAsync` процесс могли убить
-     * раньше, чем будильники переставлены.
-     */
+    /** Приёмник ждёт завершения через `goAsync`, чтобы система не завершила процесс до переноса будильников. */
     suspend fun rescheduleNow(context: Context, receivedKey: String? = null) {
         val app = context.applicationContext
         val store = AppContainer.store(app)
@@ -52,7 +49,7 @@ object LessonAlarms {
         }
 
         val state = store.widgetState()
-        // Группы больше нет в таблице — по прежнему снимку напоминать нельзя: пар, может, уже нет.
+        // Для исчезнувшей группы сохранённое расписание может быть неактуальным.
         if (state.gone || state.schedule == null) {
             Notifications.lessonGone(app)
             return
@@ -111,14 +108,11 @@ object LessonAlarms {
         }
     }
 
-    /**
-     * Ссылка для кнопки «Войти»: первая из пар и только известного сервиса вебинаров: чужая ссылка
-     * в таблице бывает ошибкой или подменой, а кнопка в шторке открыла бы её одним касанием.
-     */
+    /** Кнопка «Войти» открывает ссылку сразу, поэтому допускаем только известные сервисы вебинаров. */
     internal fun joinUrl(lessons: List<LessonDto>): String? =
         lessons.firstNotNullOfOrNull { lesson -> lesson.url?.trim()?.takeIf { isKnownWebinar(it) } }
 
-    /** Что и когда напомнить; отдельно, чтобы проверять. */
+    /** Расчёт напоминаний без обращения к системному планировщику. */
     fun plan(
         schedule: ScheduleDto,
         minutes: Int,
@@ -129,22 +123,18 @@ object LessonAlarms {
         for (day in schedule.days) {
             val date = runCatching { LocalDate.parse(day.date) }.getOrNull() ?: continue
             if (date < now.toLocalDate()) continue
-            // Конец предыдущей пары этого дня; отменённые не в счёт: после отменённой человек возвращается с улицы.
+            // Отменённая пара не занимает время и не должна мешать следующему напоминанию.
             var busyUntil: LocalDateTime? = null
-            // Пары соседней подгруппы не свои: о них не напоминаем, и их конец не глушит
-            // напоминание о своей. У преподавателя свои все.
+            // У студента учитываем только свою подгруппу, у преподавателя — все занятия.
             val own = day.lessons.filter(schedule::isMine)
-            // Блок пополам — две пары одного номера в разных кабинетах: какая его, неизвестно, и
-            // напоминание называет обе.
+            // Если у подгрупп разные занятия под одним номером, в напоминании указываем оба.
             for ((_, same) in own.groupBy { it.number }.toSortedMap()) {
                 val lesson = same.first()
                 val bells = schedule.bellsOf(day)[lesson.number.toString()]
                 val start = parseTime(bells?.getOrNull(0)) ?: continue
                 val fireAt = LocalDateTime.of(date, start).minusMinutes(minutes.toLong())
 
-                // Напоминают о том, к чему надо прийти: о первой паре дня и о паре после окна.
-                // Посреди предыдущей пары и ровно в её звонок (перемены 10 и 20 минут) человек ещё
-                // в аудитории.
+                // Пропускаем напоминание, если оно пришлось бы на предыдущую пару или звонок в её конце.
                 val duringPrevious = busyUntil?.let { !fireAt.isAfter(it) } == true
                 busyUntil = parseTime(bells?.getOrNull(1))
                     ?.let { LocalDateTime.of(date, it) }
@@ -156,7 +146,7 @@ object LessonAlarms {
                         fireAt, lesson, minutes, date.toString(), busyUntil,
                         ownGroup = schedule.groupName.takeUnless { schedule.isTeacher },
                         also = same.drop(1),
-                        // Отменённая половинка — строкой «Отменена»: иначе её подгруппа пошла бы на чужую пару.
+                        // Явно показываем отмену, чтобы студенты не перепутали одновременные занятия подгрупп.
                         off = schedule.cancelledHalf(day, lesson.number),
                         names = names,
                     ),
@@ -171,18 +161,18 @@ object LessonAlarms {
         val lesson: LessonDto,
         val minutes: Int,
         val day: String,
-        /** Конец пары — к нему напоминание снимается само. */
+        /** В конце пары уведомление исчезает автоматически. */
         val end: LocalDateTime? = null,
         /** Своя группа студента: её имя в напоминании не пишется. */
         val ownGroup: String? = null,
         /** Другие пары того же номера: подгруппы в разных кабинетах или у преподавателя одна пара в двух залах. */
         val also: List<LessonDto> = emptyList(),
-        /** Отменённые пары того же номера — половинка блока, которую сняли. */
+        /** Отменённые занятия других подгрупп с тем же номером пары. */
         val off: List<LessonDto> = emptyList(),
         /** Как показывать названия предметов: короткие или свои. */
         val names: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
     ) {
-        /** Когда пара начнётся: будильник стоит настолько же раньше. */
+        /** Начало пары наступает через [minutes] минут после срабатывания будильника. */
         val start: LocalDateTime get() = at.plusMinutes(minutes.toLong())
 
         val lessons: List<LessonDto> get() = listOf(lesson) + also
@@ -205,14 +195,14 @@ object LessonAlarms {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        // Время колледжа, не телефона: millisOf закреплён тестом в чужом поясе.
+        // Время срабатывания рассчитываем в часовом поясе колледжа.
         val millis = ru.whensclass.widget.millisOf(alarm.at)
         manager.scheduleWhileIdle(AlarmManager.RTC_WAKEUP, millis, pending)
     }
 
     /**
-     * Разрешено ли будить телефон в точное время. До Android 12 разрешения нет, на 12-м его выдаёт
-     * человек, с 13-го — USE_EXACT_ALARM при установке.
+     * До Android 12 для точных будильников не требовалось отдельного разрешения.
+     * В Android 12 его выдаёт пользователь, с Android 13 действует USE_EXACT_ALARM.
      */
     fun exactAllowed(context: Context): Boolean =
         context.getSystemService(AlarmManager::class.java)?.exactAllowed() == true
@@ -231,9 +221,8 @@ object LessonAlarms {
     }
 
     /**
-     * Заголовок напоминания: время начала, а не «через 20 минут» — уведомление висит, и
-     * относительное время врёт. Что пара уже идёт, считается при показе: будильник мог сработать
-     * позже.
+     * Время начала остаётся актуальным даже при задержке уведомления.
+     * Проверяем, началась ли пара, непосредственно перед показом.
      */
     fun title(
         subject: String,
@@ -245,7 +234,7 @@ object LessonAlarms {
         start.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) + " — $subject"
     }
 
-    /** Текст напоминания. Место — первым: читают по пути, главное — куда идти. */
+    /** Место занятия ставим первым, чтобы сразу было видно, куда идти. */
     fun text(alarm: Alarm): String {
         if (alarm.also.isNotEmpty() || alarm.off.isNotEmpty()) {
             // Номер — первой строкой, дальше строка на пару, место — первым; предмет — только если
@@ -291,8 +280,7 @@ object LessonAlarms {
         roomLabel(lesson.room)?.replaceFirstChar { it.uppercase() }
     }
 
-    // Чья пара: у преподавателя — каким группам он идёт читать; свою группу студенту не подписываем
-    // (склейка ставит её имя на общий номер).
+    // Преподавателю показываем группы, студенту не повторяем название его группы.
     private fun groupsOf(lesson: LessonDto, ownGroup: String?): String? =
         lesson.groups?.trim()?.takeIf { it.isNotEmpty() && it != ownGroup }
 

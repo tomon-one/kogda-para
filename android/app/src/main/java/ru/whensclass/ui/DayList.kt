@@ -70,12 +70,9 @@ internal fun ScheduleDays(
     underHead: Boolean = false,
     /** Нижняя граница списка в окне, если он занимает всё место до края содержимого. */
     contentBottomPx: Int = 0,
-    /**
-     * Часы экрана, если идут по звонкам этого же расписания (своё): вторые часы перекомпоновывали
-     * бы экран на каждом звонке.
-     */
+    /** Для основного расписания используем часы экрана, чтобы не вызывать повторную рекомпозицию при каждом звонке. */
     clock: LocalDateTime? = null,
-    /** Сюда список кладёт, чем листать его извне: строка над полоской (имя преподавателя) листает как сама полоска. */
+    /** Родитель прокручивает список жестом по строке с именем преподавателя. */
     dragSink: androidx.compose.runtime.MutableState<((Float) -> Unit)?>? = null,
     /** Картинка дня в чат: null — кнопки нет (расписание преподавателя, чужой день). */
     onImage: ((DayDto, Int) -> Unit)? = null,
@@ -86,10 +83,8 @@ internal fun ScheduleDays(
     val days = remember(schedule, comparison) { comparison?.days?.takeIf { it.isNotEmpty() } ?: daysWithGaps(schedule) }
     val tight = compactView(compact)
 
-    // Открываемся на сегодняшнем дне, а не на понедельнике: позиция задаётся при создании списка,
-    // иначе прокрутка успела бы показать понедельник. Дня нет — ближайший ([dayIndex]). День из
-    // виджета или напоминания остаётся и после того, как прошёл: прошедший не повод открываться на
-    // нём.
+    // Задаём позицию при создании списка, чтобы сначала не мелькнул понедельник.
+    // Для прошедшей даты из виджета выбираем день по [openingDay]. Ближайшую доступную дату ищет [dayIndex].
     val target = startDay?.takeIf { it >= today.toString() } ?: openingDay(schedule.bellsOn(today), now).toString()
     val initialDay = remember(days, target) { dayIndex(days, target) }
     val rows = remember(initialDay, header != null, days.isEmpty()) {
@@ -97,8 +92,7 @@ internal fun ScheduleDays(
     }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = rows.toward(initialDay))
 
-    // Поворот: в альбомной плашки уходят в список строкой ([header]), и номер строки из книжной
-    // показал бы другой день. Помним день.
+    // Запоминаем дату, поскольку после поворота [header] может стать строкой списка и сдвинуть индексы.
     var topDay by rememberSaveable { mutableStateOf<String?>(null) }
     var topOffset by rememberSaveable { mutableIntStateOf(0) }
     val daysNow by rememberUpdatedState(days)
@@ -121,13 +115,11 @@ internal fun ScheduleDays(
             }
     }
 
-    // Какой день ещё надо показать: экран живёт и через ночь, а начальная позиция одна. Новые сутки
-    // — снова сегодняшний; нужного дня нет в окне — ждём обновление. Переживает поворот.
-    // Уже доступный день выбран начальным индексом. Ждём только день за пределами снимка.
+    // Если нужного дня ещё нет в снимке, ждём обновления. Сохраняем дату при повороте экрана.
     var wanted by rememberSaveable {
         mutableStateOf(target.takeUnless { day -> days.any { it.date >= day } })
     }
-    // День, к которому список уже уводили: поворот после полуночи не уводит снова.
+    // После полуночи прокручиваем к новому дню только один раз, даже при повороте.
     var seenToday by rememberSaveable { mutableStateOf(today.toString()) }
     LaunchedEffect(today) {
         if (today.toString() != seenToday) {
@@ -135,7 +127,7 @@ internal fun ScheduleDays(
             wanted = today.toString()
         }
     }
-    // Нажали на день в виджете, а экран жив: к этому дню.
+    // Повторное открытие из виджета может изменить дату без пересоздания экрана.
     var handledStart by rememberSaveable { mutableIntStateOf(startKey) }
     LaunchedEffect(startKey) {
         if (startKey != handledStart) {
@@ -153,8 +145,7 @@ internal fun ScheduleDays(
         if (days.any { it.date >= want }) wanted = null
     }
 
-    // Экран открыт и нетронут [IDLE_MILLIS] — в пустой сегодняшний день другая строка ([freeDay]).
-    // Счёт — пока экран на виду; касание или прокрутка — сначала.
+    // Таймер для [freeDay] работает только на видимом экране. Касание или прокрутка запускают его заново.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val tabActive = LocalTabActive.current
     val visible = lifecycle.currentStateFlow.collectAsState().value
@@ -186,12 +177,11 @@ internal fun ScheduleDays(
         }
     }
 
-    // Нажатый в полоске день держит выделение, пока человек сам не поведёт список; у конца списка —
-    // пока он стоит внизу: последние дни не докрутить до верха.
+    // Сохраняем выделение до ручной прокрутки. Последние дни невозможно выровнять по верху,
+    // поэтому для них ждём прокрутки от нижнего края.
     var picked by remember { mutableStateOf<String?>(null) }
     var touched by remember { mutableStateOf(false) }
-    // Человек сам повёл список: ждать обещанного дня не надо (обновление утащило бы обратно), и
-    // нажатый в полоске день больше не держит выделение.
+    // Ручная прокрутка отменяет отложенный переход к дате, чтобы обновление не сдвинуло список обратно.
     LaunchedEffect(listState) {
         listState.interactionSource.interactions.collect {
             if (it is androidx.compose.foundation.interaction.DragInteraction.Start) {
@@ -201,12 +191,12 @@ internal fun ScheduleDays(
             }
         }
     }
-    // Список повели к дню не пальцем (полночь, день из виджета) — выделение за ним.
+    // При переходе после полуночи или из виджета выделяем день по позиции списка.
     LaunchedEffect(wanted) {
         if (wanted != null) picked = null
     }
     LaunchedEffect(listState) {
-        // Сам повёл список от низа — нажатый день больше не держит.
+        // Снимаем выделение при прокрутке от нижнего края.
         androidx.compose.runtime.snapshotFlow { listState.canScrollForward }.collect { away ->
             if (away && touched) picked = null
         }
@@ -226,8 +216,7 @@ internal fun ScheduleDays(
             }
         }
     } else null
-    // Палец на полоске листает список той же цепочкой, что и сам список: иначе шапка и ряды вкладок
-    // в альбомной не уезжают.
+    // Жест на полоске дней должен прокручивать и шапку с вкладками в альбомной ориентации.
     val stripScroll = remember { androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher() }
     val stripConnection = remember { object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {} }
     val drag: (Float) -> Unit = { delta ->
@@ -243,7 +232,7 @@ internal fun ScheduleDays(
         if (weekStrip) WeekStrip(
             modifier = Modifier.nestedScroll(stripConnection, stripScroll),
             glass = source,
-            // Лямбдой: день читается внутри полоски, и при листании перерисовывается только она.
+            // Читаем дату внутри полоски, чтобы при прокрутке обновлялась только она.
             shownDay = { (picked ?: shownDay)?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: today },
             today = today,
             onPick = { date ->
@@ -252,7 +241,7 @@ internal fun ScheduleDays(
                 picked = days.getOrNull(index)?.date
                 touched = false
                 scope.launch {
-                    // Видимый день — мягкой прокруткой с замедлением в конце; далёкий — как умеет список.
+                    // Для видимых дней задаём плавное замедление, для остальных используем стандартную прокрутку списка.
                     val seen = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == rows.toward(index) }
                     if (seen != null) {
                         listState.animateScrollBy(
@@ -315,13 +304,12 @@ internal fun ScheduleDays(
     if (source != null) {
         Box(modifier = modifier.fillMaxSize()) {
             var stripHeight by remember { mutableIntStateOf(0) }
-            // Сколько от верха списка до верха экрана: на столько список вытянут под вкладки и шапку.
-            // Только растёт: когда ряд вкладок уезжает, вытянутый край не должен отставать на кадр.
+            // Сохраняем максимальный отступ до верха экрана, чтобы при сдвиге вкладок список
+            // под размытой шапкой не отставал от неё на один кадр.
             var reach by remember { mutableIntStateOf(0) }
             val density = androidx.compose.ui.platform.LocalDensity.current
             val under = if (source.head == null) Modifier else {
-                // Строки стоят там же, где без этого: на сколько список вытянут
-                // вверх, на столько больше отступ над первой строкой.
+                // Компенсируем расширение списка вверх отступом перед первой строкой.
                 Modifier.layout { measurable, constraints ->
                     // При известной нижней границе не ждём координат вкладок и повторного замера.
                     val top = if (contentBottomPx > 0) contentBottomPx - constraints.maxHeight
@@ -351,7 +339,7 @@ internal fun ScheduleDays(
     }
 }
 
-/** На стыке воскресенья и понедельника: тихая строка между линиями вместо заголовка, без карточки. */
+/** Разделитель между воскресеньем и понедельником. */
 @Composable
 private fun NextWeekMark(daySpacing: Dp) {
     Column(Modifier.fillMaxWidth().padding(bottom = daySpacing)) {
@@ -359,7 +347,7 @@ private fun NextWeekMark(daySpacing: Dp) {
         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
         Text(
             "Следующая неделя",
-            // Тише заголовка дня: это не день, а стык.
+            // Оформление разделителя должно отличаться от заголовка дня.
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -369,5 +357,5 @@ private fun NextWeekMark(daySpacing: Dp) {
     }
 }
 
-/** Сколько экран стоит нетронутым, пока строка свободного дня не сменится. */
+/** Задержка до смены подписи свободного дня при отсутствии касаний. */
 internal const val IDLE_MILLIS = (5 * 60 + 8) * 1000L

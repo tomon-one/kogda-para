@@ -1,9 +1,6 @@
-"""Точка входа сервиса.
+"""Запуск службы через uvicorn whensclass.main:app --host 127.0.0.1 --port 8081.
 
-    uvicorn whensclass.main:app --host 127.0.0.1 --port 8081
-
-Ровно один рабочий процесс: планировщик и разобранный снимок живут в памяти,
-делить их между процессами незачем.
+Нужен один рабочий процесс. Иначе у каждого будет свой планировщик и снимок в памяти.
 """
 
 from __future__ import annotations
@@ -38,7 +35,7 @@ log = logging.getLogger(__name__)
 
 
 def on_start(scheduler, refresh, zone, first, last, seconds):
-    """Перезапуск ночью не должен будить проверку таблицы."""
+    """Ночной перезапуск не должен запускать проверку таблицы."""
     def run():
         if first <= dt.datetime.now(zone).hour <= last:
             refresh()
@@ -48,11 +45,9 @@ def on_start(scheduler, refresh, zone, first, last, seconds):
 
 def schedule_calendar(scheduler: BackgroundScheduler, calendar: CalendarSource,
                       zone: zoneinfo.ZoneInfo, first: int, last: int) -> None:
-    """Заходы календарного графика: раз в сутки утром и раз при старте.
+    """График обновляется утром и при старте в рабочие часы.
 
-    График меняется редко, а каждая выгрузка листа приближает отказ Google и
-    для расписания, поэтому обычный заход один в сутки. Повтор каждый час —
-    только пока чтение не удалось (`refresh_if_failed`).
+    Ежечасные повторы нужны только после сбоя, так как лимит Google общий с расписанием.
     """
     scheduler.add_job(
         calendar.refresh,
@@ -72,11 +67,10 @@ def schedule_calendar(scheduler: BackgroundScheduler, calendar: CalendarSource,
 
 
 def build_state(directory) -> tuple[SnapshotStore, Refresher, Push]:
-    """Снимок, обновление и рассылка, связанные между собой.
+    """Связывает обновление снимка с рассылкой.
 
-    Рассылке нужна память о прежних преподавателях: без неё почасовик, у
-    которого пару отдали замене, не получит «убрали» — на сайте, в отличие от
-    приложения, — а обновление зовёт рассылку после каждого нового снимка.
+    История имён позволяет сообщить преподавателю об отмене последней пары,
+    даже если в новом снимке у него уже нет занятий.
     """
     store = SnapshotStore(directory)
     refresher = Refresher(store, directory)
@@ -92,14 +86,11 @@ async def lifespan(app: FastAPI):
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    # httpx пишет каждый запрос целиком, вместе со строкой параметров, а в
-    # обращении к Sheets API туда входит ключ. Журнал службы лежит на общей
-    # машине и уезжает в journald надолго. Оставляем от httpx предупреждения.
+    # На уровне INFO httpx записывает URL целиком, включая ключ Sheets API.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     directory = state_dir()
     directory.mkdir(parents=True, exist_ok=True)
-    # Запись, оборванную остановкой, выдаёт временный файл рядом (у снимка — до
-    # 12 МБ). Свежие не трогать: их может писать канарейка.
+    # После прерванной записи остаются временные файлы. Свежие ещё может писать мониторинг.
     for tmp in directory.glob(".*.tmp"):
         try:
             if time.time() - tmp.stat().st_mtime > 60 * 60:
@@ -124,7 +115,7 @@ async def lifespan(app: FastAPI):
     app.state.retakes = retakes
     exams = ExamsSource(directory, store, push.exam_links)
     app.state.exams = exams
-    # Имена групп в листе графика — id в расписании: график отдаётся по id.
+    # В графике группы указаны по имени, а API использует идентификаторы.
     calendar = CalendarSource(
         directory,
         lambda: {g.name: g.id for g in store.snapshot.groups} if store.snapshot else {},
@@ -134,20 +125,18 @@ async def lifespan(app: FastAPI):
 
     if store.load():
         log.info("поднял снимок с диска: лист %r", store.snapshot.sheet_title)
-        # Лежали до перезапуска — лежим и после: снимок тот же прежний.
+        # Перезапуск не должен сбрасывать статус сбоя, пока снимок не обновился.
         refresher.restore_status()
 
     zone = zoneinfo.ZoneInfo(settings.timezone)
     scheduler = BackgroundScheduler(timezone=zone)
 
     def cron(**fields) -> CronTrigger:
-        # Пояс планировщика к триггеру не переходит: без своего CronTrigger
-        # считает часы по поясу машины, и на UTC заходы днём молчали бы.
+        # CronTrigger не наследует пояс планировщика. По умолчанию он берёт время сервера.
         return CronTrigger(timezone=zone, **fields)
 
     first, last = settings.active_hours
-    # Один и тот же запуск обслуживает старт, слежку за листами и повтор.
-    # max_instances действует на задачу целиком, даже если разбор затянулся.
+    # Общая задача для запуска, проверки листов и повторов исключает параллельный разбор.
     scheduler.add_job(
         refresher.poll,
         cron(hour=f"{first}-{last}", minute="*"),
@@ -157,9 +146,8 @@ async def lifespan(app: FastAPI):
         coalesce=True,
         misfire_grace_time=30,
     )
-    # Напоминания о паре для сайта: раз в минуту, в начале минуты. Там же —
-    # тревога о службах рассылки и пропавшие группы подписчиков (только при
-    # ok: на отвергнутом листе «группы нет» было бы неправдой).
+    # В начале каждой минуты проверяются напоминания и службы рассылки.
+    # Искать пропавшие группы подписчиков можно только на принятом листе.
     def remind():
         snapshot, _, teachers = store.read_view(include_teachers=bool(push.count()))
         push.remind(snapshot, teachers, fresh=refresher.status == "ok")
@@ -173,8 +161,7 @@ async def lifespan(app: FastAPI):
     )
     scheduler.start()
 
-    # Лист пересдач меняется редко: раз в час хватает, а лишние запросы к
-    # Google приближают его отказ «429» и для расписания.
+    # Лист пересдач меняется редко. Часовой интервал экономит общую квоту Google.
     scheduler.add_job(
         retakes.refresh,
         cron(hour=f"{first}-{last}", minute=7),
@@ -188,14 +175,11 @@ async def lifespan(app: FastAPI):
                       id="exams", max_instances=1, coalesce=True)
     on_start(scheduler, exams.refresh, zone, first, last, 35)
 
-    # Календарный график меняется редко: раз в сутки утром, раз при старте и
-    # повтор каждый час, пока не прочитается: каждая лишняя выгрузка листа
-    # приближает отказ Google и для расписания.
+    # У календаря отдельное расписание повторных попыток.
     schedule_calendar(scheduler, calendar, zone, first, last)
 
-    # Сверка с листами преподавателей: раз в три часа, в стороне от обновления —
-    # только тревога владельцу, ответы клиентам она не меняет. Листы большие,
-    # Google выгружает их подолгу, а частые выгрузки он встречает ответом 429.
+    # Сверка с листами преподавателей только уведомляет владельца. Она выполняется
+    # реже и отдельно от обновления, поскольку загрузка больших листов занимает время.
     crosscheck = CrossCheck(lambda: store.snapshot if refresher.status == "ok" else None, directory)
     scheduler.add_job(
         crosscheck.run,
@@ -205,8 +189,7 @@ async def lifespan(app: FastAPI):
         coalesce=True,
     )
 
-    # Бот ВКонтакте: отдельный поток, живёт, пока есть токен. Без него —
-    # обычный сервис, без лишнего потока и без обращений к VK.
+    # Без токена служба не запускает поток бота и не обращается к ВК.
     vk_bot = None
     if settings.vk_token:
         vk_bot = VkBot(store, calendar_states=calendar.states, notice_dir=directory, retakes=retakes)
@@ -229,17 +212,16 @@ app = FastAPI(
     description="Расписание НГОК компактным JSON для виджета на телефоне",
     version="0.1.0",
     lifespan=lifespan,
-    # Автодокументация наружу не нужна: контракт — docs/api.md, а /docs и
-    # /openapi.json расписали бы всем поверхность службы.
+    # Контракт опубликован в docs/api.md, поэтому автодокументация отключена.
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
 )
-# Ответы небольшие, но телефон часто сидит на мобильном интернете.
+# Сжатие сокращает мобильный трафик при частых обновлениях.
 class NegotiatedGZip(GZipMiddleware):
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
-            # v2 сам выбирает кодировку и укладывает страницу в лимит.
+            # Маршрут /v2/home сам выбирает кодировку с учётом ограничения на размер ответа.
             if scope["path"].startswith("/v2/home/"):
                 await self.app(scope, receive, send)
                 return

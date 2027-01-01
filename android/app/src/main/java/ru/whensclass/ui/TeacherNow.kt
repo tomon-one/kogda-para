@@ -9,9 +9,8 @@ import ru.whensclass.widget.parseTime
 import ru.whensclass.widget.roomLabel
 
 /**
- * «Где преподаватель сейчас» — только по расписанию: идущая пара (номер, место, группы, до
- * скольки), окно между парами или «пар больше нет». Перемен и уходов не знаем — об этом говорит
- * подпись рядом. null — сказать нечего: день служба не прочитала.
+ * Текущая пара или перерыв по расписанию. Фактическое присутствие преподавателя неизвестно.
+ * Если данных для расчёта недостаточно, возвращаем null.
  */
 fun teacherNow(schedule: ScheduleDto, now: LocalDateTime): String? {
     val today = now.toLocalDate()
@@ -21,7 +20,7 @@ fun teacherNow(schedule: ScheduleDto, now: LocalDateTime): String? {
         val cov = schedule.coverage
         return "Сегодня пар нет".takeIf { cov.size == 2 && date in cov[0]..cov[1] }
     }
-    // Что в этот день, служба не знает: «свободен» было бы выдумкой.
+    // Непрочитанный день не подтверждает отсутствие занятий.
     if (day.unreadMark != null) return null
     if (day.absent) return "Сегодня выходной"
     val bells = schedule.bellsOf(day)

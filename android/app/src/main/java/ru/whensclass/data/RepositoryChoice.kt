@@ -20,7 +20,7 @@ internal suspend fun ScheduleRepository.select(row: GroupDto, teacher: Boolean):
     val result = try {
         refresh(force = true)
     } catch (error: CancellationException) {
-        // Загрузку оборвали («назад», поворот): без повтора снимка не будет до следующего захода.
+        // Если поворот или закрытие экрана прервали загрузку, расписание получит фоновая задача.
         ru.whensclass.work.SyncWorker.now(context)
         throw error
     }
@@ -32,7 +32,7 @@ internal suspend fun ScheduleRepository.select(row: GroupDto, teacher: Boolean):
 
 internal suspend fun ScheduleRepository.addExtraGroups(groups: List<GroupDto>): RefreshResult? {
     var added = emptyList<ExtraGroup>()
-    // Чтение и запись одной правкой: фон мог отметить пропажу между ними.
+    // Атомарная правка сохраняет отметки о пропавших группах, которые могло поставить фоновое обновление.
     store.editExtras { current, own ->
         added = groups
             .filter { group -> group.id != own && current.none { it.id == group.id } }
@@ -42,7 +42,7 @@ internal suspend fun ScheduleRepository.addExtraGroups(groups: List<GroupDto>): 
         current + added
     }
     if (added.isEmpty()) return null
-    // Добавленная группа не пришла — повторить при связи: значок без пар читается как «пар нет».
+    // При сбое повторяем запрос в фоне, чтобы новая группа не выглядела пустой.
     val result = refresh(force = true)
     if (result is RefreshResult.Failed || result is RefreshResult.Partial) {
         ru.whensclass.work.SyncWorker.now(context)
@@ -50,7 +50,7 @@ internal suspend fun ScheduleRepository.addExtraGroups(groups: List<GroupDto>): 
     return result
 }
 
-/** Убрать группу из остальных — вместе с её парами на экране, сразу и без сети. */
+/** Группа и её пары исчезают с экрана сразу, даже без сети. */
 internal suspend fun ScheduleRepository.removeExtraGroup(id: String) {
     store.editExtras { list -> list.filter { it.id != id } }
 }

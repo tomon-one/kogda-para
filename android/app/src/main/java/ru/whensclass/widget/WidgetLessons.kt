@@ -49,27 +49,23 @@ internal fun Lessons(
         return
     }
     val current = currentLessonNumber(bells, day, now)
-    // Обычный список, не ленивый: ленивый живёт, пока жив процесс приложения, и после его выгрузки
-    // виджет чернеет насовсем. Высоты сняты со снимка экрана (TECNO LF7n, плотность 480): шаг между
-    // плашками пар 44,3 dp, от верха карточки до первой 47,7 dp. Округлено вверх: ошибка в меньшую
-    // сторону обрежет последнюю пару корпусом. Со шрифтом растёт только текст, поля нет (как в
-    // WeekFit.kt): на шрифте 2,0 шаг пары ~76 dp, шапка ~85.
+    // Используем обычный список, поскольку ленивый может перестать отображаться после выгрузки приложения.
+    // На TECNO LF7n шаг пары 44,3 dp, высота до первой пары 47,7 dp. Округляем вверх, чтобы избежать обрезки.
+    // Как в WeekFit.kt, масштабируем только текст. При масштабе 2,0 размеры составляют примерно 76 и 85 dp.
     val scale = fontScale()
     val rowHeight = rowHeight(fit, scale)
     // Место под шапкой; строки «прошло/ещё N» вычитаются ниже, отдельно.
     val free = freeHeight(LocalSize.current.height, reserved, fit, scale)
-    // Строки «прошло N пар» и «ещё N пар» занимают место, а нужны ли они — видно только после
-    // выбора окна: прикидка, потом уточнение; одного круга хватает.
+    // Сначала оцениваем число видимых пар, затем уточняем его с учётом строк «прошло» и «ещё».
     val lineHeight = 17.dp * fontScale()
 
-    // Сколько целых пар помещается, не больше (иначе последнюю обрежет корпус). Одна — минимум:
-    // пустой виджет хуже одной строки.
+    // Показываем целые строки и оставляем хотя бы одну пару даже в низком виджете.
     fun room(reserved: Dp): Int {
         val left = free - reserved
         return (left / rowHeight).toInt().coerceAtLeast(1).coerceAtMost(lessons.size)
     }
 
-    // Больше десяти детей контейнер не покажет — сверх них без «ещё N» пропадали бы пары.
+    // В контейнере Glance помещается не более десяти элементов, включая подписи.
     var fits = room(0.dp).coerceAtMost(MAX_CHILDREN)
     var start = windowStart(lessons, bells, day, fits, now)
     val labels = (if (start > 0) 1 else 0) + (if (start + fits < lessons.size) 1 else 0)
@@ -82,16 +78,16 @@ internal fun Lessons(
     val window = windowRange(lessons, start, fits)
     val shown = lessons.subList(window.first, window.last + 1)
     val (passedAll, aheadAll) = hiddenNumbers(lessons, window)
-    // Одна пара — минимум, а подписи на неё места не хватило: без них, иначе корпус режет подпись посередине букв.
+    // При нехватке места оставляем пару и скрываем подписи, чтобы они не обрезались.
     val crowded = free - rowHeight * shown.size - lineHeight * labels < 0.dp
     val passed = if (crowded) 0 else passedAll
     val ahead = if (crowded) 0 else aheadAll
 
     Column(modifier = modifier) {
-        // Прожитое называем сверху — там, где оно исчезло.
+        // Число прошедших пар показываем над списком.
         if (passed > 0) HiddenLine(passedPairs(passed), day, colors)
         shown.forEach { lesson ->
-            // Пара и отступ под ней — одним контейнером: в контейнере не больше десяти детей.
+            // Объединяем занятие с отступом, чтобы они занимали одно место в контейнере Glance.
             Column(modifier = GlanceModifier.fillMaxWidth()) {
                 // Отменённая пара в своё время — не «идёт сейчас».
                 LessonRow(lesson, day, bells, isNow = lesson.number == current && !lesson.isCancelled, fit, colors, subjects)
@@ -210,10 +206,10 @@ private fun Details(lesson: LessonDto, day: LocalDate, colors: Palette) {
 
     val line = GlanceModifier.fillMaxWidth()
     val context = LocalContext.current
-    // Ссылка на чужой адрес одним нажатием не копируется: нажатие ведёт на экран пары, где хост назван.
+    // Для незнакомого домена открываем экран пары, чтобы показать адрес перед копированием.
     val foreign = lesson.url?.let { !isKnownWebinar(it) } == true
     Text(
-        // Значок впереди строки: в хвосте его утащила бы за край длинная фамилия.
+        // Ставим значок первым, чтобы длинная фамилия не вытеснила его за край строки.
         when {
             foreign -> "⚠ чужая ссылка · " + parts.joinToString(" · ")
             lesson.url != null -> "⧉  " + parts.joinToString(" · ")
@@ -248,8 +244,8 @@ internal fun pairsRoom(height: Dp, reserved: Dp, fit: Fit): Int =
     (freeHeight(height, reserved, fit, fit.scale) / rowHeight(fit, fit.scale)).toInt()
 
 /**
- * Сколько из [count] пар будет видно: не вошедшие занимают строку «ещё N», а скрытых двух и больше
- * посреди дня — ещё и «прошло N» ([Lessons]). Одна пара — минимум.
+ * При подсчёте видимых пар резервируем место под строки «прошло N» и «ещё N» ([Lessons]).
+ * Оставляем как минимум одну пару.
  */
 internal fun pairsShown(height: Dp, reserved: Dp, fit: Fit, count: Int): Int {
     val room = pairsRoom(height, reserved, fit)

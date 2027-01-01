@@ -13,11 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.whensclass.data.widgetCheckCovered
 
-/**
- * Перерисовка виджетов — только через [redrawWidgets] и KEY_TICK: голый
- * updateAll при живой сессии виджета ничего не перерисовывает, а вернуть его
- * легко одной строкой.
- */
+/** Активной сессии Glance для перерисовки нужен новый KEY_TICK от [redrawWidgets]. Одного updateAll недостаточно. */
 class RedrawGuardTest {
 
     @Test

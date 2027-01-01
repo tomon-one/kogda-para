@@ -16,13 +16,8 @@ from whensclass.parser.teacher_sheet import TeacherPair
 
 
 def _week_from_another_template(fixture_csv, days: int):
-    """Лист, где под повторным заголовком первые `days` дней вставлены из шаблона
-    без БП-926/1: заголовок и эти дни — на блок левее, дальше всё на местах.
-
-    Дни под заголовком повторяют дни над ним: предметы у групп те же, что уже
-    были, — как в настоящем листе, где недель много. Возвращает честный разбор
-    того же листа без сдвига, сдвинутые строки и даты под заголовком.
-    """
+    """В повторном заголовке нет БП-926/1. Первые `days` дней под ним сдвинуты на один блок влево.
+    Функция возвращает эталонный разбор, изменённые строки и даты под заголовком."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     header = _columnar_header(rows)[0]
     above = [i for i, r in enumerate(rows) if i < header and _parse_date(r[0]) is not None]
@@ -41,9 +36,8 @@ def _week_from_another_template(fixture_csv, days: int):
 
 
 def test_week_pasted_without_one_group_is_read_by_its_own_header(fixture_csv):
-    """Запасной способ: главный заголовок и повторный спорят — день читается тем,
-    при котором группы получают свои предметы. Сдвинутые дни — по повторному,
-    дни после них — по главному; группа, которой в повторном нет, не прочитана."""
+    """Для каждого дня выбирается заголовок, который согласуется с предметами групп.
+    Если в выбранном заголовке группы нет, день у неё помечается непрочитанным."""
 
     limits = replace(FIXTURE, settle_min_lessons=8)
     honest, rows, below = _week_from_another_template(fixture_csv, days=2)
@@ -59,8 +53,7 @@ def test_week_pasted_without_one_group_is_read_by_its_own_header(fixture_csv):
 
 
 def test_days_read_by_the_repeated_header_remember_their_columns(fixture_csv):
-    """Ссылка «открыть таблицу» в днях, прочитанных по повторному заголовку,
-    ведёт в колонку группы там, а не в колонку главного заголовка."""
+    """Ссылка на ячейку должна учитывать положение группы в выбранном для дня заголовке."""
     import datetime as dt
 
     from whensclass.api.payloads import schedule_payload
@@ -93,8 +86,7 @@ def test_days_read_by_the_repeated_header_remember_their_columns(fixture_csv):
 
 
 def test_block_erased_under_a_shifted_header_is_unread_not_empty(fixture_csv):
-    """Под сдвинутым заголовком стёрли блок вместе с именем: группа, чья это
-    колонка по главному, не прочитана — пустая неделя была бы молчаливой ложью."""
+    """При удалении блока вместе с именем день группы считается непрочитанным."""
 
     limits = replace(FIXTURE, settle_min_lessons=8)
     _, rows, below = _week_from_another_template(fixture_csv, days=2)
@@ -121,9 +113,7 @@ def _thin_history(fixture_csv):
 
 
 def test_thin_history_above_the_header_is_helped_by_the_previous_snapshot(fixture_csv):
-    """Новый лист: над сдвинутым заголовком почти нет своих пар, судить по
-    ним не о чем. Предметы групп из прежнего снимка решают, а без него дни
-    остаются непрочитанными у всех."""
+    """Если в новом листе мало пар, для выбора заголовка нужны предметы из предыдущего снимка."""
     limits = replace(FIXTURE, settle_min_lessons=8)
     honest, rows, below = _thin_history(fixture_csv)
     blind = parse_sheet([list(r) for r in rows], "фикстура", limits)
@@ -173,11 +163,8 @@ def test_too_little_to_judge_leaves_the_days_unread(fixture_csv):
 
 
 def test_group_split_into_subgroups_under_the_header_is_read_by_their_names(fixture_csv):
-    """Под повторным заголовком колледж разделил группу на подгруппы («С-926» на
-    «С-926/1» и «С-926/2»), и всё правее съехало на блок. Пары подгрупп в днях
-    под заголовком — под их именами, а в остальных — пары и пометки группы:
-    там лист пишет её целиком. Сама группа под заголовком не прочитана, а не
-    получает молча пары первой подгруппы."""
+    """После разделения С-926 на подгруппы соседние колонки сдвигаются на один блок.
+    Над заголовком подгруппы получают общие пары, под ним — свои. У всей группы эти дни не прочитаны."""
 
     limits = replace(FIXTURE, settle_min_lessons=8)
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
@@ -197,8 +184,7 @@ def test_group_split_into_subgroups_under_the_header_is_read_by_their_names(fixt
     rows[header + 2][10], rows[header + 2][14] = "ГД-1125/1", "ГД-1125/2"
     snap = parse_sheet([list(r) for r in rows], "фикстура", limits)
 
-    # Дни, которые запасной способ прочитал по повторному заголовку (день с
-    # малым числом пар он не решает — тот не прочитан у всех съехавших).
+    # Дни с достаточным числом совпадений читаются по повторному заголовку.
     read = [day for day in below if day not in snap.unread.get("dp-923", {})]
     assert len(read) >= 4
     gd = honest.schedule["gd-1125"]
@@ -217,8 +203,7 @@ def test_group_split_into_subgroups_under_the_header_is_read_by_their_names(fixt
             for day in read:
                 assert snap.schedule[group.id].get(day) == honest.schedule[group.id].get(day), group.name
 
-    # Следующая версия не решила ни одного дня — подгруппы прежнего снимка не
-    # пропадают: их дни под заголовком не прочитаны, как у группы.
+    # Если выбрать заголовок не удалось, у уже известных подгрупп сохраняются отметки о непрочитанных днях.
     limits = replace(FIXTURE, settle_min_lessons=10**6)
     again = parse_sheet([list(r) for r in rows], "фикстура", limits, previous=snap)
     ids = [g.id for g in again.groups]
@@ -228,10 +213,8 @@ def test_group_split_into_subgroups_under_the_header_is_read_by_their_names(fixt
 
 
 def test_subgroup_in_nameless_block_of_the_main_header_gets_group_lessons(fixture_csv):
-    """Главный заголовок держит пустой блок без имени (колонка под будущую
-    группу), а повторный ставит туда вторую подгруппу. Это раздел группы, а не
-    стёртое имя: над заголовком подгруппа получает пары группы, как обе её
-    сестры, а не «пар нет»."""
+    """Вторая подгруппа занимает пустую колонку только под повторным заголовком.
+    Выше она должна получать общие пары группы."""
 
     limits = replace(FIXTURE, settle_min_lessons=8)
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
@@ -247,8 +230,7 @@ def test_subgroup_in_nameless_block_of_the_main_header_gets_group_lessons(fixtur
     rows[0][22:26] = ["Дисциплина Преподаватель", "", "", "Ауд."]
     for k, word in enumerate(("Дисциплина", "Преподаватель")):
         rows[header + k][22] = word
-    # Под заголовком ещё и две группы правее поменялись местами: без этого
-    # повторный заголовок с главным не спорит и дни под ним не решаются.
+    # Перестановка двух соседних групп создаёт расхождение между заголовками.
     names = rows[header + 2]
     names[10], names[22] = "ГД-1125/1", "ГД-1125/2"
     names[14:22] = names[18:22] + names[14:18]
@@ -266,8 +248,7 @@ def test_subgroup_in_nameless_block_of_the_main_header_gets_group_lessons(fixtur
         assert {d: snap.schedule[gid].get(d) for d in above} == {d: whole.get(d) for d in above}, gid
 
 def test_unknown_name_that_is_not_a_subgroup_is_not_a_new_group(fixture_csv):
-    """Под сдвинутым заголовком незнакомое имя без «/N» его группы — не новая
-    группа: старое имя из чужого шаблона дало бы двойника."""
+    """Незнакомое имя из другого шаблона без суффикса подгруппы не должно создавать новую группу."""
 
     limits = replace(FIXTURE, settle_min_lessons=8)
     _, rows, below = _week_from_another_template(fixture_csv, days=2)
@@ -288,19 +269,15 @@ def test_unknown_name_that_is_not_a_subgroup_is_not_a_new_group(fixture_csv):
 
 
 def test_name_with_other_numbers_is_not_the_old_name_of_a_neighbour(fixture_csv):
-    """Колонку вырезали во всём листе: в старом шаблоне ушла другая группа, а
-    на её месте осталось имя группы, которой уже нет в главном заголовке.
-    Шаг соседей тот же, но номера в именах другие — это не прежнее имя: группа
-    главного заголовка в этих днях не прочитана, а не получает чужие пары."""
+    """При разных номерах групп в старом и новом шаблоне одного совпадения позиций недостаточно.
+    Спорная колонка остаётся непрочитанной."""
 
     limits = replace(FIXTURE, settle_min_lessons=8)
     _, rows, below = _week_from_another_template(fixture_csv, days=2)
     header = _columnar_header(rows)[0]
     end = next(i for i, r in enumerate(rows) if _parse_date(r[0]) == below[2])
-    # Колонка 10 под заголовком — ДП-923 и ДП-1124 по шагу соседей. Пусть в
-    # ней стоит ушедшая группа со своими парами. Предметы у неё те же, что у
-    # ДП (на сотне групп одна чужая колонка долю своих предметов не роняет):
-    # пары ДП из других дней.
+    # В колонке 10 вместо ДП-923 и ДП-1124 стоит другая группа с теми же предметами.
+    # По доле знакомых предметов такую подмену не определить.
     rows[header + 2][10] = "ПР-926/2"
     above = [i for i, r in enumerate(rows) if i < header and _parse_date(r[0]) is not None]
     starts = [i for i, r in enumerate(rows) if header < i < end and _parse_date(r[0]) is not None]
@@ -315,8 +292,7 @@ def test_name_with_other_numbers_is_not_the_old_name_of_a_neighbour(fixture_csv)
 
 
 def test_old_name_with_the_same_numbers_is_read_by_neighbours(fixture_csv):
-    """Прежнее имя («ДП(а)-923 и ДП(а)-1124») с теми же номерами — та же группа:
-    её пары под повторным заголовком читаются, а не теряются."""
+    """Варианты ДП(а)-923 и ДП(а)-1124 сохраняют номера групп, поэтому их пары можно сопоставить."""
 
     limits = replace(FIXTURE, settle_min_lessons=8)
     honest, rows, below = _week_from_another_template(fixture_csv, days=2)
@@ -332,9 +308,7 @@ def test_old_name_with_the_same_numbers_is_read_by_neighbours(fixture_csv):
 
 @pytest.mark.parametrize("shape", ["Дисциплина повторена", "без «Дисциплина»"])
 def test_repeated_header_with_an_extra_or_missing_head_row_is_still_a_header(fixture_csv, shape):
-    """Колледж то повторяет в шапке недели строку «Дисциплина» (Дисциплина /
-    Преподаватель / Дисциплина / имена), то теряет её (Преподаватель / имена):
-    строка имён — первая без слов шапки, а «№» в ней — не номер пары."""
+    """Строка «Дисциплина» может повторяться или отсутствовать. Строка имён начинается после слов заголовка."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     header = _columnar_header(rows)[0]
     rows[header + 2][1] = "№"

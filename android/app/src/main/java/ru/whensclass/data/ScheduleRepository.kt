@@ -28,8 +28,8 @@ class ScheduleRepository(
     internal val json = Json { ignoreUnknownKeys = true }
 
     /**
-     * Картинка дня в кэше приложения: её отдают в чат через FileProvider (res/xml/file_paths.xml).
-     * Каждый день и группа — свой файл: прежний не мешает, кэш чистит система.
+     * FileProvider передаёт изображение из кэша приложения (res/xml/file_paths.xml).
+     * У каждой группы и даты своё имя файла.
      */
     suspend fun dayImage(groupId: String, date: String): java.io.File = withContext(Dispatchers.IO) {
         val bytes = api.dayImage(groupId, date)
@@ -37,31 +37,24 @@ class ScheduleRepository(
         java.io.File(dir, "$groupId-$date.png").apply { writeBytes(bytes) }
     }
 
-    /**
-     * Лежит ли сегодня внутри сохранённого: дни есть и до, и начиная с него. Воскресенья в ответе
-     * нет, иначе каждый заход в него шёл бы полным путём.
-     */
+    /** Проверяем границы периода, поскольку в расписании может отсутствовать сам день, например воскресенье. */
     private fun coversToday(saved: ScheduleDto?): Boolean {
         if (saved == null) return false
         val today = ru.whensclass.widget.collegeToday().toString()
         return saved.days.any { it.date >= today } && saved.days.any { it.date <= today }
     }
 
-    /**
-     * Рассказать об изменениях, если человек этого хотел. Далёкое (послезавтрашнюю замену) посреди
-     * пары не сообщаем.
-     */
+    /** Уведомления об изменениях касаются только сегодняшних и завтрашних пар. */
     private suspend fun announceChanges(old: ScheduleDto?, fresh: ScheduleDto, adopted: Boolean = false) {
         if (!store.notifyChangesEnabled()) return
         val today = ru.whensclass.widget.collegeToday()
         val soon = setOf(today.toString(), today.plusDays(1).toString())
-        // Id сменил сервер (переименование), а не человек.
+        // При переименовании на сервере продолжаем сравнивать расписания с разными id.
         val changes = ScheduleDiff.compare(old, fresh, sameSubject = adopted.takeIf { it })
             .filter { it.day in soon }
         if (changes.isEmpty()) return
 
-        // Непрочитанное и придержанное на ночь дописываем ([ScheduleStore.pendingChanges]);
-        // прочитанное или смахнутое — заново.
+        // Дополняем только ночную сводку или ещё видимое уведомление ([ScheduleStore.pendingChanges]).
         val held = store.changesHeld()
         val pending = if (held || Notifications.changesShown(context)) store.pendingChanges() else emptyList()
         val lines = mergeChanges(pending, changes.map { it.day to it.text }, today)
@@ -74,10 +67,10 @@ class ScheduleRepository(
         showChanges(lines)
     }
 
-    /** Ночь кончилась — придержанное одним уведомлением ([quietHours]). */
+    /** По окончании [quietHours] отправляем накопленные изменения одним уведомлением. */
     private suspend fun releaseHeldChanges() {
         if (!store.changesHeld() || quietHours(ru.whensclass.widget.collegeNow())) return
-        // Целиком: отмена между снятием флага и показом потеряла бы ночь.
+        // Отмена корутины не должна прервать показ уведомления и сброс флага.
         withContext(NonCancellable) {
             if (store.notifyChangesEnabled()) {
                 val lines = mergeChanges(store.pendingChanges(), emptyList(), ru.whensclass.widget.collegeToday())
@@ -89,8 +82,7 @@ class ScheduleRepository(
     }
 
     private fun showChanges(lines: List<Pair<String, String>>) {
-        // День — словами и датой, а не «Завтра»: уведомление висит до утра, и «Завтра» читалось бы
-        // как послезавтра. Снимается само к концу последнего дня.
+        // Указываем дату, поскольку после полуночи «завтра» станет неверным. Уведомление действует до конца последнего дня.
         val text = lines.joinToString("\n") { (day, change) ->
             "${ru.whensclass.widget.formatDayDate(java.time.LocalDate.parse(day))}: $change"
         }
@@ -101,8 +93,8 @@ class ScheduleRepository(
     }
 
     /**
-     * `countFrom` — с какого момента считать срок, если не с `sinceIso`: у «не отвечает» — с начала серии неудач,
-     * иначе вечерняя неудача и утренние полчаса сложились бы через ночь в «два часа».
+     * Для недоступного сервера [countFrom] задаёт начало текущей серии неудач.
+     * Длинный перерыв между проверками не засчитывается в длительность сбоя.
      */
     private suspend fun announceStale(status: String?, sinceIso: String?, countFrom: java.time.Instant? = null) {
         if (status == "ok" || sinceIso == null) {
@@ -113,7 +105,7 @@ class ScheduleRepository(
             return
         }
         if (!store.notifyServerEnabled()) return
-        // Колледж правит таблицу: ждать, а не тревожиться.
+        // Во время правки таблицы предупреждение о сбое не требуется.
         if (status == STATUS_EDITING) return
         if (store.staleNotifiedFor() == sinceIso) return
         val since = runCatching { java.time.Instant.parse(sinceIso) }.getOrNull() ?: return
@@ -129,7 +121,7 @@ class ScheduleRepository(
         if (shown) store.setStaleNotifiedFor(sinceIso)
     }
 
-    /** Есть ли у телефона проверенный выход в интернет — тогда молчание сервера не наше. */
+    /** Отсутствие связи на телефоне не учитываем как сбой сервера. */
     private fun networkUp(): Boolean = runCatching {
         val manager = context.getSystemService(android.net.ConnectivityManager::class.java)
         manager.getNetworkCapabilities(manager.activeNetwork)
@@ -150,10 +142,7 @@ class ScheduleRepository(
         }
     }
 
-    /**
-     * Расписания остальных групп разом. Не достучались до какой-то — остаётся прежний снимок: он
-     * лучше пустого места.
-     */
+    /** Запрашиваем дополнительные группы параллельно. При ошибке сохраняем прежний снимок группы. */
     private suspend fun fetchExtras(
         extras: List<ExtraGroup>, serverOk: Boolean, from: java.time.LocalDate,
     ): Extras = coroutineScope {
@@ -166,8 +155,7 @@ class ScheduleRepository(
         for ((group, answer) in answers) {
             val schedule = answer.getOrElse { error ->
                 if (error is CancellationException) throw error
-                // 404 при здоровом сервере — группы, похоже, нет в таблице; первое 404 лишь
-                // подозрение, пропажа подтвердится через час.
+                // Одного 404 недостаточно. Проверяем отсутствие группы через час при исправном сервере.
                 val notFound = error is HttpFailure && error.code == 404 && serverOk
                 if (notFound && store.noteExtraNotFound(group.id, System.currentTimeMillis())) {
                     result.gone += group
@@ -179,40 +167,36 @@ class ScheduleRepository(
             }
             result.found += group.id
             result.schedules[group.id] = schedule
-            // Переименование: новый id пишем только после сверки выбора — она сочла бы его чужим.
+            // Новый id записываем после проверки выбора. До проверки он выглядел бы как смена группы.
             if (schedule.groupId != group.id) result.renamed[group.id] = schedule.groupId to schedule.groupName
         }
         result
     }
 
     /**
-     * Снимок одной из остальных групп не с того же разбора (gen), что своё, — её пары пора
-     * принести. Сверка по gen, а не по наличию сегодняшнего дня: иначе не пришедшая группа держала
-     * бы отменённые пары до правки таблицы.
+     * Сверяем gen каждой дополнительной группы с gen основной. Даже при наличии пар на сегодня
+     * снимок может содержать уже отменённые занятия.
      */
     private suspend fun extrasMissing(groups: List<ExtraGroup>, from: String): Boolean {
         val asked = groups.filterNot { it.gone }
         if (asked.isEmpty()) return false
         val saved = store.currentExtraSchedules()
         val gen = store.generatedAt.first()
-        // Gen тот же, а снимок прошлой недели: своё окно пришло в понедельник, запрос другой группы сорвался.
+        // При сбое загрузки в понедельник мог сохраниться снимок прошлой недели с тем же gen.
         return asked.any { group ->
             val one = saved[group.id]
             one == null || one.generatedAt != gen || one.days.firstOrNull()?.date?.let { it < from } == true
         }
     }
 
-    /**
-     * Записать принесённое остальными группами — внутри сверки выбора.
-     * Переименованные — под новым id, пропавшие — отметкой и уведомлением, не ответившие — с прежним снимком.
-     */
+    /** Записываем изменения дополнительных групп после сверки выбора. При ошибке запроса сохраняется прежний снимок. */
     private suspend fun writeExtras(extras: Extras) {
         extras.renamed.forEach { (old, new) -> store.adoptExtra(old, new.first, new.second) }
         store.clearExtrasNotFound(extras.found.map { extras.renamed[it]?.first ?: it }.toSet())
-        // Выбор не стираем, а отмечаем: вернётся группа — вернутся пары.
-        // Все пропавшие за заход — одним уведомлением (с одним id следующее затёрло бы прежнее).
+        // Сохраняем выбор на случай возвращения группы. Все пропавшие группы перечисляем вместе,
+        // поскольку уведомления с одним id заменяют друг друга.
         extras.gone.forEach { store.markExtraGone(it.id) }
-        // Сказано — только показанное: при запрещённых уведомлениях скажут, когда разрешат.
+        // Если система не разрешила показ, повторим уведомление после выдачи разрешения.
         val untold = store.currentExtraGroups().filter { it.gone && !it.told }
         val newlyGone = untold.map { it.name }
         if (newlyGone.isNotEmpty() && store.notifyGroupsGoneEnabled()) {
@@ -232,25 +216,25 @@ class ScheduleRepository(
         store.putExtraSchedules(extras.schedules.values)
     }
 
-    /** Что принесли остальные группы. */
+    /** Результаты обновления дополнительных групп. */
     private class Extras {
         val schedules = mutableMapOf<String, ScheduleDto>()
         /** Прежний id → новые id и имя. */
         val renamed = mutableMapOf<String, Pair<String, String>>()
-        /** Ответили — отметки о пропаже снять. */
+        /** Группы, для которых нужно снять отметку о пропаже. */
         val found = mutableSetOf<String>()
-        /** Пропажа подтверждена этим заходом. */
+        /** Группы, отсутствие которых подтвердилось при обновлении. */
         val gone = mutableListOf<ExtraGroup>()
-        /** Не пришли (сеть, 429) — имена. */
+        /** Названия групп, которые не удалось обновить. */
         val missed = mutableListOf<String>()
-        /** Из них — те, чьих пар на телефоне ещё не было. */
+        /** Группы из [missed] без сохранённого расписания. */
         val fresh = mutableSetOf<String>()
     }
 
-    /** Обновления — по одному: параллельные затирали бы флаги друг друга, а старый ответ мог лечь поверх нового. */
+    /** Последовательное обновление защищает флаги и свежие данные от перезаписи запоздавшим ответом. */
     private val refreshLock = Mutex()
-    // Сверка выбора и запись ответа — одним куском: иначе выбор, записанный между ними, получил бы
-    // снимок прежней группы. Короткий: сеть под ним не ждут.
+    // Проверка выбора и запись снимка выполняются под одной блокировкой.
+    // Запросы к серверу остаются вне неё, чтобы не задерживать смену группы.
     internal val choiceLock = Mutex()
 
     /** Идёт ли сейчас обновление. */
@@ -261,8 +245,8 @@ class ScheduleRepository(
         private set
 
     /**
-     * Обновляет расписание. Сначала /v2/meta: если сервер таблицу не перечитывал, качать незачем.
-     * Ошибку наружу не выносим: прежние пары лучше сообщения.
+     * При обычной проверке сначала запрашиваем /v2/meta. Если снимок и календарь не изменились,
+     * повторная загрузка расписания не нужна. При ошибке сохраняем прежние данные.
      */
     suspend fun refresh(
         force: Boolean = false,
@@ -280,7 +264,7 @@ class ScheduleRepository(
                 return@withLock RefreshResult.AlreadyFresh
             }
             lastRefresh = System.currentTimeMillis()
-            // Ждали чужой заход, а он не дозвался сервера: второй круг по тому же таймауту ничего не даст.
+            // Если параллельный запрос уже завершился сетевой ошибкой, повторно ждать таймаута не нужно.
             silentFailure?.takeIf { (at, _) -> at in asked..System.currentTimeMillis() }?.let { (_, result) -> return@withLock result }
             refreshOnce(force).also { result ->
                 silentFailure = if (result is RefreshResult.Failed && result.error is java.io.IOException &&
@@ -294,11 +278,11 @@ class ScheduleRepository(
         }
     }
 
-    /** Последний заход, не дозвавшийся сервера, и когда он кончился. Под [refreshLock]. */
+    /** Время окончания и результат последней сетевой ошибки. Доступ под [refreshLock]. */
     private var silentFailure: Pair<Long, RefreshResult>? = null
 
     private suspend fun refreshOnce(force: Boolean): RefreshResult = withContext(Dispatchers.IO) {
-        // Снимок сборок до 0.1.4 склеен с парами соседки: сравнение объявило бы её пары отменёнными.
+        // До 0.1.4 снимок включал пары соседней подгруппы. Без миграции они выглядели бы отменёнными.
         store.migrateGroups()
         store.migrateFormat()
         store.forgetUnsupportedAfterUpdate()
@@ -308,16 +292,14 @@ class ScheduleRepository(
         val extraGroups = if (teacherMode) emptyList() else store.currentExtraGroups().filter { it.id in asked.extras }
         if (subject == null) return@withContext RefreshResult.NoGroup
         releaseHeldChanges()
-        // Неделя — одна на весь заход: иначе запрос через полночь воскресенья записал бы окно
-        // прошлой недели с меткой новой.
+        // Фиксируем начало недели на весь запрос, чтобы при переходе через полночь метка совпала с данными.
         val from = weekStart()
         try {
-            // Перезапрашиваем, даже если у сервера ничего не изменилось, когда:
-            // сегодняшнего дня среди сохранённых нет (виджет пустеет);
+            // Даже при прежнем gen виджету нужны данные за сегодня.
             val outdated = !coversToday(store.currentSchedule()) ||
-                // началась новая неделя: понедельник лежал восьмым днём прошлого окна;
+                // После смены недели нужен снимок с новой начальной датой.
                 store.windowFrom() != windowMark(from) ||
-                // снимок какой-то из остальных групп не дошёл.
+                // При неполном наборе дополнительных групп повторяем запрос.
                 extrasMissing(extraGroups, from.toString())
             // При холодном старте или ручном обновлении получаем состояние вместе с парами.
             val homeAnswer = runCatching {
@@ -348,20 +330,20 @@ class ScheduleRepository(
                     announceStale(STATUS_UNREACHABLE, down.since.toString(), countFrom = down.run)
                 }
             }
-            // Сервер занят — другие группы упрутся в тот же лимит.
+            // При перегрузке запросы других групп попадут под тот же лимит.
             if (busy) return@withContext RefreshResult.Failed(metaAnswer.exceptionOrNull()!!)
-            // Сервер не ответил вовсе (таймаут, обрыв): расписание упрётся в тот же таймаут.
+            // После сетевой ошибки запроса метаданных нет смысла повторно ждать таймаута.
             metaAnswer.exceptionOrNull()?.takeIf { it is java.io.IOException && it !is HttpFailure }?.let { throw it }
             if (!force && !outdated && meta != null) {
                 if (meta.generatedAt == store.generatedAt.first() && meta.calendar == store.scheduleCalendar()) {
-                    // Данные те же, но проверку показать надо: иначе кажется, что ⟳ не работает.
+                    // Обновляем время проверки на экране даже при неизменном расписании.
                     store.touchChecked()
                     updateWidgets()
                     return@withContext RefreshResult.AlreadyFresh
                 }
             }
             coroutineScope {
-                // Другие группы — вместе со своей: иначе своё ждало бы лишний круг сети и терялось при отмене.
+                // Запускаем запросы параллельно, чтобы не задерживать сохранение основного расписания.
                 val extrasAsked = async { fetchExtras(extraGroups, serverOk = meta?.health == "ok", from = from) }
                 val fresh = try {
                     if (home != null) {
@@ -373,8 +355,7 @@ class ScheduleRepository(
                     }
                 } catch (error: HttpFailure) {
                     extrasAsked.cancel()
-                    // 404 при здоровом сервере — группы в таблице больше нет (переименовали,
-                    // разделили, убрали); не с первого раза ([ScheduleStore.gone]).
+                    // Подтверждаем отсутствие группы только при повторном 404 и исправном сервере ([ScheduleStore.gone]).
                     if (error.code == 404 && meta?.health == "ok") {
                         val confirmed = choiceLock.withLock {
                             writeIfStillAsked(asked.own(), { store.subject().own() }) {
@@ -383,30 +364,28 @@ class ScheduleRepository(
                         } ?: return@coroutineScope RefreshResult.AlreadyFresh
                         if (confirmed) {
                             updateWidgets()
-                            // Будильники по прежнему снимку снять сразу: иначе позвали бы на пару пропавшей группы.
+                            // Сразу отменяем будильники для исчезнувшей группы.
                             LessonAlarms.reschedule(context)
                             return@coroutineScope RefreshResult.Gone
                         }
                     }
                     throw error
                 }
-                // Отметка «не отвечает» снимается любым удачным ответом, даже без /v2/meta, — и плашка с ней.
+                // Успешная загрузка расписания подтверждает доступность сервера даже без /v2/meta.
                 store.clearUnreachable()
                 if (store.forgetUnreachable()) announceStale("ok", null)
                 val extras = extrasAsked.await()
 
-                // Сверка выбора ([subject]) — внутри writeIfStillAsked, чтобы её нельзя было забыть
-                // или переставить за запись. Другие группы пишет writeExtras.
+                // writeIfStillAsked проверяет основную группу под блокировкой. Дополнительные группы обрабатывает writeExtras.
                 choiceLock.withLock { writeIfStillAsked(asked.own(), { store.subject().own() }) {
                     val previous = store.currentSchedule()
-                    // Смена на резерв и возврат иначе объявились бы двумя изменениями расписания.
+                    // При временном переходе на старый снимок резерва получили бы два ложных уведомления.
                     if (fresh.isRollback(previous, meta)) {
                         updateWidgets()
                         return@writeIfStillAsked RefreshResult.AlreadyFresh
                     }
                     store.clearNotFound()
-                    // Ответ под другим id: группу или преподавателя переименовали, сервер ответил
-                    // по памяти о старом имени.
+                    // После переименования сервер может вернуть новый id в ответ на запрос по прежнему.
                     val adopted = fresh.groupId != subject
                     if (adopted) {
                         if (teacherMode) store.adoptTeacher(fresh.groupId, fresh.groupName)
@@ -414,24 +393,23 @@ class ScheduleRepository(
                     }
                     writeExtras(extras)
 
-                    // Окна нет: снимок сборки до 81-й не помечал обрубок, «добавилась пара» была бы ложной.
+                    // В старых снимках без метки периода неполные данные могут вызвать ложное сообщение о новой паре.
                     val comparable = store.windowFrom() != null
-                    // Запись — внутри: отменённое посреди записи ожидание оставляет снимок, а
-                    // следующий заход уже не объявит и не переставит будильники — иначе сработал бы
-                    // будильник об отменённой паре.
+                    // После записи снимка повторное сравнение уже не обнаружит изменения.
+                    // Завершаем отправку уведомлений и перенос будильников даже при отмене корутины.
                     withContext(NonCancellable) {
                         store.putSchedule(
                             fresh, windowFrom = windowMark(from),
                             calendar = meta?.calendar?.takeIf { extras.missed.isEmpty() },
                         )
                         updateWidgets()
-                        // Об изменениях — только своей группы: остальные для справки.
+                        // Уведомляем только об изменениях в основной группе.
                         if (comparable) announceChanges(previous, fresh, adopted)
                         LessonAlarms.reschedule(context)
-                        // И будильник к звонку: считается по сетке из снимка, а при первом запуске сетки ещё нет.
+                        // После первой загрузки становится известно время звонков для обновления виджетов.
                         MidnightUpdater.schedule(context)
                     }
-                    // Убранным уже группам «не обновилась» не говорим.
+                    // К моменту ответа пользователь мог удалить группу из списка.
                     val chosen = store.currentExtraGroups().map { it.name }.toSet()
                     val missed = extras.missed.filter { it in chosen }
                     if (missed.isEmpty()) RefreshResult.Updated
@@ -441,7 +419,7 @@ class ScheduleRepository(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            // Неудача — тоже повод перерисовать: иначе «сервер не отвечает» дойдёт до виджетов только со звонком.
+            // Виджеты должны показать состояние сервера сразу, не дожидаясь следующего звонка.
             withContext(NonCancellable) { updateWidgets() }
             RefreshResult.Failed(error)
         }
@@ -451,7 +429,7 @@ class ScheduleRepository(
 /** Ответ /v2/rooms: `missing` — дня в таблице нет, а не сбой связи. */
 data class RoomsAnswer(val body: RoomsDto?, val missing: Boolean = false, val answered: Boolean = false)
 
-/** Открытое расписание; body null — не пришло, `code` — чем ответил сервер (null — не ответил). */
+/** При ошибке загрузки body равен null. Если сервер ответил, в code хранится код HTTP. */
 data class ScheduleAnswer(val body: ScheduleDto?, val code: Int? = null)
 
 data class RetakesAnswer(val body: RetakesDto?, val answered: Boolean = false)

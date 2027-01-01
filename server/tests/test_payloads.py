@@ -1,10 +1,5 @@
-"""Контракт JSON. Golden-файл обновляется только осознанно:
-
-    python tools/update_golden.py
-
-Если тест упал — сначала посмотрите на diff: контракт читает приложение,
-которое уже стоит у людей на телефонах.
-"""
+"""Перед обновлением эталона через python tools/update_golden.py проверьте различия в JSON.
+Ответы должны оставаться совместимыми с установленными версиями приложения."""
 
 import datetime as dt
 import json
@@ -52,12 +47,7 @@ def test_empty_fields_are_absent(snapshot):
 
 
 def test_moved_day_may_carry_its_column(fixture_csv):
-    """`col` у пары — по контракту, а не лишнее поле.
-
-    День, прочитанный по повторному заголовку с другой раскладкой, ставит
-    `col` и дню, и каждой паре; список полей, заведённый раньше поля,
-    ронял бы верный ответ на первом же таком дне.
-    """
+    """При изменении порядка колонок после повторного заголовка поле `col` есть у дня и каждой пары."""
     from conftest import parse_sheet
     from test_sections import _week_from_another_template
 
@@ -106,20 +96,12 @@ def test_groups_payload(snapshot):
 
 
 def test_online_without_a_link_still_says_online(snapshot):
-    """Признак «онлайн» отдельный от ссылки, и в ответе он есть без неё.
-
-    Если выводить признак из ссылки, пара «станет онлайн» в день, когда ей
-    всего лишь допишут ссылку. Разбор ячейки закреплён в test_cells.py, а
-    здесь — сборка ответа: без теста ключ можно выбросить незаметно.
-    """
+    """Признак онлайн-занятия передаётся до появления ссылки. Разбор ячейки проверяет test_cells.py."""
     import dataclasses
 
     from whensclass.domain.models import Snapshot
 
-    # В фикстуре до 14 сентября 2026 у БП-926/1 11 сентября стояли четыре
-    # онлайн-пары «без ссылки» — на деле ссылки там были, их выбрасывал gviz.
-    # Пары без ссылки в листе есть (слово «онлайн» в колонке аудитории), но
-    # не у групп фикстуры, поэтому здесь они сделаны из настоящих.
+    # В фикстуре нет онлайн-пар без ссылки. Для проверки убираем URL из существующих пар.
     group = next(g for g in snapshot.groups if g.name == "БП-926/1")
     day = dt.date(2026, 9, 11)
     bare = Snapshot(sheet_title=snapshot.sheet_title, groups=list(snapshot.groups),
@@ -139,7 +121,7 @@ def test_online_without_a_link_still_says_online(snapshot):
 
 
 def test_offline_lesson_has_no_online_mark(snapshot):
-    """И обратное: у очной пары признака нет вовсе, а не «o»: 0."""
+    """У очной пары поле `o` отсутствует."""
     group = next(g for g in snapshot.groups if g.name == "ИСП-924/2")
     body = schedule_payload(snapshot, group.id, START, 3, GENERATED)
 
@@ -168,9 +150,7 @@ THURSDAY = dt.date(2026, 9, 24)
 
 
 def test_unfilled_next_week_is_not_published():
-    """24 сентября 2026 колледж вписал следующую неделю у двух групп из
-    десяти. Хвост, который колледж только начал, — «ещё не опубликовано», а
-    не выходной."""
+    """Двух заполненных групп из десяти недостаточно, чтобы считать следующую неделю опубликованной."""
     from whensclass.api.payloads import meta_payload
 
     snap = _filling({**{d: 10 for d in WEEK}, **{d: 2 for d in NEXT}})
@@ -187,8 +167,7 @@ def test_unfilled_next_week_is_not_published():
 
 
 def test_filled_week_is_published_and_holiday_inside_stays_free():
-    """Дописанная неделя выложена целиком; пустой день посреди неё —
-    праздник — остаётся «пар нет», а не «ещё не опубликовано»."""
+    """Внутри опубликованной недели день без занятий считается свободным."""
     filling = {**{d: 10 for d in WEEK}, **{d: 10 for d in NEXT}}
     filling[NEXT[2]] = 0
     snap = _filling(filling)
@@ -198,10 +177,7 @@ def test_filled_week_is_published_and_holiday_inside_stays_free():
 
 
 def test_group_the_college_has_not_reached_sees_unpublished():
-    """Колледж дописывает колонку группы сразу на
-    месяц и группу за группой. Дописана больше половины групп — доля по листу
-    пропускает неделю, и остальные получили бы её как «пар нет». Край у каждой
-    группы свой."""
+    """Группы заполняются по очереди. Срок публикации у каждой свой, даже когда большинство уже получило расписание."""
     snap = _filling({**{d: 10 for d in WEEK}, **{d: 6 for d in NEXT}})
 
     behind = schedule_payload(snap, "g-7", dt.date(2026, 9, 21), 13, GENERATED, today=THURSDAY)
@@ -213,9 +189,7 @@ def test_group_the_college_has_not_reached_sees_unpublished():
 
 
 def test_unreached_group_is_cut_even_today():
-    """Второй край: понедельник настал, а колонку группы колледж ещё не
-    дописал. Сегодняшний день по листу не режется, но группе он — «ещё не
-    опубликовано», а не «сегодня пар нет»."""
+    """Если колонка группы ещё не заполнена, начало новой недели не делает её понедельник свободным."""
     snap = _filling({**{d: 10 for d in WEEK}, **{d: 2 for d in NEXT}})
     monday = NEXT[0]
     body = schedule_payload(snap, "g-5", monday, 6, GENERATED, today=monday)
@@ -224,8 +198,7 @@ def test_unreached_group_is_cut_even_today():
 
 
 def test_free_days_of_a_filled_group_are_not_holes():
-    """Покрытие дописанной группы — до её последнего дня: свободный четверг
-    между днями с парами — «пар нет», а не пропуск."""
+    """Свободный четверг между днями занятий входит в опубликованный период."""
     filling = {**{d: 10 for d in WEEK}, **{d: 2 for d in NEXT}}
     snap = _filling(filling)
     del snap.schedule["g-0"][NEXT[3]]
@@ -235,8 +208,7 @@ def test_free_days_of_a_filled_group_are_not_holes():
 
 
 def test_saturday_off_is_free_not_unpublished():
-    """Группа, которая по субботам не учится: суббота выложенной недели —
-    «пар нет». Край группы — её пятница, но остаток недели ей тоже выложен."""
+    """Даже если занятия заканчиваются в пятницу, свободная суббота входит в опубликованную неделю."""
     snap = _filling({d: 10 for d in WEEK})
     del snap.schedule["g-3"][WEEK[5]]
     body = schedule_payload(snap, "g-3", WEEK[0], 6, GENERATED, today=THURSDAY)
@@ -253,8 +225,7 @@ def test_group_with_no_lessons_at_all_has_nothing_published():
 
 
 def test_teacher_day_waits_for_all_his_groups():
-    """Вписана одна группа преподавателя из двух — это ещё не его день с одной
-    парой: день преподавателя выложен, только когда дописаны все его группы."""
+    """Для публикации дня преподавателя нужны данные всех его групп."""
     from whensclass.api.payloads import teacher_payload
     from whensclass.domain.models import Lesson
     from whensclass.domain.teachers import build_index
@@ -280,9 +251,7 @@ def test_teacher_day_waits_for_all_his_groups():
 
 
 def test_group_on_practice_does_not_hide_teacher_days():
-    """Группа ушла на практику — колонка пуста до конца листа. Её край не режет
-    её преподавателям дни после себя: край — по группам, у которых он ведёт
-    пары с понедельника этой недели; сегодня не режется никогда."""
+    """Пустая колонка группы на практике не ограничивает период расписания преподавателя."""
     from whensclass.api.payloads import teacher_payload
     from whensclass.domain.models import Lesson
     from whensclass.domain.teachers import build_index
@@ -305,9 +274,7 @@ def test_group_on_practice_does_not_hide_teacher_days():
 
 
 def test_group_leaving_for_practice_next_week_does_not_hide_it():
-    """Группа учится эту неделю, со следующей — практика: колонка пуста там,
-    где колледж уже дописал всем остальным. Это не «ещё не дошёл» — её
-    преподавателю следующая неделя выложена."""
+    """Если со следующей недели группа на практике, у преподавателя всё равно видно расписание других групп."""
     from whensclass.api.payloads import teacher_payload
     from whensclass.domain.models import Lesson
     from whensclass.domain.teachers import build_index
@@ -327,10 +294,7 @@ def test_group_leaving_for_practice_next_week_does_not_hide_it():
 
 
 def test_teacher_week_not_published_while_his_other_groups_are_not():
-    """На этой неделе пары у него только в группе, заполненной вперёд, а его
-    другая группа жива (пары у других преподавателей), но дописана лишь до
-    вторника. Недописанные дни не выдаются выложенными с «Пар нет»: край — по
-    живым группам, не только по тем, где он ведёт."""
+    """Если у одной из групп преподавателя ещё нет полного расписания, показывать свободный день преждевременно."""
     from whensclass.api.payloads import teacher_payload
     from whensclass.domain.models import Lesson
     from whensclass.domain.teachers import build_index
@@ -349,23 +313,21 @@ def test_teacher_week_not_published_while_his_other_groups_are_not():
 
 
 def test_today_and_past_are_never_cut():
-    """Сегодня недописано — всё равно выложено: за краем сегодняшнего дня
-    виджет сказал бы «не опубликовано» про идущие пары."""
+    """При частично заполненном листе период расписания группы всё равно включает сегодня."""
     snap = _filling({**{d: 10 for d in WEEK[:3]}, **{d: 1 for d in WEEK[3:]}})
     body = schedule_payload(snap, "g-5", dt.date(2026, 9, 21), 6, GENERATED, today=THURSDAY)
     assert body["cov"] == ["2026-09-21", "2026-09-24"]
 
 
 def test_without_today_coverage_is_the_whole_sheet(snapshot):
-    """Без `today` покрытие прежнее — весь лист (золотой файл, старые вызовы)."""
+    """Без `today` границы расписания определяются по всему листу."""
     group = next(g for g in snapshot.groups if g.name == "ИСП-924/2")
     body = schedule_payload(snapshot, group.id, START, 3, GENERATED)
     assert body["cov"] == [snapshot.dates[0].isoformat(), snapshot.dates[-1].isoformat()]
 
 
 def test_two_unread_weeks_stay_in_cov_across_sunday():
-    """Две непрочитанные недели подряд: цепочка не рвётся на воскресенье,
-    которого в листе нет, — обе недели в покрытии с пометкой."""
+    """Пропущенное в листе воскресенье не прерывает последовательность непрочитанных недель."""
     from whensclass.api.published import _group_edge
     from whensclass.domain.models import GroupRef, Lesson, Snapshot
 

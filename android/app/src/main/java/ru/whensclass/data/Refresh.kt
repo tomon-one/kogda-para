@@ -4,10 +4,7 @@ import java.time.Instant
 import java.time.format.DateTimeParseException
 import kotlinx.coroutines.flow.first
 
-/**
- * Чьё расписание запрошено. Сравнивается целиком: сменилось любое поле — ответ уже не тот.
- * Отдельным типом, чтобы поле нельзя было забыть в сравнении.
- */
+/** Все поля выбора участвуют в сравнении, чтобы устаревший ответ не перезаписал расписание. */
 internal data class Subject(
     val teacher: Boolean,
     val id: String?,
@@ -15,17 +12,13 @@ internal data class Subject(
     val extras: List<String> = emptyList(),
 ) {
     /**
-     * Только своё: роль и выбранный — чтобы «Убрать» другую группу посреди обновления не
-     * выбрасывало своё свежее. Другие пишутся по нынешнему выбору
-     * ([ScheduleRepository.writeExtras]).
+     * Смена дополнительных групп не должна отменять обновление основной.
+     * Их расписания записывает [ScheduleRepository.writeExtras] с учётом текущего выбора.
      */
     fun own(): Subject = copy(extras = emptyList())
 }
 
-/**
- * Записать ответ, только если он всё ещё про то, о чём спрашивали: выбор спрашиваем заново перед
- * записью, и всё, что пишет на телефон, — внутри [write]. `null` — ответ чужой, ничего не записано.
- */
+/** Повторно сверяем выбор перед записью. Если он изменился, возвращаем null без вызова [write]. */
 internal suspend fun <T : Any> writeIfStillAsked(
     asked: Subject,
     current: suspend () -> Subject,
@@ -43,16 +36,10 @@ internal fun ScheduleDto.isRollback(previous: ScheduleDto?, meta: MetaDto?): Boo
     }
 }
 
-/**
- * Тихие часы по времени колледжа: с 22:00 до 7:00 об изменениях не сообщаем — копим и присылаем
- * одно утром (quiet_hours в push/service.py).
- */
+/** С 22:00 до 07:00 по времени колледжа копим изменения для утреннего уведомления (quiet_hours в push/quiet.py). */
 internal fun quietHours(now: java.time.LocalDateTime): Boolean = now.hour >= 22 || now.hour < 7
 
-/**
- * Строки уведомления об изменениях: непрочитанные прежние и новые, без прошедших дней и повторов,
- * не больше [MAX_CHANGE_LINES] последних.
- */
+/** Объединяем новые и непрочитанные изменения без повторов и прошедших дней. Лимит — [MAX_CHANGE_LINES] строк. */
 internal fun mergeChanges(
     pending: List<Pair<String, String>>,
     fresh: List<Pair<String, String>>,
@@ -62,30 +49,27 @@ internal fun mergeChanges(
     val lines = (pending + fresh).filter { it.first >= today.toString() }
     val kept = lines.filterIndexed { index, line -> lines.subList(index + 1, lines.size).none { it == line } }
     if (kept.size <= MAX_CHANGE_LINES) return kept
-    // Свежая правка целиком важнее висящих строк; внутри неё — сначала сегодня, а не «последние восемь» по дням.
+    // Сначала оставляем свежие изменения в исходном порядке, начиная с сегодняшних.
     val freshKept = fresh.filter { it.first >= today.toString() }.distinct()
     if (freshKept.size >= MAX_CHANGE_LINES) return freshKept.take(MAX_CHANGE_LINES)
     val older = kept.filterNot { it in freshKept }
-    // Из висящих уходят сначала строки о более далёком дне, в одном дне — более старые; порядок оставшихся прежний.
+    // Среди прежних строк приоритет у ближайших дней, внутри дня — у последних изменений. Порядок показа сохраняется.
     val room = MAX_CHANGE_LINES - freshKept.size
     val keep = older.indices.sortedWith(compareBy({ older[it].first }, { -it })).take(room).toSet()
     return older.filterIndexed { index, _ -> index in keep } + freshKept
 }
 
-/** Больше строк шторка всё равно не покажет развёрнутой. */
+/** Ограничение числа строк в развёрнутом уведомлении. */
 internal const val MAX_CHANGE_LINES = 8
 
 // WorkManager может дождаться сети намного позже запуска. Тогда нужна новая проверка.
 internal fun widgetCheckCovered(requested: Long, checked: Long, now: Long): Boolean =
     requested > 0 && checked >= requested && now - checked in 0L..10_000L
 
-/** Что случилось при обновлении — приложению есть что показать, виджету нет. */
+/** Результат обновления для экрана приложения. */
 sealed interface RefreshResult {
     data object Updated : RefreshResult
-    /**
-     * Своё обновилось, а другие группы не все: на экране их прежние пары, галочка обещала бы
-     * свежесть. [fresh] — те из [missed], чьих пар на телефоне ещё нет.
-     */
+    /** Для групп из [missed] не удалось обновить расписание. У групп из [fresh] нет и прежнего снимка. */
     data class Partial(val missed: List<String>, val fresh: Set<String> = emptySet()) : RefreshResult
     data object AlreadyFresh : RefreshResult
     data object NoGroup : RefreshResult
@@ -94,23 +78,20 @@ sealed interface RefreshResult {
     data class Failed(val error: Throwable) : RefreshResult
 }
 
-/** Сколько сервер должен пролежать, прежде чем телефон скажет об этом уведомлением. */
+/** Задержка перед уведомлением о сбое сервера. */
 const val STALE_NOTIFY_AFTER_MILLIS = 2L * 60 * 60 * 1000
 
 /**
- * Сколько сервер может не отвечать при живой сети телефона, прежде чем это сбой, а не чих. Отдельно
- * от `stale`: когда сервер лежит целиком, /v2/meta о сбое не скажет.
+ * Порог недоступности сервера при работающем интернете. В отличие от `stale`, это состояние
+ * телефон определяет сам, поскольку /v2/meta тоже недоступен.
  */
 const val UNREACHABLE_BROKEN_AFTER_MILLIS = 30L * 60 * 1000
 
 /** Состояние, которое телефон ставит сам, когда сервер не отвечает. */
 const val STATUS_UNREACHABLE = "unreachable"
 
-/** Автор сказал, что колледж правит таблицу: не сбой сервера, а ожидание (`refresh` в /v2/meta). */
+/** Во время правки таблицы (`refresh` в /v2/meta) уведомление о сбое не требуется. */
 const val STATUS_EDITING = "editing"
 
-/**
- * Сервер не обслуживает эту сборку (426 или `min` в /v2/meta выше её номера): расписание не
- * обновится, пока приложение не обновят.
- */
+/** Для продолжения обновлений нужна новая сборка (HTTP 426 или `min` в /v2/meta выше текущего номера). */
 const val STATUS_UNSUPPORTED = "unsupported"

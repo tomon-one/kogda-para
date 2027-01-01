@@ -19,7 +19,7 @@ class CompactViewTest {
     fun `выбор сильнее ширины`() {
         assertTrue(compactView(choice = true, widthDp = 411f))
         assertTrue(compactView(choice = true, widthDp = 320f))
-        // Выключили на тесном экране — так и показываем: как на сайте.
+        // Явный выбор пользователя действует и на узком экране.
         assertFalse(compactView(choice = false, widthDp = 320f))
         assertFalse(compactView(choice = false, widthDp = 411f))
     }

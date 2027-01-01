@@ -1,5 +1,4 @@
-"""Рассылка уведомлений сайта: размер сообщения, повторы, отказы служб
-рассылки, снятие подписок, которые не доставляются."""
+"""Лимиты Web Push, повторная отправка и условия удаления недоступных подписок."""
 
 import datetime as dt
 import json
@@ -12,7 +11,7 @@ from whensclass.push.webpush import b64encode
 
 
 def test_changes_fit_the_push_size_first_kept():
-    """Не влезает — прочь хвост: строки идут по дням, сначала сегодня."""
+    """Если сообщение не помещается, первыми сохраняются строки на сегодня."""
     sub = subscription.parse_subscription(_body())
     lines = [["2026-09-29", f"вт, 29 сентября: {i} " + "очень длинная строка " * 40] for i in range(8)]
     out = messages.changes_message(sub, lines)
@@ -99,8 +98,7 @@ def test_bad_token_keeps_the_subscription(sending):
 
 
 def test_key_off_the_curve_and_control_chars_are_refused():
-    """65 байт с 0x04 впереди — ещё не ключ. Адрес с \\t проходит urlsplit и
-    роняет httpx мимо журнала."""
+    """Проверяется корректность самого ключа и отсутствие управляющих символов в адресе подписки."""
     bad_key = {"p256dh": b64encode(b"\x04" + b"\x01" * 64), "auth": b64encode(b"0123456789abcdef")}
     with pytest.raises(subscription.BadSubscription, match="кривой"):
         subscription.parse_subscription(_body(keys=bad_key))
@@ -116,9 +114,7 @@ def test_services_have_their_own_queues():
 
 
 def test_undeliverable_subscription_is_dropped_only_if_the_service_works(sending):
-    """Пять отказов подряд — подписка снята, если та же служба рассылки за это
-    время доставляла другим. Сбой всей службы (или нашего ключа) подписки не
-    стирает."""
+    """После пяти отказов подписка удаляется только при успешных доставках другим клиентам того же сервиса."""
     push, answers, _later = sending
     dead = subscription.parse_subscription(_body(endpoint="https://web.push.apple.com/dead"))
     alive = subscription.parse_subscription(_body(endpoint="https://web.push.apple.com/alive"))
@@ -221,9 +217,7 @@ def test_changes_live_until_the_end_of_their_last_day():
 
 
 def test_made_up_host_never_delivered_is_dropped(sending, monkeypatch):
-    """Выдуманный поддомен *.notify.windows.com: имени нет в DNS, доставок
-    Microsoft нет вовсе — подписка снимается. Доставленная хоть раз — не
-    снимается за DNS."""
+    """Если поддомен Microsoft не существует, удалить можно только подписку без успешных доставок."""
     import socket
 
     import httpx
@@ -256,8 +250,7 @@ def test_made_up_host_never_delivered_is_dropped(sending, monkeypatch):
 
 
 def test_full_house_evicts_a_never_delivered_subscription(sending, monkeypatch):
-    """Потолок подписок забит мусором — новая подписка встаёт на место самой
-    старой, которой ни разу не доставили; доставленные не трогаются."""
+    """При достижении лимита освобождается место самой старой подписки без успешных доставок."""
     push, _answers, _later = sending
     monkeypatch.setattr(service, "MAX_SUBSCRIPTIONS", 2)
     monkeypatch.setattr(push, "_dispatch", lambda jobs: None)
@@ -274,8 +267,7 @@ def test_full_house_evicts_a_never_delivered_subscription(sending, monkeypatch):
 
 
 def test_resent_subscription_keeps_its_delivered_mark(sending, monkeypatch):
-    """Страница пересылает подписку раз в сутки — отметка о доставке остаётся:
-    иначе под потолком настоящая уйдёт раньше свежего мусора."""
+    """Ежедневное продление сохраняет отметку об успешной доставке, которая защищает подписку от удаления."""
     push, _answers, _later = sending
     monkeypatch.setattr(service, "MAX_SUBSCRIPTIONS", 2)
     monkeypatch.setattr(push, "_dispatch", lambda jobs: None)

@@ -1,5 +1,4 @@
-// Списки групп и преподавателей и закреплённые в них: сохранённые, свежие с
-// сервера и закреплённые за переименованием. Наружу — через repo.js.
+// Кэш списков групп и преподавателей и обновление закреплений для repo.js.
 
 import * as api from './api.js';
 import * as store from './store.js';
@@ -20,7 +19,7 @@ export function cachedTeachers() {
   return cleanList(store.get('teachers')) || [];
 }
 
-/** Свежий список: {list} или {busy} — сервер занят (429), или {} — не ответил. */
+/** Результат запроса — {list}, при HTTP 429 — {busy: true}, при прочих ошибках — {}. */
 function freshList(key, request) {
   return request().then(function (list) {
     var clean = cleanList(list);
@@ -41,11 +40,8 @@ export function freshTeachers() {
 }
 
 /**
- * Закреплённые преподаватели — за исправленным именем: id, которого нет в
- * свежем списке, спрашиваем у сервера, и он отвечает расписанием
- * исправленного (docs/api.md). Групп сервер так не сводит — переименованная
- * отвечает 404, — поэтому их не спрашиваем: закреплённая остаётся в памяти и
- * снова видна, если группа вернётся.
+ * Если закреплённый преподаватель исчез из списка, запрос по старому id может вернуть новый (docs/api.md).
+ * Для групп такой замены нет. Закрепление сохраняется на случай, если группа вернётся в список.
  */
 export async function followRenamedPins(teachers) {
   var ids = new Set(teachers.map(function (teacher) { return teacher.id; }));
@@ -55,7 +51,7 @@ export async function followRenamedPins(teachers) {
     try { body = await api.teacherOne(old); }
     catch (e) { continue; } // повтор при следующем обновлении списка
     if (!body || !ids.has(body.g)) continue;
-    // Пока шёл запрос, человек мог снять или поставить звезду.
+    // За время запроса список закреплений мог измениться.
     var now = pinned('teachers').map(function (id) { return id === old ? body.g : id; });
     store.set('pinnedTeachers', Array.from(new Set(now)));
   }

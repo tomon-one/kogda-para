@@ -1,5 +1,4 @@
-// Сведения для отчёта (Diagnostics.kt, Report.kt). Сами никуда не уходят:
-// человек копирует и отправляет сам.
+// Пользователь сам копирует и отправляет сведения для отчёта (Diagnostics.kt, Report.kt).
 
 import { h, dialog, closeDialog, copyText, snackbar, standalone, externalLink, registerSectionView } from './dom.js';
 import { VERSION, build } from '../version.js';
@@ -43,10 +42,7 @@ export function reportText(app) {
   return lines.join('\n');
 }
 
-/**
- * Уведомления — в сведениях: первая жалоба о них будет «не пришло». Хост
- * службы рассылки — не адрес: путь подписки и есть её секрет.
- */
+/** Для диагностики доставки достаточно домена службы. Полный адрес подписки содержит секрет. */
 function pushLine(app) {
   var why = app.pushBlocker();
   if (why) return 'Уведомления: нельзя (' + why + ')';

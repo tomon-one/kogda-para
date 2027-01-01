@@ -129,7 +129,7 @@ pub(crate) struct Index(IndexMap<String, Entry>);
 
 impl Index {
     pub(crate) fn load(known: &Known) -> Self {
-        // Повреждение одной подсказки в памяти поиска не отменяет остальные.
+        // Ошибка в одной сохранённой подсказке не мешает использовать остальные.
         Self(
             known
                 .iter()

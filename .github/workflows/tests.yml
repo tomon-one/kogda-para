@@ -1,13 +1,13 @@
 name: Тесты
 
-# Документы, картинки и описания тестам не нужны.
+# Изменения только в документации проверяет отдельный процесс text.yml.
 on:
   push:
     branches: [master]
     paths-ignore: ["**.md", "docs/**", "LICENSE", ".github/ISSUE_TEMPLATE/**"]
   pull_request:
     paths-ignore: ["**.md", "docs/**", "LICENSE", ".github/ISSUE_TEMPLATE/**"]
-  # Запустить вручную — после пуша, где были одни документы.
+  # При необходимости весь набор тестов можно запустить вручную.
   workflow_dispatch:
 
 permissions:
@@ -31,7 +31,7 @@ jobs:
       - run: cargo test --release --locked --manifest-path rust-parser/Cargo.toml
       - run: cargo build --release --locked --manifest-path rust-parser/Cargo.toml
       - run: python -m pytest tests -q
-      # Правила F: неизвестные имена, лишние импорты — ошибки, а не стиль.
+      # Ruff проверяет в том числе неизвестные имена и лишние импорты.
       - run: python -m ruff check src tests ../tools
 
   app:
@@ -51,8 +51,7 @@ jobs:
           packages: "platforms;android-37.1 build-tools;36.0.0 build-tools;37.0.0"
           log-accepted-android-sdk-licenses: false
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
-      # Юнит-тесты и сжатие R8, как у выпуска: ошибки правил R8 тесты не видят.
-      # Подпись для этого шага не нужна.
+      # Отдельный запуск R8 выявляет ошибки правил сжатия без подписи APK.
       - run: ./gradlew :app:testDebugUnitTest :app:minifyReleaseWithR8
 
   web:
@@ -63,6 +62,5 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "26"
-      # Расчёты, обновление против поддельного сервера, список файлов
-      # сервис-воркера и синтаксис для старых браузеров.
+      # Проверки расчётов, обновления с тестового сервера, кэша и совместимости синтаксиса.
       - run: node --test 'web/tests/*.test.mjs'

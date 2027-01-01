@@ -1,11 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  Только для отладочной сборки: служба, запущенная на компьютере, отвечает по
-  http, а Android с девятой версии его запрещает. Телефон достаёт до
-  компьютера через `adb reverse tcp:8081 tcp:8081` — по localhost, без адреса
-  в домашней сети; эмулятор — по 10.0.2.2. В релизной сборке этого файла нет,
-  там только https.
--->
+<!-- Локальная служба доступна по HTTP только в debug.
+     На телефоне нужен `adb reverse tcp:8081 tcp:8081`, в эмуляторе — адрес 10.0.2.2. -->
 <network-security-config>
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">localhost</domain>

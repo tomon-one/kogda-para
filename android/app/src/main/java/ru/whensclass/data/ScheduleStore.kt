@@ -17,7 +17,7 @@ import kotlinx.serialization.json.Json
 import ru.whensclass.BuildConfig
 import ru.whensclass.widget.WidgetUpdates
 
-// Испорченный файл настроек — начать с пустого: иначе каждый старт падает на CorruptionException.
+// При повреждении настроек начинаем с пустого файла, иначе CorruptionException повторится при каждом запуске.
 internal val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
     "whensclass",
     corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler {
@@ -25,17 +25,14 @@ internal val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
     },
 )
 
-/** За сколько минут напоминать о паре, пока человек не выбрал своё время. */
+/** Время напоминания в минутах до начала пары по умолчанию. */
 const val DEFAULT_NOTIFY_BEFORE = 20
 
-/** Выключатель, отделённый от «изменений»; пока его не трогали, повторяет «изменения». */
+/** До первой явной настройки сохраняется значение общего переключателя уведомлений об изменениях. */
 internal fun notifyFlag(own: String?, changes: String?): Boolean =
     own?.let { it != "0" } ?: (changes != "0")
 
-/**
- * Всё, что приложение помнит между запусками: выбранная группа и последний ответ сервера.
- * Виджет рисуется только отсюда, не из сети.
- */
+/** Настройки и последний снимок расписания. Виджеты читают сохранённые данные без обращения к сети. */
 class ScheduleStore(internal val context: Context) {
     internal val json = Json { ignoreUnknownKeys = true }
 
@@ -51,10 +48,7 @@ class ScheduleStore(internal val context: Context) {
     val groupsJson: Flow<String?> = context.dataStore.data.map { it[KEY_GROUPS] }
     val generatedAt: Flow<String?> = context.dataStore.data.map { it[KEY_GENERATED_AT] }
 
-    /**
-     * Что сервер сказал о себе в последний раз: `ok`, `stale` или `empty`.
-     * Может устареть: сервер мог починиться, пока телефон был вне сети.
-     */
+    /** Последнее известное состояние сервера. Без сети оно могло устареть. */
     val serverStatus: Flow<String> = context.dataStore.data.map { it[KEY_SERVER_STATUS] ?: "ok" }
 
     /** Сервер отказал прежней сборке (426), а приложение обновили: отказ к нынешней не относится. */
@@ -91,12 +85,12 @@ class ScheduleStore(internal val context: Context) {
     suspend fun setDigestMinutes(minutes: Int) {
         context.dataStore.edit {
             it[KEY_DIGEST] = minutes.toString()
-            // Выключение помнит выбранный вечер: включив снова, человек ждёт своё время.
+            // При повторном включении сводки восстанавливаем выбранное время.
             if (minutes > 0) it[KEY_DIGEST_LAST] = minutes.toString()
         }
     }
 
-    /** Когда приходила сводка, пока её не выключили; по умолчанию 20:00. */
+    /** Последнее выбранное время вечерней сводки сохраняется при её отключении. По умолчанию — 20:00. */
     suspend fun digestLast(): Int = context.dataStore.data.first()[KEY_DIGEST_LAST]
         ?.toIntOrNull()?.takeIf { it > 0 } ?: ru.whensclass.notify.Digest.DEFAULT
 
@@ -106,8 +100,8 @@ class ScheduleStore(internal val context: Context) {
     }
 
     /**
-     * Прежний выбор больше не в силе: пропажа, снимок, время загрузки и непрочитанные изменения —
-     * прочь. Иначе «обновлено в …» и «добавилась пара» относились бы к прежней группе или себе.
+     * При смене выбора сбрасываем снимок, время загрузки, отметку об отсутствии и непрочитанные изменения.
+     * Иначе на экране останутся сведения о прежнем расписании.
      */
     private fun clearChoice(prefs: MutablePreferences) {
         readSchedule(prefs[KEY_SCHEDULE])?.let { rememberSubjectCatalog(prefs, listOf(it)) }
@@ -165,15 +159,15 @@ class ScheduleStore(internal val context: Context) {
     internal val widgetUpdates = WidgetUpdates()
 
     /**
-     * То же потоком — за ним следит разметка виджета. Разовое чтение годится только на создание
-     * сессии: код до `provideContent` больше не выполняется, и после смены роли виджет рисовал бы прежнюю.
+     * Glance выполняет код до `provideContent` только при создании сессии.
+     * Виджет подписывается на поток внутри разметки, чтобы видеть смену роли.
      */
     val widgetStates: Flow<WidgetState> = widgetUpdates.visible(snapshots)
 
     internal fun toWidgetState(prefs: Preferences): WidgetState {
         val teacher = prefs[KEY_ROLE] == "teacher"
         return WidgetState(
-            // Виджету всё равно, чьё расписание, — он рисует то, что лежит.
+            // Виджет использует сохранённое расписание для обеих ролей.
             groupName = if (teacher) prefs[KEY_TEACHER_NAME] else prefs[KEY_GROUP_NAME],
             schedule = readSchedule(prefs[KEY_SCHEDULE]),
             serverBroken = (prefs[KEY_SERVER_STATUS] ?: "ok") != "ok",
@@ -246,16 +240,16 @@ class ScheduleStore(internal val context: Context) {
     suspend fun currentExtraGroups(): List<ExtraGroup> = readExtras(context.dataStore.data.first())
 
     /**
-     * Перевод со «соседней подгруппы» сборок до 0.1.4 на список групп. Снимок лежал склеенным с парами
-     * соседки, а виджеты, напоминания и уведомления нужны только о своей группе: оставляем свои пары,
-     * пары соседки придут своим снимком. Повторный вызов ничего не делает.
+     * При миграции снимков до 0.1.4 отделяем пары соседней подгруппы.
+     * Виджетам и уведомлениям нужны только свои пары. Остальные загрузятся отдельно.
+     * Повторная миграция пропускается.
      */
     suspend fun migrateGroups() {
         context.dataStore.edit { prefs ->
             val id = prefs[KEY_GROUP2_ID]
             val name = prefs[KEY_GROUP2_NAME]
             if (id == null && prefs[KEY_PARTIAL] == null) return@edit
-            // Свою же группу соседкой не переносим.
+            // Исключаем дубликат основной группы.
             if (id != null && name != null && prefs[KEY_EXTRA_GROUPS] == null && id != prefs[KEY_GROUP_ID]) {
                 val gone = prefs[KEY_GROUP2_GONE] == "1"
                 val since = prefs[KEY_GROUP2_GONE_SINCE]?.toLongOrNull()
@@ -272,10 +266,7 @@ class ScheduleStore(internal val context: Context) {
         }
     }
 
-    /**
-     * Расписание, сохранённое без нынешних полей (пометки непрочитанного дня), перезапрашивается
-     * один раз: gen тот же, пометок не было бы.
-     */
+    /** После изменения формата запрашиваем снимок заново даже при прежнем gen, чтобы получить новые поля. */
     suspend fun migrateFormat() {
         context.dataStore.edit { prefs ->
             if (prefs[KEY_FORMAT] == FORMAT) return@edit
@@ -310,7 +301,7 @@ class ScheduleStore(internal val context: Context) {
 
     suspend fun scheduleCalendar(): String? = context.dataStore.data.first()[KEY_SCHEDULE_CALENDAR]
 
-    /** С какого дня просили лежащее расписание (понедельник той недели). */
+    /** Начало периода сохранённого расписания (понедельник). */
     suspend fun windowFrom(): String? = context.dataStore.data.first()[KEY_WINDOW_FROM]
 
     /** Отмечает, что расписание проверяли, даже если оно не изменилось. */
@@ -322,7 +313,7 @@ class ScheduleStore(internal val context: Context) {
         context.dataStore.edit { it[KEY_GROUPS] = body }
     }
 
-    /** Когда списки групп и преподавателей пришли свежими целиком: качать их на каждый экран незачем. */
+    /** Время последней полной загрузки списков групп и преподавателей. */
     suspend fun listsFetchedAt(): Long =
         context.dataStore.data.first()[KEY_LISTS_AT]?.toLongOrNull() ?: 0L
 
@@ -338,14 +329,14 @@ class ScheduleStore(internal val context: Context) {
         context.dataStore.edit { it[KEY_GITHUB_AT] = millis.toString() }
     }
 
-    /** Список преподавателей: полторы сотни имён, качать каждый раз незачем. */
+    /** Кэш списка преподавателей для показа до ответа сервера. */
     val teachersJson: Flow<String?> = context.dataStore.data.map { it[KEY_TEACHERS] }
 
     suspend fun putTeachers(body: String) {
         context.dataStore.edit { it[KEY_TEACHERS] = body }
     }
 
-    /** Сколько раз приложение ответило вместо таблицы колледжа: открытия и возвращения. Виджеты не в счёт. */
+    /** Счётчик открытий и возвратов в приложение без просмотров виджетов. */
     suspend fun tally(): Tally = context.dataStore.data.first().let {
         Tally(
             opens = it[KEY_TALLY_OPENS]?.toLongOrNull() ?: 0L,
@@ -356,22 +347,22 @@ class ScheduleStore(internal val context: Context) {
     suspend fun countOpen() {
         context.dataStore.edit { prefs ->
             prefs[KEY_TALLY_OPENS] = ((prefs[KEY_TALLY_OPENS]?.toLongOrNull() ?: 0L) + 1).toString()
-            // Дата первого счёта: без неё число ни о чём не говорит.
+            // Начало периода фиксируем при первом открытии.
             if (prefs[KEY_TALLY_SINCE] == null) {
                 prefs[KEY_TALLY_SINCE] = System.currentTimeMillis().toString()
             }
         }
     }
 
-    /** Счёт ответов: открытия приложения и с какого дня. */
+    /** Число открытий приложения и начало отсчёта. */
     data class Tally(val opens: Long, val since: Long)
 
     data class WidgetState(
         val groupName: String?,
         val schedule: ScheduleDto?,
-        /** Сервер сам признал, что расписание у него не обновилось. */
+        /** Сбой обновления расписания на сервере. */
         val serverBroken: Boolean = false,
-        /** Адрес таблицы колледжа: куда уйти, когда дня у нас нет. */
+        /** Ссылка на таблицу колледжа на случай отсутствия данных за день. */
         val sourceUrl: String? = null,
         /** Группы в таблице больше нет — пора выбрать заново. */
         val gone: Boolean = false,

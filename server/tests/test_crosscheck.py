@@ -77,7 +77,7 @@ def test_neighbours_lessons_are_a_mismatch():
 
 
 def test_one_late_edit_is_not_a_mismatch():
-    """Одна несошедшаяся пара из двух — поздняя правка листа групп, не сдвиг."""
+    """Одного расхождения из двух недостаточно для вывода о сдвиге."""
     edited = [Lesson(number=2, subject="Кураторский час"), Lesson(number=3, subject="Химия")]
     assert compare(_snapshot(edited), parse_teacher_sheet(SHEET), MON) == []
 
@@ -152,8 +152,7 @@ def test_unreadable_teacher_sheet_is_a_quiet_alert(tmp_path, monkeypatch):
 
 
 def test_two_neighbours_off_on_one_day_wake_the_owner(tmp_path, monkeypatch):
-    """Обе группы в один день разошлись с листом преподавателей — похоже на
-    сдвиг колонки: тревога со звуком."""
+    """Расхождения у двух групп в один день указывают на возможный сдвиг колонки."""
     sheet = _sheet(list(csv.reader(io.StringIO(SHEET))) + [
         ["Петров Пётр Петрович", "1", "", "", "", "", "", "", "", "", ""],
         ["", "", "", "", "", "", "", "", "", "", ""],
@@ -170,7 +169,7 @@ def test_two_neighbours_off_on_one_day_wake_the_owner(tmp_path, monkeypatch):
 
 
 def test_google_asking_to_slow_down_skips_the_check(tmp_path, monkeypatch):
-    """После 429 большие листы преподавателей не выгружаются: им отдана бы доля расписания."""
+    """После 429 загрузка листов преподавателей откладывается, чтобы сохранить квоту для расписания."""
     import time
 
     monkeypatch.setattr(crosscheck_service.gsheets, "_pause_until", time.monotonic() + 1800)
@@ -181,8 +180,7 @@ def test_google_asking_to_slow_down_skips_the_check(tmp_path, monkeypatch):
 
 
 def test_full_disk_does_not_swallow_the_crosscheck_alert(tmp_path, monkeypatch):
-    """crosscheck.json не записался — сверка не падает до тревоги: запись
-    «о чём сказано» не роняет сам рассказ."""
+    """Ошибка записи crosscheck.json не должна мешать отправке уведомления."""
     import datetime as dt
 
     def full(*a, **k):
@@ -195,8 +193,7 @@ def test_full_disk_does_not_swallow_the_crosscheck_alert(tmp_path, monkeypatch):
 
 
 def test_empty_date_frame_of_a_dropped_sheet_is_not_compared():
-    """Следующий лист выпал, в текущем на его даты пустой каркас: листы
-    преподавателей этой недели с ним не сверяются — это не ошибка чтения."""
+    """При отсутствии следующего листа пустые даты в текущем нельзя сверять с занятиями преподавателей."""
     import datetime as dt
 
     from whensclass.domain.models import GroupRef, Lesson, Snapshot
@@ -211,8 +208,7 @@ def test_empty_date_frame_of_a_dropped_sheet_is_not_compared():
 
 
 def test_lesson_of_two_teachers_is_one_lesson_of_the_group():
-    """В листе преподавателей пара двух преподавателей — две записи. Для группы
-    это одна пара: из трёх пар группы совпала одна, а не две из четырёх."""
+    """Пара с двумя преподавателями учитывается в расписании группы один раз."""
     import datetime as dt
 
     from whensclass.domain.models import GroupRef, Lesson, Snapshot
@@ -229,7 +225,7 @@ def test_lesson_of_two_teachers_is_one_lesson_of_the_group():
 
 
 def test_one_group_with_two_pairs_comes_without_sound(tmp_path, monkeypatch):
-    """Колледж поправил один лист без другого — сказать, но не будить."""
+    """Единичное расхождение требует тихого уведомления."""
     snap = _snapshot([Lesson(number=2, subject="История"), Lesson(number=3, subject="Литература")])
     sent, quiet = [], []
     _run(tmp_path, monkeypatch, snap, lambda gid, title=None: SHEET, sent, quiet)

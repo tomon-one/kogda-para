@@ -71,17 +71,15 @@ import kotlin.math.roundToInt
 
 
 /**
- * Размеры кнопок — одни на всё приложение. Высота не зависит от надписи и крупного шрифта: надпись
- * в одну строку и мельчает ([FIT]). Кнопки в строке с текстом — одной ширины,
- * остальные во всю ширину карточки: смена надписи их не двигает.
+ * Высота кнопок остаётся постоянной при смене подписи или системного масштаба шрифта.
+ * Длинная подпись уменьшается до одной строки ([FIT]).
  */
 val BUTTON_HEIGHT = 44.dp
 
 
 /**
- * Надпись, которой тесно, мельчает, а не рвётся на две строки. Нижний предел — 10 dp, не sp: sp
- * растут со шрифтом, и при шрифте 2,0 «Преподавателям» уходило в многоточие. Только с `maxLines =
- * 1`: с `softWrap = false` Compose не видит, что текст не влез.
+ * Минимум в dp не зависит от масштаба шрифта, иначе длинные подписи обрезаются.
+ * Нужен `maxLines = 1`, поскольку при `softWrap = false` Compose не всегда замечает переполнение.
  */
 internal data object FIT : TextAutoSize {
     override fun TextAutoSizeLayoutScope.getFontSize(constraints: Constraints, text: AnnotatedString): TextUnit {
@@ -93,7 +91,7 @@ internal data object FIT : TextAutoSize {
     }
 }
 
-/** Движение бегунка: пружина без подпрыгивания — сдвиг за ровное время читается как рывок. */
+/** Пружина без отскока смягчает начало и конец движения бегунка. */
 private val MOTION = spring<Float>(
     dampingRatio = Spring.DampingRatioNoBouncy,
     stiffness = Spring.StiffnessMediumLow,
@@ -101,7 +99,7 @@ private val MOTION = spring<Float>(
 
 @Composable
 internal fun MinimalSwitch(checked: Boolean) {
-    // Одна доля пути на всё: сдвиг и цвет считаются из неё в фазах разметки и отрисовки, без пересборки.
+    // Цвет и положение зависят от одного значения. Читаем его при разметке и отрисовке без рекомпозиции.
     val progress by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
         animationSpec = MOTION,
@@ -119,8 +117,7 @@ internal fun MinimalSwitch(checked: Boolean) {
         modifier = Modifier
             .size(width = 42.dp, height = 24.dp)
             .drawBehind {
-                // Включённый проступает поверх выключенного: у «Стекла» выключенный почти
-                // прозрачный, и на полпути трек пустел.
+                // Накладываем активный цвет поверх неактивного, чтобы дорожка в «Стекле» не исчезала во время перехода.
                 val corner = CornerRadius(8.dp.toPx())
                 drawRoundRect(color = trackOff, cornerRadius = corner)
                 drawRoundRect(color = trackOn, cornerRadius = corner, alpha = progress)
@@ -183,7 +180,7 @@ fun MinimalCheck(selected: Boolean, modifier: Modifier = Modifier) {
     )
 }
 
-/** Выбор одного из нескольких одной строкой: столбик с галочками занимает полкарточки ради одной настройки. */
+/** Размещаем варианты в одну строку для экономии высоты карточки. */
 @Composable
 fun <T> Segmented(
     options: List<Pair<String, T>>,
@@ -245,10 +242,7 @@ fun <T> Segmented(
     }
 }
 
-/**
- * Дно длинного списка: говорит, что дальше ничего нет, и сколько было. Под отфильтрованным списком
- * не показывать — там это середина.
- */
+/** Итоговое число элементов показываем только в конце полного списка, без фильтра. */
 @Composable
 fun ListEnd(text: String) {
     Text(
@@ -263,9 +257,8 @@ fun ListEnd(text: String) {
 }
 
 /**
- * Пометка «нажатие уводит из приложения» (например, к разрешению на точное время): без неё строка
- * выглядит тумблером, который не двигается. Рисуем сами: набор значков Material ради одной картинки
- * — лишние полтора мегабайта в APK.
+ * Стрелка отличает переход к системным настройкам от переключателя.
+ * Рисуем её сами, чтобы не подключать весь набор значков Material.
  */
 @Composable
 fun ExternalMark(color: Color, modifier: Modifier = Modifier) {
@@ -306,7 +299,7 @@ fun ActionButton(
     enabled: Boolean = true,
     /** Отступ сверху — от строки над кнопкой; в одной строке с текстом не нужен. */
     top: Dp = 6.dp,
-    /** Поля слева и справа: у кнопок в ряд и в строке — уже, чтобы влезло слово. */
+    /** У кнопок в одном ряду меньше боковые отступы, чтобы подписи помещались целиком. */
     side: Dp = 14.dp,
     /** Что читать чтецу экрана вместо надписи: «Убрать ИСП-924/2», а не «Убрать». */
     spoken: String? = null,
@@ -342,7 +335,7 @@ fun ActionButton(
     }
 }
 
-/** Положить текст в буфер обмена и сказать об этом. С Android 13 система говорит сама, тост — для более старых. */
+/** С Android 13 система сама подтверждает копирование. На более ранних версиях показываем Toast. */
 fun copyToClipboard(
     context: Context,
     label: String,
@@ -356,7 +349,7 @@ fun copyToClipboard(
     }
 }
 
-/** Строка настройки с тумблером — нажимается целиком: сам тумблер 42×24 dp мал для пальца. */
+/** Переключатель занимает только 42×24 dp, поэтому область нажатия включает всю строку. */
 @Composable
 fun SwitchRow(
     label: String,
@@ -464,9 +457,6 @@ internal fun Loading(label: String? = null) = Row(Modifier.fillMaxWidth().paddin
     else if (LocalTabActive.current.value) androidx.compose.material3.CircularProgressIndicator()
 }
 
-/**
- * Касание здесь никуда не уходит: у «Стекла» список заходит под шапку, плашки и полоску дней, и
- * промах в щель нажимал кнопку пары под размытием.
- */
+/** Перехватываем касания в промежутках шапки. Иначе в «Стекле» нажимаются кнопки под размытием. */
 internal fun Modifier.holdTouches(): Modifier =
     pointerInput(Unit) { detectTapGestures { } }

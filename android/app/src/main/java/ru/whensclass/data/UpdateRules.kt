@@ -7,7 +7,7 @@ import kotlinx.serialization.Serializable
 // Правила обновления без Android: какая сборка новее, объявлять ли её, тексты отказов.
 // Их проверяет AppUpdateTest.
 
-/** Что лежит на сервере — приложение раздаётся файлом, а не через магазин. */
+/** Метаданные APK для прямой установки. */
 @Serializable
 data class ReleaseDto(
     @SerialName("versionCode") val versionCode: Int,
@@ -34,10 +34,7 @@ internal data class GithubAsset(
 
 private val APK_NAME = Regex("""kogda-para-(\d+)\.apk""")
 
-/**
- * Самая новая сборка среди выпусков на GitHub. Номер — из имени файла (`kogda-para-2.apk`), версия
- * — из тега; выпуск без такого файла не в счёт.
- */
+/** Из выпусков GitHub с APK выбираем наибольший номер сборки по имени файла (`kogda-para-2.apk`). Версию берём из тега. */
 internal fun newestOnGithub(releases: List<GithubRelease>): ReleaseDto? = releases
     .filterNot { it.draft }
     .mapNotNull { release ->
@@ -53,10 +50,8 @@ internal fun newestOnGithub(releases: List<GithubRelease>): ReleaseDto? = releas
 private val VERSION_NAME = Regex("""(b|pr|r)-\p{L}+\.(\d+)\.(\d+)\.(\d+)(?:-t\d+)?""")
 
 /**
- * Сборка прежнего счёта. До 27.09.2026 номера дошли до 86-го, а имена были «0.x», «b-…» и
- * «pr-Зерно.0.10.x»; потом счёт начат заново. Прежние сборки подписаны тем же ключом, и Android
- * поставил бы такую поверх — обновления встали бы навсегда. Отсекаем по имени версии: оно зашито в
- * подписанный файл.
+ * Старые APK подписаны тем же ключом и могут иметь больший номер сборки из-за смены нумерации.
+ * Различаем их по имени версии в подписанном файле, чтобы не заблокировать последующие обновления.
  */
 internal fun olderNumbering(versionName: String?): Boolean {
     val match = VERSION_NAME.matchEntire(versionName ?: return true) ?: return true
@@ -65,33 +60,26 @@ internal fun olderNumbering(versionName: String?): Boolean {
 }
 
 /**
- * Объявлять ли сборку. Про одну и ту же — раз; «уже объявлено» сверяется на равенство, не «не
- * меньше»: номер с сервера приходит без проверки, и огромный versionCode заглушил бы объявления
- * навсегда.
+ * О каждой новой сборке сообщаем один раз. Ограничиваем влияние ошибочно завышенного номера
+ * с сервера, чтобы не пропустить все последующие выпуски.
  */
 internal fun shouldAnnounce(release: Int, installed: Int, announced: Int): Boolean =
     release > installed && release != announced &&
-        // Уже объявлена сборка новее (GitHub отстаёт от сервера): о старшей не напоминать — только
-        // для правдоподобного номера.
+        // Если GitHub отстаёт от сервера, повторное уведомление о более старой сборке не нужно.
         announced !in (release + 1)..(installed + PLAUSIBLE_JUMP)
 
 /** На сколько сборок вперёд номер с сервера ещё правдоподобен. */
 private const val PLAUSIBLE_JUMP = 100
 
-/**
- * Годится ли подпись скачанного файла: нынешний сертификат установленного приложения должен быть
- * среди сертификатов файла — так судит Android, так проходит ротация ключа (история [старый,
- * новый]). Подделать историю без ключа нельзя.
- */
+/** При ротации ключа действующий сертификат приложения должен встречаться в истории подписи APK. */
 internal fun signedAlike(installedCurrent: Set<String>, archiveAll: Set<String>): Boolean =
     installedCurrent.isNotEmpty() && archiveAll.containsAll(installedCurrent)
 
-/** Почему загрузка не удалась — словами человека, а не сырым английским текстом Java вроде «write failed: ENOSPC». */
+/** Пользовательские сообщения об ошибках загрузки вместо технического текста исключений. */
 internal fun updateFailure(error: Throwable): String {
     val chain = generateSequence(error) { it.cause }.take(8).toList()
     return when {
-        // 429 — предел скачиваний с одного адреса в nginx; за общим адресом оператора или Wi-Fi
-        // колледжа в день раздачи он реален.
+        // Лимит загрузок nginx для одного IP могут исчерпать несколько пользователей общей сети.
         error is HttpFailure && (error.code == 429 || error.code == 503) ->
             "сервер занят, попробуйте через минуту"
         error is HttpFailure -> "сервер ответил ${error.code}"
@@ -99,11 +87,10 @@ internal fun updateFailure(error: Throwable): String {
         chain.any { it.message.orEmpty().let { m -> "ENOSPC" in m || "No space left" in m } } ->
             "на телефоне не хватает места"
         error is java.net.UnknownHostException -> "нет связи с сервером"
-        // SocketTimeoutException — частный случай; общий срок загрузки OkHttp бросает голым
-        // InterruptedIOException("timeout").
+        // При превышении общего таймаута OkHttp выбрасывает InterruptedIOException("timeout").
         error is java.io.InterruptedIOException -> "сервер не ответил вовремя"
         chain.any { it is javax.net.ssl.SSLException || it is java.security.cert.CertificateException } ->
-            // «Сертификат» новичку ничего не говорит.
+            // В сообщении объясняем последствия ошибки сертификата.
             "эта сеть не пускает к серверу — возможно, Wi-Fi ждёт входа на своей странице. " +
                 "Попробуйте через мобильную сеть"
         error is java.io.IOException -> "связь оборвалась, попробуйте ещё раз"
@@ -112,10 +99,7 @@ internal fun updateFailure(error: Throwable): String {
     }
 }
 
-/**
- * Почему установщик Android не поставил сборку — словами человека. Статусы —
- * [PackageInstaller.STATUS_FAILURE] и соседние.
- */
+/** Сообщения для кодов ошибок установщика Android ([PackageInstaller.STATUS_FAILURE] и других). */
 internal fun installFailure(status: Int): String = when (status) {
     PackageInstaller.STATUS_FAILURE_ABORTED -> "установку отменили"
     PackageInstaller.STATUS_FAILURE_BLOCKED -> "телефон не дал поставить — проверьте защиту от неизвестных приложений"

@@ -24,10 +24,7 @@ enum class ThemeChoice {
     }
 }
 
-/**
- * Палитра виджета: красный с белым — цвета колледжа. Заданы явно, а не из системной темы: оболочки
- * слишком по-разному понимают «динамические» цвета.
- */
+/** Задаём палитру явно, чтобы цвета виджета не зависели от поддержки динамических цветов лаунчером. */
 data class Palette(
     val background: ColorProvider,
     val surface: ColorProvider,
@@ -52,7 +49,7 @@ object WidgetColors {
     val dark = Palette(
         background = ColorProvider(Color(0xFF000000)),
         surface = ColorProvider(Color(0xFF141414)),
-        // Идущая сейчас пара — приглушённый красный: бросается в глаза, но не выжигает экран.
+        // Приглушённый красный выделяет текущую пару на тёмном фоне.
         nowSurface = ColorProvider(Color(0xFF3A1113)),
         text = ColorProvider(Color(0xFFF5F5F5)),
         textDim = ColorProvider(Color(0xFF9AA0A6)),

@@ -62,7 +62,7 @@ fun SettingsScreen(
     groupName: String?,
     /** Остальные выбранные группы по порядку — их пары на экране рядом со своими. */
     extraGroups: List<ru.whensclass.data.ExtraGroup> = emptyList(),
-    /** Подгруппы своей группы, которых ещё нет среди выбранных и которые влезают. */
+    /** Доступные подгруппы с учётом уже выбранных групп и лимита. */
     subgroups: List<ru.whensclass.data.GroupDto> = emptyList(),
     /** Короткие названия предметов и своя таблица сокращений. */
     shortSubjects: Boolean = false,
@@ -85,7 +85,7 @@ fun SettingsScreen(
     onDigestTime: (Int) -> Unit = {},
     exactAlarms: Boolean,
     notifications: Boolean,
-    /** Что телефон делает с приложением помимо его настроек. */
+    /** Системные настройки и ограничения приложения. */
     phone: ru.whensclass.notify.PhoneState = ru.whensclass.notify.PhoneState(),
     onNotifyBefore: (Int) -> Unit,
     onNotifyEnabled: (Boolean) -> Unit,
@@ -214,7 +214,7 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                // Постоянное место для ссылки: её хотят и в обычный день — сверить, посмотреть соседей.
+                                // Ссылка на исходную таблицу доступна и при успешном обновлении расписания.
                                 val context = LocalContext.current
                                 ActionButton(
                                     label = "Открыть таблицу колледжа",
@@ -363,7 +363,7 @@ fun SettingsScreen(
     }
 }
 
-/** Уже этого (ширина экрана в dp, делённая на шрифт) — плашка «Стекла» без картинки. */
+/** При меньшей ширине с учётом шрифта скрываем иллюстрацию «Стекла». */
 private const val GLASS_PREVIEW_MIN_DP = 250
 
 @Composable

@@ -20,8 +20,7 @@ import ru.whensclass.AppContainer
 import ru.whensclass.data.AppUpdate
 import ru.whensclass.data.ReleaseDto
 
-// Обновление приложения: есть ли новее, качается ли, что сказать, если не вышло.
-// Держится отдельно от App.kt: экранов там и без обновления хватает.
+// Проверка версии и состояние установки для экранов приложения.
 
 /** Что известно про обновление и что с ним можно сделать. */
 internal class UpdateUi(
@@ -33,25 +32,25 @@ internal class UpdateUi(
     private val errorState: MutableState<String?>,
     private val focusState: MutableState<Boolean>,
 ) {
-    /** Выложенная сборка новее этой; null — новее нет или не дозвонились. */
+    /** Доступная сборка. null возможен и при ошибке проверки. */
     var update by mutableStateOf<ReleaseDto?>(null)
         private set
 
-    /** Отдельно от [update]: «новее нет» и «до сервера не достучались» — разные вещи. */
+    /** По одному [update] нельзя отличить сбой проверки от отсутствия обновлений. */
     var failed by mutableStateOf(false)
         private set
 
     var checking by mutableStateOf(false)
         private set
 
-    /** Хоть раз проверяли вручную — до этого «проверить» ещё не нажимали. */
+    /** Пользователь хотя бы раз запустил проверку вручную. */
     var checked by mutableStateOf(false)
         private set
 
     /** Скачивается и ставится прямо сейчас. */
     val installing: Boolean get() = download.value == AppUpdate.Download.Running
 
-    /** Почему не удалось скачать: без этого провал молчалив. */
+    /** Причина ошибки загрузки для показа на экране. */
     var error: String?
         get() = errorState.value
         set(value) {
@@ -70,12 +69,12 @@ internal class UpdateUi(
         when (val result = container.updates.checkForScreen(force = force)) {
             is AppUpdate.Check.Available -> update = result.release
             AppUpdate.Check.UpToDate -> update = null
-            // Не дозвонились — известное прежде не забываем.
+            // При ошибке проверки сохраняем сведения о ранее найденной сборке.
             AppUpdate.Check.Failed -> Unit
         }
     }
 
-    /** «Проверить обновление» в настройках — с ответом человеку. */
+    /** При ручной проверке показываем результат, даже если обновлений нет. */
     fun check() {
         scope.launch {
             checking = true
@@ -100,7 +99,7 @@ internal class UpdateUi(
     fun start() {
         scope.launch {
             error = null
-            // Запомненная сборка могла уйти с сервера (держатся две последние) — качать выложенную сейчас.
+            // Перед загрузкой уточняем версию на сервере, поскольку прежний APK мог стать недоступен.
             when (val result = container.updates.check(github = false)) {
                 is AppUpdate.Check.Available -> update = result.release
                 AppUpdate.Check.UpToDate -> update = null
@@ -110,7 +109,7 @@ internal class UpdateUi(
         }
     }
 
-    /** Нажали значок обновления, а сборки ещё нет: спросить заново, иначе «Версия» откроется без сборки. */
+    /** Если данных о сборке ещё нет, повторяем проверку перед переходом к разделу «Версия». */
     fun refreshIfMissing() {
         if (update != null) return
         scope.launch {
@@ -119,15 +118,13 @@ internal class UpdateUi(
         }
     }
 
-    /**
-     * Итог загрузки. Установщик открывается, когда человек в приложении: из фона Android 10+ его не пускает.
-     */
+    /** Установщик запускается на открытом экране из-за ограничений фонового запуска в Android 10+. */
     suspend fun install(done: AppUpdate.Download?) {
         val finished = done as? AppUpdate.Download.Done ?: return
         when (val result = finished.result) {
             is AppUpdate.Result.Failed -> error = result.why
             is AppUpdate.Result.Ready -> container.updates.install(result)
-            // Сессия не открылась — прежний путь: окно системного установщика.
+            // При ошибке сессии открываем установщик напрямую.
             is AppUpdate.Result.Manual -> lifecycle.withStateAtLeast(Lifecycle.State.RESUMED) {
                 runCatching { context.startActivity(result.intent) }
                     .onFailure { error = "установщик Android не найден" }

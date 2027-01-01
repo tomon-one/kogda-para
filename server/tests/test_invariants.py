@@ -1,10 +1,5 @@
-"""Построчные инварианты: что колледж может набрать иначе, а мы примем молча.
-
-Без проверок каждая мутация здесь разобралась бы без единой жалобы — и дала
-бы день под чужой датой, пару у всех групп не на месте или «отмену» в
-названии аудитории. Вместо этого — отказ с точной ячейкой в тексте, а канал
-тревоги (service/alerts.py) доносит его до человека.
-"""
+"""Проверки структуры строк защищают от подмены даты или пары при разборе.
+При отказе сообщение должно указывать на проблемную ячейку."""
 
 import datetime as dt
 
@@ -38,8 +33,7 @@ def test_duplicated_date_block_is_rejected(fixture_csv):
 
 
 def test_date_copied_further_down_names_both_rows(fixture_csv):
-    """Блок скопирован ниже вместе с датой и номерами — отказ называет обе
-    строки, а не номера пар настоящего дня."""
+    """У повторного блока совпадают дата и номера пар. В ошибке нужны обе строки с датой."""
     rows = rows_of(fixture_csv)
     starts = date_rows(rows)
     rows[starts[3]][0] = rows[starts[1]][0]
@@ -48,8 +42,7 @@ def test_date_copied_further_down_names_both_rows(fixture_csv):
 
 
 def test_week_retyped_below_the_sheet_is_a_draft(fixture_csv):
-    """Колледж набирает выложенные дни заново под листом: внизу только повторы
-    дат, и заполнены они меньше прежних. Читается то, что выше, как без черновика."""
+    """Неполная копия в конце листа считается черновиком. Используется исходная неделя."""
     rows = rows_of(fixture_csv)
     starts = date_rows(rows)
     plain = parse_sheet(rows_of(fixture_csv), "фикстура", FIXTURE)
@@ -62,16 +55,14 @@ def test_week_retyped_below_the_sheet_is_a_draft(fixture_csv):
 
 
 def test_week_retyped_thinner_is_still_the_new_one(fixture_csv):
-    """Копия недели внизу скромнее прежней (сессия, зачёты), но в каждом дне
-    что-то есть: читается новая версия, а не черновик."""
+    """Если заполнены все дни новой копии, сокращение числа занятий допустимо."""
     rows = rows_of(fixture_csv)
     starts = date_rows(rows)
     plain = parse_sheet(rows_of(fixture_csv), "фикстура", FIXTURE)
     # Копия — дни недели без шапки следующей, что стоит под ними.
     header = next(i for i in range(starts[3], starts[4]) if rows[i][2].strip() == "Дисциплина")
     retyped = [list(r) for r in rows[starts[0]:header]]
-    # Две группы в копии пусты — неделя зачётов: заполнено меньше прежнего,
-    # но ни один день не пуст.
+    # В зачётную неделю у двух групп нет пар, но в каждом дне есть занятия.
     halves = [g.column for g in plain.groups][:2]
     for row in retyped:
         for col in halves:
@@ -86,8 +77,7 @@ def test_week_retyped_thinner_is_still_the_new_one(fixture_csv):
 
 
 def test_week_retyped_in_full_below_the_sheet_replaces_the_old_one(fixture_csv):
-    """Вся первая неделя внизу набрана заново: это новая версия, она и читается.
-    У одной группы в новой копии второй день пуст — у людей он пуст."""
+    """Новая копия меняет всю неделю, включая дни, в которые у отдельной группы больше нет пар."""
     rows = rows_of(fixture_csv)
     starts = date_rows(rows)
     plain = parse_sheet(rows_of(fixture_csv), "фикстура", FIXTURE)
@@ -104,8 +94,7 @@ def test_week_retyped_in_full_below_the_sheet_replaces_the_old_one(fixture_csv):
 
 
 def test_draft_of_next_week_under_a_retyped_one_does_not_hide_it(fixture_csv):
-    """Под набранной заново первой неделей колледж начал набирать вторую:
-    первая читается из новой копии, вторая — сверху, как без черновика."""
+    """После полной копии первой недели идёт черновик второй. Заменяется только первая неделя."""
     rows = rows_of(fixture_csv)
     starts = date_rows(rows)
     plain = parse_sheet(rows_of(fixture_csv), "фикстура", FIXTURE)
@@ -131,8 +120,7 @@ def test_draft_of_next_week_under_a_retyped_one_does_not_hide_it(fixture_csv):
 
 
 def test_two_days_copied_below_the_sheet_are_a_draft(fixture_csv):
-    """Под листом два дня недели скопированы блоками, даты ещё старые, и в
-    копии уже правят: так колледж собирает другую неделю. Читается то, что выше."""
+    """Два повторно набранных дня со старыми датами не заменяют исходную неделю."""
     rows = rows_of(fixture_csv)
     starts = date_rows(rows)
     plain = parse_sheet(rows_of(fixture_csv), "фикстура", FIXTURE)
@@ -169,7 +157,7 @@ def test_word_without_digits_in_date_column_is_ignored(fixture_csv):
 
 
 def test_lesson_number_written_differently_is_rejected(fixture_csv):
-    """«3 пара», «1-2», «кл. час» в колонке номеров — решает человек, не пропуск."""
+    """Неоднозначный номер пары требует проверки исходной ячейки."""
     rows = rows_of(fixture_csv)
     row = next(i for i, r in enumerate(rows) if len(r) > 1 and r[1].strip() == "3")
     rows[row][1] = "3 пара"
@@ -187,7 +175,7 @@ def test_missing_lesson_number_is_rejected(fixture_csv):
 
 
 def test_bell_times_in_number_column_are_fine(fixture_csv):
-    """Под парой в колонке номера стоит «9-00-10.30» — это не номер и не беда."""
+    """Строка времени под номером пары не участвует в нумерации."""
     rows = rows_of(fixture_csv)
     assert any(len(r) > 1 and r[1].strip() == "9-00-10.30" for r in rows)
     parse_sheet(rows, "фикстура", FIXTURE)
@@ -224,7 +212,7 @@ def test_otmetka_is_not_a_cancellation():
 
 
 def test_losing_a_third_of_groups_at_once_is_rejected(fixture_csv):
-    """Заголовок сломан наполовину: сто групп проходят порог, восемьдесят — в 404."""
+    """Частично стёртый заголовок может пройти проверку по минимальному числу групп."""
     from whensclass.domain.models import Snapshot
     from whensclass.service.gates import _check_group_drop
 
@@ -243,11 +231,8 @@ def test_losing_a_third_of_groups_at_once_is_rejected(fixture_csv):
 
 
 def synthetic_sheet(groups=25, days=10, per_day=4):
-    """Лист из воздуха: у каждой группы свой набор предметов, повторяющийся по дням.
-
-    Фикстура для этого мала: на шести группах и двух неделях честная суббота
-    выглядит как сдвиг. Порог считался по живому листу в 189 групп.
-    """
+    """Для проверки сдвига нужен лист с разными предметами у групп.
+    В маленькой фикстуре обычная суббота может выглядеть как сдвиг."""
     from whensclass.domain.models import GroupRef, Lesson, Snapshot
 
     snapshot = Snapshot(sheet_title="синтетика")
@@ -353,8 +338,7 @@ def test_room_mark_without_dot_is_tolerated(fixture_csv):
 
 
 def test_shift_from_the_second_lesson_is_caught():
-    """Выделили диапазон не с начала дня: первая пара своя, остальные — соседа.
-    Голос у группы за день: чужих три, своя одна — за сдвиг."""
+    """Для оценки сдвига за день три совпадения с соседней группой перевешивают одно со своей."""
     import copy
 
     from whensclass.parser.shift import check_shift
@@ -405,7 +389,7 @@ def test_first_week_of_a_sheet_is_checked_against_the_previous_snapshot():
 
 @pytest.mark.parametrize("accepting", [False, True])
 def test_today_dropping_out_of_the_snapshot_is_not_an_update(fixture_csv, accepting):
-    """gid умер, поиск взял соседний лист: сегодня в нём нет — это подмена, не обновление."""
+    """Если прежний gid недоступен, соседний лист без сегодняшней даты не подходит для замены."""
     from test_refresh_failures import weeks_later
 
     from whensclass.domain.models import SheetNotFound
@@ -429,11 +413,7 @@ def test_today_dropping_out_of_the_snapshot_is_not_an_update(fixture_csv, accept
 
 
 def test_shift_of_a_window_of_groups_is_caught_by_neighbours():
-    """Сдвиг хвоста листа на часть групп — не на всю ширину.
-
-    Доля «незнакомых» его не видит: соседи — часто подгруппы с общими
-    лекциями, и 40–65 сдвинутых групп из 189 проходят.
-    """
+    """При сдвиге части колонок доля незнакомых предметов может остаться низкой из-за общих лекций."""
     import copy
 
     from whensclass.parser.shift import SHIFT_RUN_REJECT, check_shift
@@ -485,8 +465,7 @@ def test_honest_edits_are_not_a_shift():
 
 
 def test_subgroups_sharing_lessons_are_not_a_shift():
-    """Подгруппы с общими парами: пара соседа, которую знает и своя история, —
-    не голос за сдвиг. На живом листе это давало честные серии до 4."""
+    """Общая пара, уже встречавшаяся у обеих подгрупп, не подтверждает сдвиг."""
     from whensclass.parser.shift import check_shift
 
     honest = synthetic_sheet()
@@ -498,9 +477,7 @@ def test_subgroups_sharing_lessons_are_not_a_shift():
 
 
 def test_new_day_without_a_date_between_its_neighbours_is_unread(fixture_csv):
-    """Запятая вместо даты (20 сентября 2026): следующая дата встала ровно за
-    ним — это следующий учебный день, и он не прочитан у всех групп, а лист
-    принят."""
+    """Если следующая дата однозначно восстанавливает пропущенную, день помечается непрочитанным у всех групп."""
     honest = parse_sheet(rows_of(fixture_csv), "фикстура", FIXTURE)
     rows = rows_of(fixture_csv)
     rows[date_rows(rows)[1]][0] = ","
@@ -516,8 +493,7 @@ def test_new_day_without_a_date_between_its_neighbours_is_unread(fixture_csv):
 
 @pytest.mark.parametrize("blank", [[1, 2], [-1]])
 def test_new_day_without_a_date_and_no_neighbour_to_confirm_it_is_rejected(fixture_csv, blank):
-    """Два дня подряд без даты или последний день листа — чей это день, не
-    угадать: отказ, и он называет новый день без даты."""
+    """Если пропущены две даты подряд или последняя дата, ошибка должна указывать на день без даты."""
     rows = rows_of(fixture_csv)
     dated = date_rows(rows)
     for k in blank:
@@ -540,8 +516,7 @@ def test_messages_point_to_the_sheet_row(fixture_csv):
 
 
 def test_winter_holidays_inside_a_sheet_are_not_a_typo(fixture_csv):
-    """26.12 → 11.01 — шестнадцать дней, и это не опечатка; месяц — опечатка.
-    Здесь — сдвиг на две недели: разрыв 15–16 дней, дни недели те же."""
+    """Праздники могут дать перерыв в 15–16 дней при сохранении правильных дней недели."""
     rows = rows_of(fixture_csv)
     later = date_rows(rows)[5:]
     for i in later:
@@ -557,8 +532,7 @@ def _parse_cell_date(cell):
 
 
 def test_dates_out_of_order_name_the_row(fixture_csv):
-    """Отказ по порядку дат называет дату и строку листа, а не весь столбец
-    дат списком datetime.date(…)."""
+    """Для проверки порядка дат в ошибке нужны конкретная дата и номер строки."""
     import csv
     import io
 
@@ -567,8 +541,7 @@ def test_dates_out_of_order_name_the_row(fixture_csv):
 
     rows = list(csv.reader(io.StringIO(fixture_csv)))
     dated = [i for i, r in enumerate(rows) if r and r[0].strip()[:2].isdigit()]
-    # Дата раньше предыдущей, но новая: повтор уже встреченной ловит
-    # проверка номеров пар, а здесь нужен именно порядок.
+    # Проверяем порядок дат. Повтор даты вызвал бы ошибку нумерации пар раньше этой проверки.
     last = dated[-1]
     rows[last][0] = "01.09.2026 вторник"
     out = io.StringIO()
@@ -590,9 +563,7 @@ def test_dates_out_of_order_name_the_row(fixture_csv):
     ],
 )
 def test_date_that_contradicts_its_weekday_is_rejected(fixture_csv, cell, match):
-    """Одна цифра в дате — и понедельник уедет в воскресенье («Выходной» у
-    всех), а неделя без пропуска воскресенья раздаст пары следующего дня.
-    Поэтому расхождение со словом — отказ, а не «верю числу»."""
+    """При расхождении даты и дня недели лист отклоняется, чтобы не перенести занятия на другой день."""
     rows = rows_of(fixture_csv)
     rows[date_rows(rows)[-1]][0] = cell
     with pytest.raises(SourceFormatChanged, match=match):
@@ -601,9 +572,7 @@ def test_date_that_contradicts_its_weekday_is_rejected(fixture_csv, cell, match)
 
 
 def test_empty_date_skeleton_far_ahead_is_cut_not_rejected(fixture_csv):
-    """Колледж вписывает каркас дат на недели
-    вперёд. Пустые даты за горизонтом — не опечатка, а будущее: их отрезаем,
-    а не роняем лист у всех."""
+    """Пустые даты после последней опубликованной недели допустимы и не попадают в расписание."""
     import csv
     import dataclasses
     import io
@@ -626,8 +595,7 @@ def test_empty_date_skeleton_far_ahead_is_cut_not_rejected(fixture_csv):
 
 
 def test_history_on_a_full_disk_leaves_no_truncated_copy(tmp_path, monkeypatch):
-    """Диск кончился посреди записи: в архиве не остаётся обрезанной копии под
-    окончательным именем — иначе повтор той же версии отсекался бы как дубль."""
+    """При нехватке места незавершённый архив не должен помешать повторной записи той же версии."""
     import resource
     import signal
     import subprocess

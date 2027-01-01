@@ -43,7 +43,7 @@ class FakeRefresher:
 
 @pytest.fixture(autouse=True)
 def today_inside_the_fixture(monkeypatch):
-    """Фикстура покрывает 02.09–12.09; «сегодня» для /healthz — вторник внутри."""
+    """Дата проверки /healthz попадает внутрь периода фикстуры (02.09–12.09)."""
     from whensclass.api import routes
     from whensclass.storage import snapshot_store
 
@@ -54,7 +54,7 @@ def today_inside_the_fixture(monkeypatch):
 @pytest.fixture(scope="module")
 def client(fixture_csv):
     snapshot = parse_csv(fixture_csv, "расписание групп 01.-05.09", FIXTURE)
-    # Строки дней служба берёт из Sheets API; здесь они выдуманы, но лист тот.
+    # Номера строк для ссылок в этом тесте заданы вручную.
     snapshot.places = {
         day: SheetPlace(gid="656498718", row=6 + 12 * i) for i, day in enumerate(snapshot.dates)
     }
@@ -76,8 +76,7 @@ def test_schedule_points_into_the_sheet(client):
 def test_meta_points_at_the_sheet_of_today(client, monkeypatch):
     from whensclass.api import routes
 
-    # Воскресенье 13.09 в фикстуру не попадает — берётся ближайший день, с того
-    # же листа: так проверяется запасной поиск ближайшего.
+    # Если нужной даты нет в таблице, ссылка должна вести к ближайшему дню на том же листе.
     monkeypatch.setattr(routes, "_today", lambda: dt.date(2026, 9, 13))
     body = client.get("/v1/meta").json()
     assert body["src_url"].endswith("#gid=656498718")
@@ -198,7 +197,7 @@ def test_health_reports_known_gaps_without_hiding_other_unread_days(fixture_csv,
 
 
 def test_health_is_503_when_stale_or_today_is_uncovered(fixture_csv, monkeypatch):
-    """/healthz отвечает по существу: stale и непокрытый учебный день — 503."""
+    """При статусе stale или отсутствии сегодняшнего учебного дня /healthz возвращает 503."""
     from whensclass.api import routes
 
     snapshot = parse_csv(fixture_csv, "расписание групп 01.-05.09", FIXTURE)
@@ -229,15 +228,14 @@ def test_health_is_503_when_stale_or_today_is_uncovered(fixture_csv, monkeypatch
     assert client.get("/healthz").status_code == 503
     monkeypatch.setattr(routes, "_today", lambda: dt.date(2026, 9, 13))
     assert client.get("/healthz").status_code == 200
-    # Лист кончился больше недели назад — каникулы: 200 с пометкой, а не 503
-    # все учебные дни лета.
+    # Если после конца листа прошло больше недели, возможны каникулы. Ожидается 200 с пометкой.
     monkeypatch.setattr(routes, "_today", lambda: dt.date(2026, 9, 21))
     holiday = client.get("/healthz")
     assert holiday.status_code == 200 and "каникулы" in holiday.json()["note"]
 
 
 def test_empty_store_answers_503(fixture_csv):
-    """Пока таблица не разобрана, сервис честно говорит, что данных нет."""
+    """До первого успешного разбора расписание недоступно."""
     app = FastAPI()
     app.include_router(router)
     app.state.store = FakeStore(None)
@@ -248,18 +246,14 @@ def test_empty_store_answers_503(fixture_csv):
 
 
 def test_user_agent_is_ascii():
-    """Заголовки HTTP кириллицу не переносят — живой запрос с ней падает."""
+    """User-Agent должен кодироваться в Latin-1."""
     from whensclass.config import settings
 
     settings.user_agent.encode("latin-1")
 
 
 def test_release_url_is_https(client, monkeypatch):
-    """Ссылка на сборку уходит наружу и живёт в чатах: только https.
-
-    Служба не верит заголовкам от nginx (иначе в журнал попадал бы адрес
-    телефона), поэтому сама она видит http.
-    """
+    """Ссылка на APK должна использовать HTTPS, даже если служба за nginx получает HTTP."""
     from whensclass.api import routes
 
     monkeypatch.setattr(routes, "latest_release", lambda _, channel="main": {
@@ -273,7 +267,7 @@ def test_release_url_is_https(client, monkeypatch):
 
 
 def test_tested_channel_has_its_own_release(client, monkeypatch):
-    """Tested-сборка спрашивает свой канал; основное приложение его не видит."""
+    """Обновления tested доступны только в своём канале."""
     from whensclass.api import routes
 
     asked = []
@@ -307,8 +301,7 @@ def test_seen_teacher_expires_with_no_new_snapshot(tmp_path, monkeypatch):
 
 
 def test_teacher_without_lessons_this_sheet_is_not_gone(tmp_path, fixture_csv):
-    """Преподаватель, у которого в новом листе нет пар, — «пар нет», а не 404 и
-    «вас больше нет в таблице»."""
+    """Известный преподаватель без пар остаётся в списке с пустым расписанием."""
     import dataclasses
 
     from whensclass.storage.snapshot_store import SnapshotStore
@@ -339,15 +332,14 @@ def test_teacher_without_lessons_this_sheet_is_not_gone(tmp_path, fixture_csv):
 
 
 def test_schedule_is_revalidated_every_time(client):
-    """Хранить можно, отдавать без сверки ETag — нет: с max-age телефон отдаёт
-    кэш как свежий."""
+    """Перед повторным использованием кэша клиент должен проверить ETag."""
     response = client.get("/v1/schedule/isp-924-2?from=2026-09-07&days=3")
     assert "no-cache" in response.headers["cache-control"]
     assert "max-age" not in response.headers["cache-control"]
 
 
 def test_autodocs_are_not_served():
-    """/docs и /openapi.json наружу не отдаются — службе они ни к чему."""
+    """Публичные маршруты документации FastAPI отключены."""
     from whensclass.main import app as real_app
 
     client = TestClient(real_app)  # без with: служба не стартует, нужны только маршруты
@@ -362,10 +354,7 @@ def test_watchdogs_may_use_head(client):
 
 
 def test_known_teacher_without_lessons_gets_free_days_but_fixed_typo_gets_404(fixture_csv):
-    """Знакомый преподаватель без пар в листе (отпуск) — «пар нет», не 404.
-    Но если колледж исправил опечатку в его имени и тот же человек с парами
-    стоит под другим id, пустые дни 60 дней говорили бы «пар нет»: тогда 404,
-    и приложение предложит выбрать заново."""
+    """У известного преподавателя без занятий дни пусты. Совпадения фамилии и инициалов недостаточно для старого ID."""
     snapshot = parse_csv(fixture_csv, "расписание групп 01.-05.09", FIXTURE)
     app = FastAPI()
     app.include_router(router)
@@ -385,8 +374,7 @@ def test_known_teacher_without_lessons_gets_free_days_but_fixed_typo_gets_404(fi
 
 
 def test_health_is_503_when_today_is_only_a_skeleton(fixture_csv):
-    """Дата сегодня в листе есть (каркас вписан
-    заранее), а пар почти ни у кого — это не «здоров», хотя статус ok."""
+    """Наличия даты в таблице недостаточно, если почти ни у одной группы нет пар."""
     snapshot = parse_csv(fixture_csv, "расписание групп 01.-05.09", FIXTURE)
     today = dt.date(2026, 9, 8)
     keep = snapshot.groups[0].id
@@ -403,8 +391,7 @@ def test_health_is_503_when_today_is_only_a_skeleton(fixture_csv):
 
 
 def test_cancelled_lesson_carries_x_and_c(client, fixture_csv):
-    """Признаки отмены и причины в JSON: без них отменённые пары у всех придут
-    как обычные."""
+    """JSON должен сохранять признак и причину отмены."""
     snapshot = parse_csv(fixture_csv, "расписание групп 01.-05.09", FIXTURE)
     gid, day, lesson = next(
         (gid, day, x)
@@ -419,8 +406,7 @@ def test_cancelled_lesson_carries_x_and_c(client, fixture_csv):
 
 
 def test_routes_cut_the_unpublished_tail_by_today(monkeypatch):
-    """Маршруты передают today: без него недописанная неделя снова выйдет «пар
-    нет», а не «ещё не опубликовано»."""
+    """Параметр today позволяет отличить недописанную неделю от дней без пар."""
     from whensclass.api import routes
     from whensclass.domain.models import GroupRef, Lesson, Snapshot
 
@@ -482,8 +468,8 @@ def test_failed_write_after_fallback_keeps_the_previous_snapshot(tmp_path, fixtu
 
 
 def test_build_below_the_minimum_is_told_to_update(client, monkeypatch):
-    """Сборка ниже min_build — 426 на расписание; /v1/app отвечает, по нему и
-    обновляются; без заголовка (прежние сборки, сайт) — как всегда."""
+    """Старая сборка получает 426 для расписания, но может запросить обновление через /v1/app.
+    Для клиентов без заголовка ограничение не применяется."""
     from whensclass.api import routes
     from whensclass.config import settings
 
@@ -525,8 +511,7 @@ def test_rooms_on_a_sunday_are_for_the_next_day_in_the_sheet(client, monkeypatch
 
 
 def test_rooms_tell_how_many_groups_do_not_have_the_day_yet(fixture_csv, monkeypatch):
-    """Следующую неделю колледж выложил больше чем половине групп, но не всем:
-    их кабинеты не учтены, и ответ говорит, скольких групп это касается."""
+    """Ответ о кабинетах сообщает, у скольких групп ещё нет расписания на нужную дату."""
     from whensclass.api import routes
 
     monkeypatch.setattr(routes, "_today", lambda: dt.date(2026, 9, 3))

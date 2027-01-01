@@ -1,30 +1,21 @@
-/*
-  Цвета те же, что в приложении (Theme.kt): серый лист, белые карточки,
-  красный колледжа; тёмная тема на чистом чёрном. Без color-mix и flex gap:
-  их нет в старых Safari, а сайт должен открываться и там.
-
-  Стили — несколькими файлами, и порядок подключения (index.html, 404.html) —
-  порядок каскада: app.css — цвета, общее, шапка, вкладки; content.css —
-  содержимое и кнопки; days.css — плашки и дни; screens.css — списки,
-  настройки, приветствие, окна; rooms.css — пересдачи и аудитории; glass.css —
-  стекло; vice.css — «Vice» (закат); motion.css — движение.
-*/
+/* За основу взята палитра приложения (Theme.kt).
+   Порядок подключения в index.html и 404.html определяет каскад стилей.
+   Для совместимости со старыми Safari базовая разметка обходится без color-mix и flex gap. */
 :root {
   --bg: #f1f2f4;
   --fg: #15171a;
   --surface: #fff;
   --surface-variant: #e7e8ea;
   --muted: #5e6266;
-  /* Красный колледжа чуть темнее, чем в приложении (#d60403): на розовом
-     «сегодня» и серых кнопках иначе 4,2:1 при нужных 4,5. */
+  /* Красный темнее, чем в приложении (#d60403). Иначе контраст на розовом и сером фоне всего 4,2:1 при минимуме 4,5:1. */
   --primary: #c20302;
   --on-primary: #fff;
   --today-bg: rgba(194, 3, 2, 0.12);
   --now-bg: rgba(194, 3, 2, 0.07);
-  /* Значок группы с этой парой и строка пары только у других групп. */
+  /* Отдельные фоны для значка группы и для пары, которая есть только у других групп. */
   --mark-bg: rgba(194, 3, 2, 0.12);
   --foreign-bg: rgba(0, 0, 0, 0.05);
-  /* Не плотнее: красный текст выбранного чипа на нём — 4,7:1 (не меньше 4,5). */
+  /* При непрозрачности 10 % контраст красного текста на выбранном чипе составляет 4,7:1 при минимуме 4,5:1. */
   --selected-bg: rgba(194, 3, 2, 0.10);
   /* Чип «День»/«Пара»: secondaryContainer и outlineVariant приложения. */
   --chip-bg: #fadadb;
@@ -40,7 +31,7 @@
   --shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
   /* Скругление полей, чипов и мелких карточек — одно на весь сайт. */
   --radius: 14px;
-  /* Кривая движения: к ней же приводятся анимации из motion.css. */
+  /* Общая кривая для переходов и анимаций из motion.css. */
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   color-scheme: light;
 }
@@ -106,11 +97,9 @@
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
-  /* Фокус с клавиатуры не прячется под липкой шапкой: её высоту с полоской
-     и плашками меряет render.js. */
+  /* render.js измеряет высоту шапки с плашками и днями, чтобы она не закрывала элемент в фокусе. */
   scroll-padding-top: calc(var(--covered, 166px) + 14px);
-  /* Место под полосу прокрутки — всегда: окно запрещает прокрутку страницы,
-     и без запаса полоса пропадала бы, а страница съезжала вбок. */
+  /* При открытии диалога полоса прокрутки исчезает. Запас места предотвращает сдвиг страницы. */
   scrollbar-gutter: stable;
 }
 
@@ -122,7 +111,7 @@ body {
   -webkit-tap-highlight-color: transparent;
   padding-left: env(safe-area-inset-left);
   padding-right: env(safe-area-inset-right);
-  /* Экран въезжает сбоку — без полосы прокрутки на время въезда. */
+  /* Во время перехода между экранами горизонтальная прокрутка не нужна. */
   overflow-x: hidden;
 }
 
@@ -148,14 +137,14 @@ a:hover { text-decoration: underline; }
 :focus:not(:focus-visible) { outline: none; }
 :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 
-/* Внутри карточек рамка фокуса — внутрь: снаружи её срезает край карточки. */
+/* Внешнюю рамку фокуса обрезает край карточки. */
 .list-row:focus-visible, .pin-open:focus-visible, .pin-star:focus-visible,
 .role-row:focus-visible, .tab:focus-visible, .segment:focus-visible { outline-offset: -3px; }
 
 /* Ссылка в тексте — не только цветом (WCAG 1.4.1). */
 p a, .point a { text-decoration: underline; }
 
-/* Для чтеца экрана: объявления без места на экране. */
+/* Объявления для экранного диктора не занимают места в разметке. */
 .sr-only {
   position: absolute;
   width: 1px;
@@ -182,18 +171,18 @@ p a, .point a { text-decoration: underline; }
   max-width: 640px;
   margin: 0 auto;
   min-height: 100vh;
-  /* На iOS 100vh выше видимой части; где понимают dvh — по видимой. */
+  /* В iOS при видимых панелях браузера 100vh может превышать высоту окна. */
   min-height: 100dvh;
 }
 
 /* ——— шапка ——— */
 
-/* Карточка сайта: день, плашка, список, настройки — фон и скругление одни на всех. */
+/* Общие фон и скругление карточек. */
 .plate, .day, .list-card, .card {
   background: var(--surface);
   border-radius: 20px;
 }
-/* Рамка — у всех, кроме списка: там строки разделены линейками. */
+/* В списке строки уже разделены линиями. */
 .plate, .day, .card {
   border: 1px solid var(--divider);
 }
@@ -270,14 +259,13 @@ p a, .point a { text-decoration: underline; }
 
 .icon.spin svg {
   animation: spin 0.45s linear infinite;
-  /* Экран перестраивается посреди оборота — новый значок продолжает с той же фазы. */
+  /* При перерисовке значок продолжает вращаться с прежней позиции. */
   animation-delay: var(--spin-shift, 0ms);
 }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* «Уменьшить движение» — ⟳ стоит: что идёт работа, видно по неактивной кнопке,
-   итог — галочкой или крестиком. */
+/* При отключённой анимации загрузку обозначает неактивная кнопка, результат — галочка или крестик. */
 @media (prefers-reduced-motion: reduce) {
   .icon.spin svg { animation: none; }
 }
@@ -286,9 +274,8 @@ p a, .point a { text-decoration: underline; }
 
 .tabs { display: flex; }
 
-/* Полоска дней недели под вкладками (ui/week.js), шириной с телефонную: на широком
-   окне вровень с карточками её рамка сливалась с их рамкой. Общая подложка, выделение —
-   одна плашка, которая переезжает (--i — номер дня). */
+/* Ограничение ширины отделяет рамку календаря от краёв карточек на широком экране.
+   ui/week.js задаёт индекс выбранного дня в --i для общей плашки. */
 .week-strip {
   position: -webkit-sticky;
   position: sticky;
@@ -297,22 +284,21 @@ p a, .point a { text-decoration: underline; }
   display: flex;
   width: calc(100% - 24px);
   max-width: 420px;
-  /* Над полоской 6 (под рядом вкладок у того свои 8). */
+  /* К верхнему отступу добавляются 8 px от ряда вкладок. */
   margin: 6px auto 8px;
   padding: 4px;
   border-radius: var(--radius);
   background: var(--surface);
-  /* Поля полоски — фоном страницы: дни не просвечивают по краям, когда едут под ней. */
+  /* Фон по краям скрывает карточки при прокрутке. */
   box-shadow: 0 0 0 6px var(--bg);
 }
 
-/* Шире полоски по бокам едут карточки: кольцо цвета фона вырезало бы из них кусок. */
+/* На широком экране карточки выступают за края календаря, поэтому широкой тени здесь быть не должно. */
 @media (min-width: 445px) {
   .week-strip { box-shadow: 0 0 0 1px var(--divider); }
 }
 
-/* Дни недели — своим рядом: при смене недели новый въезжает, прежний уезжает
-   (motion.css), края полоски их обрезают. */
+/* При смене недели оба ряда дней остаются в пределах календаря (motion.css). */
 .week-strip { overflow: hidden; }
 .week-frame { position: relative; display: flex; flex: 1; min-width: 0; }
 .week-days {
@@ -398,11 +384,10 @@ p a, .point a { text-decoration: underline; }
   position: relative;
 }
 
-/* Подписи тесно и в 10 px (fitLabels) — поля вкладки уже. */
+/* Если подпись не помещается даже при 10 px, fitLabels убирает боковые отступы. */
 .tab.fit-tight { padding-left: 0; padding-right: 0; }
 
-/* Многоточие — у подписи, а не у кнопки: полоска под вкладкой переезжает к
-   соседней и не должна обрезаться её краем. */
+/* Обрезается только текст подписи, чтобы не мешать движению индикатора между вкладками. */
 .tab-label {
   display: block;
   white-space: nowrap;
@@ -424,8 +409,7 @@ p a, .point a { text-decoration: underline; }
 .tab.on::after {
   transform: none;
 }
-/* Шире колонки подчёркивание упиралось в пустоту: край растворяется. На телефоне
-   оно идёт до края экрана и остаётся резким. */
+/* На широком экране подчёркивание плавно исчезает у края колонки. */
 @media (min-width: 641px) {
   .tabs .tab:first-child::after { background: linear-gradient(to right, transparent, var(--primary) 96px); }
   .tabs .tab:last-child::after { background: linear-gradient(to left, transparent, var(--primary) 96px); }
@@ -443,11 +427,10 @@ p a, .point a { text-decoration: underline; }
   background: var(--bg);
 }
 
-/* Зазор — частью ряда: в пустом проезжали бы карточки. */
+/* Внутренний отступ закрывает карточки в зазоре под вкладками. */
 .screen > .tabs.float { padding-bottom: 8px; }
 
-/* Над полоской ещё 6 — тоже фоном: кольцо полоски по углам закруглено, и в углах
-   проглядывал край проезжающей карточки. Рисуется ниже ряда, высоту не меняет. */
+/* Дополнительный фон скрывает края карточек в скруглённых углах календаря, сохраняя высоту ряда. */
 :root:not([data-glass]) .screen > .tabs.float::after {
   content: "";
   position: absolute;
@@ -482,7 +465,7 @@ p a, .point a { text-decoration: underline; }
   visibility: hidden;
 }
 
-/* Только при листании: перестроенный экран встаёт сразу, без наезда полоски. */
+/* При перерисовке экрана ряд занимает своё место сразу. Анимация нужна только при прокрутке. */
 .row-moving > .week-strip,
 .row-moving > .tabs.float { transition: top 0.2s ease; }
 .row-moving.row-hidden > .tabs.float { transition: top 0.2s ease, visibility 0s 0.2s; }

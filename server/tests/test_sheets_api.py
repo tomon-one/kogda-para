@@ -1,6 +1,4 @@
-"""Ключ Sheets API и список листов: тревога о мёртвом ключе, ключ не попадает
-в журнал и тревогу, прежний список при сбое API, слежка за книгой.
-"""
+"""Получение списка листов, проверка ключа Sheets API и обработка ошибок без записи ключа в журнал."""
 
 import datetime as dt
 
@@ -77,9 +75,7 @@ def _google_says(code: int, url: str = "https://sheets.googleapis.com/v4/spreads
 
 
 def test_network_trouble_is_not_blamed_on_the_key(monkeypatch, sent):
-    """Полчаса без связи с Google — не тревога «Проверить ключ»: отказ ключа —
-    только ответ Google о ключе или квоте. Когда ключ снова работает, об этом
-    говорится."""
+    """Сетевой сбой не говорит о состоянии ключа. Для предупреждения нужен ответ Google о ключе или квоте."""
     import httpx
 
     monkeypatch.setattr(sheet_index.settings, "sheets_api_key", "ключ")
@@ -106,8 +102,7 @@ def test_network_trouble_is_not_blamed_on_the_key(monkeypatch, sent):
 
 
 def test_google_busy_on_the_sheet_list_is_a_network_blip(monkeypatch):
-    """429 и 5xx от Sheets API на списке листов — как у выгрузки листа: сеть
-    с полчаса льготы, а не «не нашёл лист» со сбоем у всех сразу."""
+    """Ответы 429 и 5xx при чтении списка листов считаются сетевыми ошибками с получасовой отсрочкой."""
     import httpx
 
     monkeypatch.setattr(sheet_index.settings, "sheets_api_key", "ключ")
@@ -159,8 +154,7 @@ SECRET = "AIzaSyD-секретный-ключ"
 
 
 def test_key_never_reaches_alert_or_log(monkeypatch, sent, caplog):
-    """Исключение httpx несёт полный адрес вместе с ?key=…: подсовываем
-    исключение именно с ключом."""
+    """Тестовое исключение httpx должно содержать полный адрес с ключом."""
     monkeypatch.setattr(sheet_index.settings, "sheets_api_key", SECRET)
     monkeypatch.setattr(sheet_index, "_api_failures", 0)
 
@@ -179,9 +173,7 @@ def test_key_never_reaches_alert_or_log(monkeypatch, sent, caplog):
 
 
 def test_google_busy_without_a_previous_list_does_not_carry_the_key(monkeypatch, google):
-    """429 на список листов без прежнего списка уходит наверх как есть — его
-    печатают заход, слежка за книгой и канарейка. Ключ из адреса туда не
-    попадает, а тип и код ответа остаются: по ним решают, сеть это или ключ."""
+    """При ответе 429 без кэша сохраняются тип ошибки и код ответа. Ключ из URL не должен попасть в сообщение."""
     import httpx
 
     key = "AIzaSyD-ключ-в-адресе"
@@ -196,8 +188,7 @@ def test_google_busy_without_a_previous_list_does_not_carry_the_key(monkeypatch,
 
 
 def test_key_in_unexpected_error_does_not_leak(tmp_path, sheet, sent, monkeypatch, caplog):
-    """То же для «служба споткнулась»: текст исключения идёт в err, тревогу и
-    журнал."""
+    """Текст исключения может попасть в err, уведомление и журнал."""
     store = SnapshotStore(tmp_path)
     r = Refresher(store, tmp_path)
 
@@ -215,8 +206,7 @@ def test_key_in_unexpected_error_does_not_leak(tmp_path, sheet, sent, monkeypatc
 
 
 def _list():
-    """list_sheets при сбое API без прежнего списка бросает «не найден», а при
-    обрыве сети — саму сетевую ошибку."""
+    """Без сохранённого списка ошибка API и обрыв соединения должны различаться."""
     import httpx
 
     try:
@@ -226,8 +216,7 @@ def _list():
 
 
 def test_failed_api_keeps_the_last_list_and_there_is_no_xlsx(monkeypatch, sent):
-    """При сбое API — прежний список от API, если он свежий, иначе «не найден»;
-    книгу в xlsx не качаем: gid она не даёт."""
+    """При сбое API подходит только свежий список листов. В файле XLSX нет нужных gid."""
     from whensclass.sources.gsheets import SheetInfo
 
     monkeypatch.setattr(sheet_index.settings, "sheets_api_key", "ключ")
@@ -252,8 +241,7 @@ def test_failed_api_keeps_the_last_list_and_there_is_no_xlsx(monkeypatch, sent):
 
 
 def test_new_group_sheet_rejected_by_search_is_looked_at_again(tmp_path, monkeypatch):
-    """Лист «групп», заведённый пустым, поиск отвергает, а заполненный позже
-    слежка перепроверяет, а не ждёт ночи."""
+    """Изначально пустой лист групп проверяется повторно до ночного поиска."""
     from whensclass.sources.gsheets import SheetInfo
 
     monkeypatch.setattr(settings, "sheets_api_key", "ключ")
@@ -277,8 +265,7 @@ def test_new_group_sheet_rejected_by_search_is_looked_at_again(tmp_path, monkeyp
 
 
 def test_watch_baseline_survives_restart(tmp_path, monkeypatch):
-    """Лист, заведённый, пока служба перезапускалась, — новый для первого
-    взгляда после запуска: базовая линия на диске."""
+    """Сохранённый список позволяет обнаружить лист, добавленный во время перезапуска службы."""
     from whensclass.sources.gsheets import SheetInfo
 
     monkeypatch.setattr(settings, "sheets_api_key", "ключ")
@@ -295,8 +282,7 @@ def test_watch_baseline_survives_restart(tmp_path, monkeypatch):
 
 
 def test_rejected_group_sheet_is_retried_after_six_hours_and_after_restart(tmp_path, monkeypatch):
-    """Пустой лист «групп», заполненный позже шести часов, — не до ночи:
-    дальше перепроверка реже, и перезапуск её не теряет."""
+    """Через шесть часов пустой лист проверяется реже. Перезапуск сохраняет очередь."""
     from whensclass.sources.gsheets import SheetInfo
 
     monkeypatch.setattr(settings, "sheets_api_key", "ключ")

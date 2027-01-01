@@ -42,7 +42,7 @@ function share() {
   var text = '«Когда пара?» — расписание НГОК';
   var canSend = typeof navigator.share === 'function';
   var send = canSend ? h('button', { type: 'button', class: 'primary-button', onclick: function () {
-    navigator.share({ title: 'Когда пара?', text: text, url: SITE }).then(closeDialog, function () { /* передумали */ });
+    navigator.share({ title: 'Когда пара?', text: text, url: SITE }).then(closeDialog, function () { /* диалог отменён или отправка не удалась */ });
   } }, 'Отправить') : null;
   var copy = h('button', { type: 'button', class: canSend ? 'text-button' : 'primary-button', onclick: function () {
     copyText(SITE).then(function (ok) { snackbar(ok ? 'Скопировано' : 'Скопировать не вышло'); });
@@ -55,7 +55,7 @@ function share() {
   ), [], { close: true, cls: 'share-dialog' });
 }
 
-/** Таблица сокращений: своё название предмета — этому браузеру. */
+/** Пользовательские сокращения предметов хранятся в текущем браузере. */
 function openSubjects(app) {
   var own = app.chosen();
   var custom = app.subjectShorts();
@@ -192,9 +192,8 @@ function scheduleSettings(app) {
   var link = sheetLink(app.saved(), app.now().date, app.server().src_url);
   return h('div', { class: 'schedule-settings' },
     section('Исходная таблица', [
-      // Дня нет в ответе (воскресенье, каникулы) — ссылка ведёт на ближайший
-      // следующий; у преподавателя — колонка группы первой пары, без пар —
-      // только строка дня (sheetLink).
+      // При отсутствии даты sheetLink ищет следующий день.
+      // Для преподавателя используется колонка первой пары, а в день без пар — только строка дня.
       h('p', null, 'Сайт проверяет расписание при открытии, а с 06:00 до полуночи по Новосибирску — ещё и по графику сервера, пока расписание на экране.'),
       link ? actionLink('Открыть таблицу колледжа', link, 'natural-action')
         : actionButton('Открыть таблицу колледжа', function () { snackbar('Адрес таблицы ещё не получен от сервера'); }, 'natural-action'),

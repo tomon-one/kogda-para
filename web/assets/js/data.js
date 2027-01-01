@@ -1,5 +1,4 @@
-// Данные: списки групп и преподавателей, чужое расписание и обновление
-// своего — с крутилкой ⟳, галочкой и строкой о неудаче.
+// Загрузка списков и расписаний, повторные запросы и индикация ошибок.
 
 import * as repo from './repo.js';
 import * as store from './store.js';
@@ -10,21 +9,16 @@ import { assessment, isDate } from './time.js';
 import { state, app, routeNeedsLists } from './state.js';
 import { renderSoon, redrawChecked, redrawRefresh } from './render.js';
 
-/**
- * Свежие списки — не при каждом заходе: группа, открывшая ссылку разом с
- * общего адреса, упрётся в 429 на экране выбора.
- */
+/** Кэш снижает риск HTTP 429, когда несколько студентов открывают сайт с одного IP. */
 var LISTS_FRESH_MS = 12 * 3600 * 1000;
 var listsLoading = false;
 
-// Сеть может вернуться раньше, чем оборвётся прежний запрос. Несколько
-// обновлений за это время дают один повтор, только если раздел ещё открыт.
+// Если сеть вернулась до завершения запроса, открытому разделу достаточно одного повтора.
 var sectionRefresh = 0;
 
 /**
- * Списки групп и преподавателей: сохранённые — сразу; за свежими — если
- * сохранённых нет, им больше полусуток или просят явно. null — крутилка,
- * [] — не загрузился.
+ * Списки из кэша видны сразу. Запрос нужен без кэша, через 12 часов или при ручном обновлении.
+ * Пока данных нет, null означает загрузку, а [] — отсутствие результатов.
  */
 export function loadLists(force) {
   var cachedGroups = repo.cachedGroups();
@@ -55,22 +49,22 @@ export function loadLists(force) {
   });
 }
 
-/** Лист пересдач меняется редко, служба смотрит его раз в час. */
+/** Графики пересдач и экзаменов меняются реже, чем расписание. */
 var RETAKES_FRESH_MS = 30 * 60 * 1000;
-/** Занятость кабинетов меняется вместе с расписанием: не старше пяти минут. */
+/** Занятость аудиторий зависит от расписания, поэтому кэш действует пять минут. */
 var ROOMS_FRESH_MS = 5 * 60 * 1000;
-/** Не загрузилось — сама пробует снова не чаще этого: связь могла вернуться. */
+/** После ошибки автоматические проверки ограничены по частоте. */
 var RETRY_MS = 2 * 60 * 1000;
 
-/** «Повторить» отказывает не мгновенно: без крутилки кажется, что нажатие не дошло. */
+/** При быстром отказе индикатор подтверждает нажатие «Повторить». */
 var RETRY_SHOWN_MS = 600;
 
-/** Почему раздел не загрузился — для текста: сервер ответил ошибкой — дело не в интернете. */
+/** Текст ошибки различает сбой сети и ответ сервера. */
 function failedBy(error) { return error instanceof api.NetError ? 'net' : 'server'; }
 
 var sections = {};
 
-/** Оба графика нужны даже на главной для названия вкладки. */
+/** На главной странице название вкладки зависит от обоих графиков. */
 function validSection(body, name, date) {
   if (!body) return false;
   if (date) return body.date === date && Array.isArray(body.buildings);
@@ -83,7 +77,7 @@ function validSection(body, name, date) {
   });
 }
 
-/** У каждого графика и дня аудиторий свой срок свежести и причина сбоя. */
+/** Время обновления и причина ошибки хранятся отдельно для каждого графика и дня в «Аудиториях». */
 function loadSection(name, force, date) {
   var key = date ? 'rooms:' + date : name;
   var target = date ? state.rooms : state;
@@ -109,7 +103,7 @@ function loadSection(name, force, date) {
       if (app.route.kind === 'rooms') renderSoon();
       return;
     }
-    // Вне аттестации графики меняют только вкладку.
+    // Вне раздела аттестации обновление графиков влияет только на вкладку.
     var session = assessment(state.exams, state.retakes, app.now().date);
     var shown = state.assessment;
     if (app.route.kind === 'exams' || app.route.kind === 'retakes' || !shown ||
@@ -147,7 +141,7 @@ function roomDay() {
   return (state.roomsUi && state.roomsUi.date) || app.now().date;
 }
 
-/** После восстановления связи не выдерживаем паузу в открытом разделе. */
+/** При восстановлении связи открытый раздел можно обновить до истечения задержки. */
 export function refreshOpenSection(force) {
   sectionRefresh++;
   var route = app.route;
@@ -163,18 +157,17 @@ export function refreshOpenSection(force) {
 
 var otherTicket = 0;
 
-/** Чужое расписание открыто снова — не старше этого, иначе перезапросить. */
+/** Срок кэша при повторном открытии расписания другой группы или преподавателя. */
 var OTHER_FRESH_MS = 5 * 60 * 1000;
 
 export function loadOther(kind, id, force) {
   var other = state.other;
-  // Тот же и свежий или уже грузится — не качать.
+  // Повторный запрос не нужен, пока первый выполняется или его результат ещё актуален.
   if (other && other.kind === kind && other.id === id &&
     (other.pending || (!force && !other.failed && Date.now() - (other.at || 0) < OTHER_FRESH_MS))) return;
-  // Перезапрос того же — прежнее остаётся на экране, пока не придёт новое, и
-  // остаётся, если не пришло: без связи оно лучше пустоты.
+  // При обновлении и временном сбое на экране остаётся сохранённое расписание.
   var prev = other && other.kind === kind && other.id === id && other.schedule ? other : null;
-  // Номер запроса: поздний ответ прежнего не затирает свежий.
+  // Номер запроса защищает от запоздалых ответов.
   var ticket = ++otherTicket;
   var refreshAtStart = sectionRefresh;
   state.other = { kind: kind, id: id, loading: !prev, pending: true, schedule: prev && prev.schedule, at: prev && prev.at, ticket: ticket };
@@ -204,7 +197,7 @@ function failText(result) {
   if (error instanceof api.HttpError) {
     if (error.status === 429) return 'Сервер занят, попробуйте через минуту';
     if (error.status === 404) {
-      // Первый час после пропажи код ответа выглядел бы поломкой (refreshFailure в приложении).
+      // В первый час после HTTP 404 запись ещё может вернуться в таблицу (refreshFailure в Messages.kt).
       return repo.isTeacher() ? 'Вас не нашлось в таблице. Не вернётся за час — выберите себя заново'
         : 'Группы не нашлось в таблице. Не вернётся за час — выберите её заново';
     }
@@ -212,7 +205,7 @@ function failText(result) {
       return 'Сервер сейчас не отдаёт это расписание, на экране прежнее. ' +
         'Не пройдёт за час — напишите автору в Telegram: @toomonn';
     }
-    // Число людям ни о чём: 5xx — сбой самого сервера, не интернета (App.kt).
+    // Для остальных ошибок 5xx есть общая подсказка о сбое сервера (Messages.kt).
     if (error.status >= 500 && error.status < 600) {
       return 'Не удалось обновить: сбой на сервере, на экране прежнее. Повторите позже';
     }
@@ -226,8 +219,8 @@ function failText(result) {
 }
 
 /**
- * Своё пришло, другие группы — не все. Про прежние пары — только если они
- * есть: у только что добавленной группы их нет (partialText в App.kt).
+ * У недавно добавленной группы может не быть сохранённых пар.
+ * Сообщение о прежнем расписании подходит только для групп со снимком (partialText в Messages.kt).
  */
 function partialText(missed, fresh) {
   var one = missed.length === 1;
@@ -247,7 +240,7 @@ function partialText(missed, fresh) {
 var flashTimer = null;
 var retryTimer = null;
 
-/** Не удалось — ещё раз через минуту: одна неудача ещё не «сервер не отвечает». */
+/** Единичный сбой запускает повтор через минуту без предупреждения «сервер не отвечает». */
 function retrySoon() {
   if (retryTimer) return;
   retryTimer = setTimeout(function () {
@@ -256,20 +249,19 @@ function retrySoon() {
   }, 60000);
 }
 
-/** Сказать чтецу экрана — через живую область вне перестраиваемого экрана. */
+/** Область объявлений экранного диктора сохраняется при перерисовке экрана. */
 function announce(text) {
   var live = document.getElementById('live');
   if (!live) return;
   live.textContent = '';
   setTimeout(function () { live.textContent = text; }, 50);
 }
-/** Оборот ⟳; тот же, что в app.css. */
+/** Длительность оборота индикатора должна совпадать с app.css. */
 var SPIN_MS = 450;
 
 /**
- * Обновить своё расписание. `manual` — нажали ⟳: тогда неудача — плашкой, и
- * заодно перечитывается открытое чужое расписание. ⟳ крутится и даёт галочку
- * только от нажатия и выбора группы (`spin`). Автоматические проверки идут молча.
+ * При ручном обновлении (manual) заново загружается и открытый раздел, а ошибки видны в сообщении.
+ * При выборе группы spin включает индикатор без ручного запроса. Фоновые проверки идут без анимации.
  */
 export function refresh(force, manual, spin) {
   if (!repo.chosen()) return;
@@ -287,15 +279,14 @@ export function refresh(force, manual, spin) {
   repo.refresh(force, renderSoon).then(function (result) {
     // Сервер мог вернуть новый id преподавателя или добавленной группы.
     if (app.pushBehind()) app.syncPush(true);
-    // Крестик — у любой неудачи и снимается любой удачей: иначе автообновление
-    // без сети зажгло бы галочку.
+    // Фоновый сбой тоже меняет индикатор. Иначе при потере сети могла бы остаться галочка.
     if (result.kind === 'failed') {
       state.refreshFailed = true;
       retrySoon();
     } else if (result.kind !== 'nogroup') {
       state.refreshFailed = false;
     }
-    // Другие группы не все: крестик с их именами и повтор через минуту.
+    // Для пропущенных групп сохраняются названия и назначается повтор через минуту.
     state.partial = result.kind === 'partial' ? result.missed : null;
     if (state.partial) retrySoon();
     else if (result.kind === 'updated' || result.kind === 'fresh') {
@@ -306,7 +297,7 @@ export function refresh(force, manual, spin) {
       snackbar(failText(result));
     }
     state.refreshing = repo.isRefreshing();
-    // Видимый оборот кончается с последним заходом, чьим бы он ни был.
+    // Индикатор останавливается после завершения всех запросов обновления.
     if (result.kind === 'fresh' && !wasBroken && !repo.serverBroken() && !state.flash && app.route.screen === 'main') {
       redrawChecked();
       loadExams(false);
@@ -315,7 +306,7 @@ export function refresh(force, manual, spin) {
     } else renderSoon();
     if (state.refreshing || !state.spinning) return;
     state.spinning = false;
-    // Хотя бы один целый оборот: замерший на полповороте выглядит зависшим.
+    // При быстром ответе индикатор всё равно завершает полный оборот.
     state.spinningDown = true;
     var turns = Math.max(1, Math.ceil((Date.now() - state.spinStart) / SPIN_MS));
     setTimeout(function () {

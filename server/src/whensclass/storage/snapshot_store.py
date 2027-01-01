@@ -1,8 +1,7 @@
-"""Хранение разобранного расписания.
+"""Хранение расписания в памяти и на диске.
 
-Держим снимок в памяти и его копию на диске: после перезапуска сервиса
-телефоны не должны остаться без расписания, пока не отработает первый обход
-таблицы. Предыдущая копия хранится рядом — на случай отката.
+После перезапуска служба может отвечать до первого обновления. Рядом с текущим
+снимком остаётся предыдущий для восстановления.
 """
 
 from __future__ import annotations
@@ -21,10 +20,9 @@ from .atomic import write_json
 log = logging.getLogger(__name__)
 
 
-# Сколько помнить преподавателя, у которого пропали пары. Преподаватель в
-# отпуске или без часов на этой неделе — не «исчезнувший»: на 404 приложение
-# скажет «Вас больше нет в таблице, выберите заново», хотя и в списке для
-# перевыбора его нет. Через два месяца без единой пары — уже 404.
+# У преподавателя в отпуске или без часов на этой неделе может не быть занятий
+# в текущем листе. Прежнее имя позволяет вернуть пустые дни. После истечения
+# срока хранения запрос по отсутствующему id получает 404.
 SEEN_KEEP_DAYS = 60
 
 
@@ -35,7 +33,7 @@ class SnapshotStore:
         self.seen_path = state_dir / "teachers_seen.json"
         self._seen: dict[str, dict] | None = None
         self._writer = threading.Lock()
-        self._lock = threading.RLock()  # read_view вызывает teachers под тем же замком
+        self._lock = threading.RLock()  # read_view вызывает teachers под той же блокировкой
         self._snapshot: Snapshot | None = None
         self._generated: dt.datetime | None = None
         self._teachers: TeacherIndex | None = None
@@ -57,10 +55,9 @@ class SnapshotStore:
 
     @property
     def teachers(self) -> TeacherIndex | None:
-        """Расписание преподавателей — перевёрнутый снимок, считается один раз."""
+        """Индекс преподавателей строится один раз для каждого снимка."""
         with self._lock:
-            # Под замком: иначе поток запроса, строящий индекс по прежнему
-            # снимку, запишет его поверх индекса нового снимка из put.
+            # Без блокировки запрос к прежнему снимку может перезаписать новый индекс из put.
             if self._snapshot is None:
                 return None
             if self._teachers is None:
@@ -123,10 +120,10 @@ class SnapshotStore:
         self._seen = {k: v for k, v in seen.items() if self._recent(v, cutoff)}
 
     def load(self) -> bool:
-        """Поднимает снимок с диска. False, если его нет или он испорчен.
+        """Загружает снимок с диска при запуске службы.
 
-        Испорчен основной — поднимается прежний, snapshot.prev.json: лучше
-        снимок двадцатиминутной давности, чем 503 до конца первого разбора.
+        При повреждении основного файла используется snapshot.prev.json. Если загрузить
+        снимок не удалось, возвращается False.
         """
         with self._writer:
             return self._load()
@@ -213,13 +210,12 @@ def _from_dict(data: dict) -> Snapshot:
         groups=[GroupRef(**g) for g in data["groups"]],
         dates=[dt.date.fromisoformat(d) for d in data["dates"]],
     )
-    # Снимки до 14 сентября 2026 записаны без мест: тогда ссылка «открыть
-    # таблицу» просто откроет книгу.
+    # В старых снимках без координат ячейки ссылка открывает всю книгу.
     snapshot.places = {
         dt.date.fromisoformat(day): SheetPlace(gid=place.get("gid"), row=int(place["row"]))
         for day, place in data.get("places", {}).items()
     }
-    # Снимки до 23 сентября 2026 — без колонок по листам: тогда колонка из groups.
+    # Если у снимка нет раскладки по листам, используется колонка из groups.
     snapshot.sheet_columns = {
         gid: {group: int(column) for group, column in columns.items()}
         for gid, columns in data.get("sheet_columns", {}).items()

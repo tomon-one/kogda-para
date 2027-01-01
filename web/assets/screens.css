@@ -1,9 +1,8 @@
-/* Списки, приветствие, окна и плашка внизу. Подключается после
-   days.css. */
+/* Списки, приветствие, диалоги и нижняя панель. */
 
 /* ——— списки ——— */
 
-/* Поле — 56, от заголовка 16 и до следующего 12. */
+/* Отступы поля поиска от заголовка и списка. */
 .search-wrap { padding: 16px 16px 0; }
 
 .search {
@@ -103,7 +102,7 @@
 .pin-open span { display: block; line-height: 24px; }
 .pin-open .self-mark { line-height: 16px; }
 
-/* Строка в общей карточке буквы: своей подложки нет, между строками — черта с отступом 16. */
+/* Строки одной буквы объединены в карточку с разделителями. */
 .list-card .pin-row { position: relative; margin: 0; border: 0; border-radius: 0; background: transparent; }
 .list-card .pin-row + .pin-row { padding-top: 1px; }
 .list-card .pin-row + .pin-row::before { content: ""; position: absolute; top: 0; left: 16px; right: 0; height: 1px; background: var(--bg); }
@@ -125,12 +124,12 @@
 
 .back-row { padding: 0 0 4px; }
 
-/* Имя и «К списку» прилипают под шапкой: страница открывается на сегодняшнем
-   дне, и без имени чужое расписание выглядело бы своим. --head-h — render.js. */
+/* Имя и кнопка «К списку» остаются под шапкой при прокрутке к сегодняшнему дню.
+   Так чужое расписание легко отличить от своего. Высоту шапки --head-h задаёт render.js. */
 .chosen-head {
   display: flex;
   align-items: center;
-  /* Строка 48 (кнопка 40 с полем под палец), справа 8 — как у приложения. */
+  /* Высота строки включает область нажатия кнопки. */
   min-height: 48px;
   padding: 0 8px 0 16px;
 }
@@ -153,7 +152,7 @@
 /* ——— приветствие ——— */
 
 .welcome {
-  /* Как WelcomeScreen приложения: слева, посередине экрана по высоте; поля 24. */
+  /* Как в WelcomeScreen приложения, содержимое выровнено по левому краю и по центру высоты. */
   display: flex;
   flex-direction: column;
   justify-content: center;

@@ -16,12 +16,12 @@ _deadline = ContextVar[float | None]("refresh_deadline", default=None)
 
 
 class RefreshTimeout(Exception):
-    """Время вышло у всего захода, продолжать поиск по другим листам нельзя."""
+    """Общий срок обновления истёк, поиск по другим листам прекращается."""
 
 
 @contextmanager
 def refresh_budget():
-    # Слежка за книгой может запустить обновление внутри того же захода.
+    # Проверка изменений в книге и вызванное ею обновление используют один срок.
     if _deadline.get() is not None:
         yield
         return
@@ -43,11 +43,7 @@ def remaining(limit: float = REFRESH_SECONDS) -> float:
 
 
 def _today() -> dt.date:
-    """Сегодня по часовому поясу колледжа, а не по поясу машины.
-
-    С date.today() на сервере в UTC утренняя переиндексация в 06:00 по
-    Новосибирску считала бы вчерашнюю дату и искала лист на вчера.
-    """
+    """Текущая дата колледжа. В 06:00 по Новосибирску на сервере в UTC ещё предыдущий день."""
     return dt.datetime.now(zoneinfo.ZoneInfo(settings.timezone)).date()
 
 

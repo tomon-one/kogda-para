@@ -1,9 +1,7 @@
 """Обновление расписания из таблицы.
 
-Главное правило: неудачное обновление не должно делать пользователей слепыми.
-Если таблица не читается или перестала соответствовать формату, прежний снимок
-остаётся в силе, а сервис уходит в состояние stale — показать вчерашнее лучше,
-чем показать пустоту.
+Если загрузка или проверка листа не удалась, клиенты продолжают получать последний
+принятый снимок. Состояние сбоя рассчитывается отдельно в failing.py.
 """
 
 from __future__ import annotations
@@ -42,32 +40,27 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         self.state_dir = state_dir
         self._init_failing()
         self._init_watch()
-        # Рычаг владельца: следующий лист принять без сверки с прежним
-        # снимком (ChangedAgainstPrevious). Файл, а не настройка: разовый, его
-        # стирает первый принятый лист (руководство по серверу, «Когда что-то
-        # не так»). Убрать snapshot.json не поможет: load() поднимет
-        # snapshot.prev.json.
+        # Флаг accept-next однократно разрешает принять изменение относительно прежнего
+        # снимка (ChangedAgainstPrevious). После принятия листа флаг снимается. Удаление
+        # snapshot.json не сбрасывает проверку, поскольку load() загружает snapshot.prev.json.
         self._accept_path = state_dir / "accept-next"
         self._accepting = False
-        # День, пустой у всех групп, -> когда его впервые увидели таким. Живёт
-        # от разбора до разбора: что не подтвердилось, отсчитывается сначала.
-        # В памяти: перезапуск начинает час заново — в безопасную сторону.
+        # Дата без пар у всех групп → время первого обнаружения. Если пары вернулись
+        # или служба перезапустилась, отсчёт подтверждения начинается заново.
         self._cleared_since: dict[str, str] = {}
-        # Рычаг владельца: колледж правит таблицу, и сбой — не у сервера.
-        # Людям — «подождите», а не «сбой» (`editing`); снимается сам, когда
-        # лист снова принят, или через EDITING_TTL.
+        # Флаг college-editing указывает на правку таблицы колледжем. Статус `editing`
+        # действует до принятия листа или истечения EDITING_TTL.
         self._editing_path = state_dir / "college-editing"
-        # Хеш текста каждого листа с прошлого удачного разбора: экспорт не
-        # отдаёт ETag, «не изменилось» узнаём сами.
+        # У экспорта нет ETag, поэтому изменения определяются по хешам прошлой версии.
         self._source_hashes: dict[tuple[str, str | None], str] = {}
         self._recheck = False
         # Листы окна, пропущенные в последнем разборе (заголовок -> почему).
         self._dropped: dict[str, str] = {}
         self._sheets: list[tuple[str, str | None]] | None = None
-        # Слежка за книгой сама вызывает refresh под тем же замком.
+        # Проверка новых листов может вызвать refresh под той же блокировкой.
         self._lock = threading.RLock()
-        # Кому сказать, что снимок сменился: уведомления сайта (push.service).
-        # (прежний снимок, его преподаватели, новый, его преподаватели, сегодня)
+        # Для уведомлений сайта нужны прежний и новый снимки, их индексы преподавателей
+        # и текущая дата колледжа.
         self.on_update = None
         self.calendar_states = None
 
@@ -107,10 +100,8 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
                 self._fail(str(exc), kind="fetch")
                 return False
             except Exception as exc:
-                # Страховка на весь заход: неожиданное исключение, ушедшее в
-                # планировщик, молча сорвало бы заход при status ok и без тревоги.
-                # Трассировка — без ключа: в цепочке исключений httpx несёт
-                # адрес запроса к Sheets API вместе с ?key=.
+                # Необработанное исключение не должно оставить статус ok и прервать оповещение.
+                # В трассировке httpx может быть URL запроса с ключом Sheets API.
                 log.error("заход обновления упал:\n%s", sheet_index.hide_key(
                     "".join(traceback.format_exception(exc))))
                 self._fail(
@@ -125,7 +116,7 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
                 self._publish_refresh_status()
 
     def _unchanged(self, today: dt.date) -> bool:
-        # Возврат принятой версии отменяет отсчёт стирания.
+        # Когда принятая версия вернулась, подтверждать удаление занятий уже не нужно.
         self._cleared_since = {}
         old = self.store.snapshot
         coverage = old.coverage if old else None
@@ -143,8 +134,8 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
         unavailable: list[tuple[str, str | None, gsheets.SheetTooLarge | httpx.HTTPError]] = []
         try:
             if self._sheets is None or force:
-                # С понедельника, как окно приложения: иначе в воскресенье на
-                # стыке листов в снимке останется только будущий лист.
+                # Как и в приложении, окно начинается с понедельника. Иначе в воскресенье
+                # на границе листов могли бы остаться только данные следующей недели.
                 monday = today - dt.timedelta(days=today.weekday())
                 self._sheets = None
                 self._sheets = sheet_index.resolve_window(
@@ -177,9 +168,8 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             remaining()
             old = self.store.snapshot
             coverage = old.coverage if old else None
-            # Выпавший из окна лист (отвергнутый или недописанный) стал нужен
-            # сегодня — без него окно кончилось вчера. Короткий путь по хешам
-            # сказал бы ok: разбор ниже решает, отказ это или «ещё не выложено».
+            # Если исключённый лист нужен уже сегодня, совпадения хешей недостаточно.
+            # Повторный разбор отличит ошибку от ещё не опубликованного расписания.
             needed = bool(self._dropped) and coverage is not None and coverage[1] < today
             today_place = old.places.get(today) if old else None
             if today_place is not None:
@@ -206,16 +196,14 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
                 self._recovered()
                 return False
         except SourceFormatChanged as exc:
-            # Самый опасный случай: таблицу переделали. Держим прежнее, а
-            # отвергнутый лист кладём в архив с причиной: колледж его скоро
-            # переправит, а разбирать инцидент без него нечем. Исправный сосед
-            # по окну ложится обычной копией, без чужой причины.
+            # Сохраняем исходные CSV для диагностики, поскольку колледж может изменить их
+            # до проверки. Если известен проблемный лист, причина записывается только для него.
             failed = getattr(exc, "title", None)
             for title, gid, text, digest in texts:
                 reason = str(exc) if failed is None or title == failed else None
                 history.archive(self.state_dir, gid, text, digest, rejected=reason)
-            # Отказ по сверке с прежним залипает, пока колледж не уберёт
-            # правку: владельцу — чем его пропустить, если правка законная.
+            # Пока снимок остаётся прежним, повторная сверка отклонит ту же правку.
+            # После ручной проверки её можно принять через accept-next.
             lever = (
                 ". Если по листу видно, что правка законная, — рычаг accept-next "
                 "(руководство по серверу, «Когда что-то не так»)"
@@ -229,26 +217,21 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
             return False
         except sheet_index.SheetNotFound as exc:
             if retry is None and self._sheets:
-                # Вчера эта неделя была здесь, сегодня её могли перенести.
+                # Повторный поиск нужен на случай переноса недели на другой лист.
                 raise
-            # Лист прочитан, но отвергнут воротами «пропал сегодняшний день»:
-            # это такая же версия листа, как отвергнутая по формату, и
-            # разбирать инцидент без неё нечем.
+            # Отсутствие сегодняшней даты требует такой же диагностики, как ошибка формата.
             for _, gid, text, digest in texts:
                 history.archive(self.state_dir, gid, text, digest, rejected=f"не нашёл лист на {today}: {exc}")
             self._fail(f"не нашёл лист на {today}: {exc}", kind="sheet")
             return False
         except gsheets.SheetClosed as exc:
-            # Страница входа вместо CSV: таблицу закрыли. Это не формат и не
-            # сеть (само не пройдёт) — сказать сразу и прямо.
+            # Страница входа вместо CSV требует немедленного оповещения о закрытом доступе.
             self._fail(f"таблица колледжа закрыта: {exc}", kind="closed")
             return False
         except (httpx.HTTPError, OSError) as exc:
             self._retryable = sheet_index._is_network(exc)
-            # Сетью считается только сеть: прочее ловит страховка в refresh()
-            # и говорит сразу, а не тревогой через полчаса.
-            # Наружу — только тип: в тексте httpx приводит адрес запроса с
-            # параметрами, а /v1/meta открыт всем.
+            # Для ошибок загрузки действует задержка перед оповещением. В публичный ответ
+            # передаётся только тип исключения. В тексте httpx может быть URL с параметрами.
             self._fail(
                 f"таблица не прочиталась: {exc}", kind="fetch",
                 public=f"таблица не прочиталась: {type(exc).__name__}",
@@ -257,9 +240,8 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
 
         coverage = snapshot.coverage
         if coverage and not (coverage[0] <= today <= coverage[1]):
-            # Сегодняшний день вышел за край листа — набор листов пора
-            # пересобрать. То, что окно шире листа, поводом не считаем:
-            # следующий лист ищется утром, чтобы не выгружать книгу впустую.
+            # Поиск листов нужно повторить, если в расписании уже нет сегодняшней даты.
+            # Само по себе отсутствие будущих дней в окне повторного поиска не требует.
             log.info(
                 "лист %r больше не покрывает %s — пересоберу набор",
                 snapshot.sheet_title, today,
@@ -297,8 +279,8 @@ class Refresher(Failing, SheetWatch, Levers, Telling):
                 "принят. Когда тот станет нужен сегодня, отказ станет сбоем.",
             )
         if self._suspicions:
-            # Лист принят, но похож на сдвиг, которого признак соседа не увидел.
-            # Раз в шесть часов, как всё.
+            # Если проверка дала только предупреждения, лист уже доступен клиентам.
+            # Для повторных сообщений действует обычный интервал.
             alerts.notify(
                 "strangers",
                 "Лист принят, но: " + "; ".join(self._suspicions[:2])

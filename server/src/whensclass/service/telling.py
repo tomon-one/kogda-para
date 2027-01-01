@@ -1,7 +1,4 @@
-"""Что служба говорит владельцу после принятого листа и подписчикам об изменениях.
-
-Часть `Refresher`: `on_update` и `_dropped` заводит его __init__.
-"""
+"""Оповещения владельца и подписчиков после принятия нового снимка."""
 
 from __future__ import annotations
 
@@ -19,11 +16,10 @@ UNREAD_REMIND_SECONDS = 24 * 60 * 60
 
 
 class Telling:
-    """Сообщения владельцу и подписчикам; методы `Refresher`."""
+    """Оповещения, которые отправляет `Refresher`."""
 
     def _tell_unread(self, old, snapshot, today: dt.date) -> None:
-        """Непрочитанные дни — владельцу сразу, как появились новые; прочитались
-        все — что снова всё. Прошедшие не в счёт: их колледж уже не перепишет."""
+        """Сообщает о новых непрочитанных днях и полном восстановлении с сегодняшней даты."""
         quiet = settings.quiet_groups
         was = {(gid, day) for gid, day in old.unread_from(today) if gid not in quiet} if old else set()
         now = {(gid, day) for gid, day in snapshot.unread_from(today) if gid not in quiet}
@@ -36,8 +32,7 @@ class Telling:
                 "старые версии приложения видят сбой. Присмотреться (руководство по "
                 "серверу, «Когда что-то не так»).",
                 force=bool(fresh),
-                # Те же дни остаются непрочитанными, пока колледж не поправит
-                # лист, — сутки, а не шесть часов.
+                # Для прежнего набора непрочитанных дней достаточно одного напоминания в сутки.
                 window=UNREAD_REMIND_SECONDS,
             )
         elif was:
@@ -45,7 +40,7 @@ class Telling:
             alerts.notify("unread-ok", "Непрочитанных дней на сегодня и вперёд больше нет.", force=True, good=True)
 
     def _tell_emptied(self, emptied: list[tuple[str, dt.date, int]]) -> None:
-        """Группа потеряла все будущие пары — владельцу, сразу как появилась новая."""
+        """Сообщает владельцу об исчезновении всех будущих пар группы."""
         if not emptied:
             return
         names = ", ".join(f"{name} с {first:%d.%m} ({n} дн.)" for name, first, n in emptied[:3])
@@ -59,7 +54,7 @@ class Telling:
         )
 
     def _tell_bells(self, old, snapshot) -> None:
-        """День со своими звонками — владельцу, когда такой появился или изменился."""
+        """Сообщает о появлении или изменении особого расписания звонков."""
         def own(snap) -> dict:
             return {
                 day: grid for day in (snap.bells if snap else {})
@@ -80,7 +75,7 @@ class Telling:
             )
 
     def _announce(self, before, snapshot, teachers, today: dt.date) -> None:
-        """Сказать подписчикам об изменениях; их поломка — не поломка обновления."""
+        """Ошибка рассылки не должна отменять успешное обновление расписания."""
         if self.on_update is None:
             return
         try:

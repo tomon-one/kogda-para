@@ -30,10 +30,7 @@ import java.time.LocalDateTime
 import ru.whensclass.data.DayDto
 import ru.whensclass.data.LessonDto
 
-/**
- * Неделя одним списком. Список обычный, не ленивый (см. [Lessons]): показываем сколько помещается,
- * остаток — последней строкой.
- */
+/** Видимую часть недели выводим обычным списком (см. [Lessons]). Число скрытых дней указываем в последней строке. */
 @Composable
 internal fun Week(
     days: List<DayDto>,
@@ -42,7 +39,7 @@ internal fun Week(
     now: LocalDateTime,
     colors: Palette,
     modifier: GlanceModifier,
-    /** Расписание преподавателя: фразы пустого дня — только его прежние. */
+    /** В режиме преподавателя используем только общие подписи свободного дня. */
     teacher: Boolean = false,
     /** Как показывать названия предметов. */
     subjects: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
@@ -53,8 +50,7 @@ internal fun Week(
     )
     val height = LocalSize.current.height
     val scale = fontScale()
-    // Даже строки-сводки помещаются не всегда (семь дней, крупный шрифт): тогда хвост недели —
-    // одной строкой «и ещё N дней».
+    // Если места не хватает даже для сводок, оставшиеся дни объединяем в строку «и ещё N дней».
     val fit = remember(all, height, scale) {
         fitWeek(
             all.map { dayHeight(it, scale).value },
@@ -77,8 +73,7 @@ internal fun Week(
                         val freePairStart = ru.whensclass.ui.startsFreePair(day.date.toString(), days)
                         EmptyLine(day.date, now, colors, day.absent, day.unread != null, teacher, freePairStart, day.state)
                     } else {
-                        // Заголовок дня занял одного ребёнка. С другими группами пар бывает больше
-                        // девяти — последняя строка говорит, сколько не поместилось.
+                        // Заголовок занимает одно место. При числе пар больше девяти резервируем строку для счётчика.
                         val room = MAX_CHILDREN - 1
                         val shown = if (day.lessons.size > room) room - 1 else day.lessons.size
                         day.lessons.take(shown).forEach {
@@ -104,7 +99,7 @@ internal fun Week(
     }
 }
 
-/** «И ещё 2 дня» — хвост недели, на который не хватило даже строк-сводок. */
+/** Число дней, для которых не хватило места даже в свёрнутом виде. */
 @Composable
 private fun MoreDays(first: LocalDate, count: Int, colors: Palette) {
     val context = LocalContext.current
@@ -121,13 +116,10 @@ private fun MoreDays(first: LocalDate, count: Int, colors: Palette) {
 /** Фон строки, которая не идёт сейчас: задаётся явно, см. [LessonLine]. */
 internal val NO_SURFACE = ColorProvider(Color.Transparent)
 
-/** Сколько детей вмещает контейнер Glance. Разметка собирается заранее, и всё сверх десятого пропадает молча. */
+/** Glance отображает не более десяти дочерних элементов контейнера. */
 internal const val MAX_CHILDREN = 10
 
-/**
- * «И ещё N» — когда пары в день не поместились в контейнер. Нажатие — на этот день: без своего оно
- * уходит корню, к сегодняшнему.
- */
+/** Строка «И ещё N» открывает соответствующий день. Без обработчика нажатие перехватил бы корень виджета. */
 @Composable
 private fun MoreLine(date: LocalDate, rest: Int, colors: Palette) {
     val context = LocalContext.current
@@ -171,10 +163,7 @@ private fun DayTitle(day: WeekDay, colors: Palette) {
     }
 }
 
-/**
- * Название дня. Сегодняшний — на плашке, как выбранный день в полоске приложения; поля только по
- * бокам, высота та же (по ней считается, сколько дней влезает).
- */
+/** Сегодняшний день выделяем фоном. Только боковые отступы сохраняют высоту, используемую в расчёте строк. */
 @Composable
 private fun DayName(day: WeekDay, colors: Palette) {
     Text(
@@ -193,7 +182,7 @@ private fun DayName(day: WeekDay, colors: Palette) {
     )
 }
 
-/** День, на пары которого не хватило высоты: сколько их и с какого по какое. */
+/** Сводка свёрнутого дня с числом пар, началом и концом занятий. */
 @Composable
 private fun DaySummary(day: WeekDay, bells: Map<String, List<String>>, colors: Palette) {
     val context = LocalContext.current
@@ -215,8 +204,8 @@ private fun DaySummary(day: WeekDay, bells: Map<String, List<String>>, colors: P
 }
 
 /**
- * Вторая половина строки-сводки свёрнутого дня: сколько пар и с какого по какое. У пустого дня —
- * что он такое: график важнее шутки, а «не прочитан» важнее графика (как у [EmptyLine]).
+ * В сводке дня без пар сначала указываем ошибку чтения, затем календарную отметку
+ * и только при их отсутствии подпись свободного дня (см. [EmptyLine]).
  */
 internal fun summaryText(day: WeekDay, bells: Map<String, List<String>>): String =
     if (day.lessons.isEmpty()) {
@@ -251,8 +240,7 @@ private fun EmptyLine(
 ) {
     val context = LocalContext.current
     Text(
-        // «Не прочитан» — сервер не понял этот день в таблице; подробнее — в приложении.
-        // Свободный будний — та же фраза, что на экране в этот день, строчными, как строки недели.
+        // Для непрочитанного дня показываем статус. Для свободного буднего дня используем подпись приложения.
         when {
             unread -> "сервер не прочитал день"
             state != null -> ru.whensclass.ui.stateWord(state)
@@ -282,10 +270,9 @@ private fun LessonLine(
     val dim = lesson.isCancelled
 
     Row(
-        // Подложка у идущей пары — как в дневном виджете; кладётся первой и накрывает строку вместе
-        // с отступом. Фон задаётся всегда (у остальных прозрачный): без модификатора в RemoteViews
-        // не уходит команда про фон, лаунчер накатывает их на прежние вьюхи, и подложка бывшей
-        // идущей пары остаётся.
+        // Фон должен покрывать всю строку вместе с отступом, поэтому задаём его первым.
+        // Явно передаём прозрачный фон для остальных строк, иначе при повторном применении RemoteViews
+        // лаунчер может сохранить выделение предыдущей пары.
         modifier = GlanceModifier
             .fillMaxWidth()
             .background(if (isNow) colors.nowSurface else NO_SURFACE)
@@ -317,7 +304,7 @@ private fun LessonLine(
             ),
             modifier = GlanceModifier.defaultWeight(),
         )
-        // У отменённой — «отменена», а не прежний кабинет: тонкое зачёркивание серого за секунду не видно.
+        // Для отменённой пары явно указываем статус, поскольку зачёркивание легко пропустить.
         Text(
             when {
                 lesson.isCancelled -> "отменена"

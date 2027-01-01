@@ -25,15 +25,13 @@ internal class ListsUi(private val container: AppContainer) {
     var teachers by mutableStateOf<List<GroupDto>?>(null)
         private set
 
-    /** Растёт на «Повторить» и ⟳: по нему эффект перечитывает списки. */
+    /** Смена ключа перезапускает загрузку списков при повторном запросе и обновлении расписания. */
     var reloadKey by mutableIntStateOf(0)
         private set
 
     private var retry = false
 
-    /**
-     * [picking] — открыт экран выбора: он всегда со свежими списками, группу могли разделить днём.
-     */
+    /** На экране выбора ([picking]) всегда запрашиваем актуальные списки на случай разделения группы. */
     suspend fun load(picking: Boolean) {
         val repository = container.repository
         if (groups.isNullOrEmpty()) repository.cachedGroups().takeIf { it.isNotEmpty() }?.let { groups = it }
@@ -50,7 +48,7 @@ internal class ListsUi(private val container: AppContainer) {
         }
         freshGroups?.let { groups = it }
         freshTeachers?.let { teachers = it }
-        // Ни свежего, ни сохранённого — «не загрузился», а не вечный спиннер.
+        // Пустой список после ошибки завершает показ индикатора загрузки, если кэша нет.
         if (groups == null) groups = emptyList()
         if (teachers == null) teachers = emptyList()
         if (freshGroups != null && freshTeachers != null) {
@@ -65,20 +63,20 @@ internal class ListsUi(private val container: AppContainer) {
         reloadKey++
     }
 
-    /** ⟳ на расписании: списки не перезапрашиваются чаще, но пустые — заново. */
+    /** Обновление расписания повторно запрашивает пустые или устаревшие списки. */
     fun reload() {
         reloadKey++
     }
 }
 
-/** Лист пересдач: при открытии расписания, не чаще раза в полчаса (служба смотрит его раз в час). */
+/** Сохранённый список пересдач действителен полчаса. */
 internal class RetakesUi(private val container: AppContainer) {
     var body by mutableStateOf<RetakesDto?>(null)
         private set
     var failed by mutableStateOf(false)
         private set
 
-    /** Не пришёл, хотя сервер ответил ошибкой, — а не «нет связи». */
+    /** Позволяет отличить ошибку HTTP от отсутствия связи. */
     var answered by mutableStateOf(false)
         private set
 
@@ -110,8 +108,7 @@ internal class RetakesUi(private val container: AppContainer) {
 @Composable
 internal fun rememberListsUi(container: AppContainer, screen: Screen): ListsUi {
     val ui = remember { ListsUi(container) }
-    // И на каждое возвращение, пока свежих списков нет: иначе после первого запуска без связи они
-    // не перечитались бы.
+    // При возврате повторяем загрузку, если при первом открытии сети не было.
     LaunchedEffect(screen, ui.reloadKey, ScreenClock.resumes) {
         ui.load(picking = screen == Screen.GROUPS)
     }

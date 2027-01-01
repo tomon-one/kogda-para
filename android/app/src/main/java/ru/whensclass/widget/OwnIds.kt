@@ -7,11 +7,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 
-/**
- * Только свои id. Приёмники экспортированы (иначе система не доставит обновление), а
- * APPWIDGET_UPDATE не защищённая рассылка: чужое приложение может прислать id одного виджета
- * приёмнику другого.
- */
+/** Приёмники экспортированы, поэтому сверяем id виджетов из APPWIDGET_UPDATE со списком системы. */
 private fun GlanceAppWidgetReceiver.ownIds(
     context: Context,
     manager: AppWidgetManager,
@@ -23,9 +19,8 @@ private fun GlanceAppWidgetReceiver.ownIds(
 }
 
 /**
- * Приёмник виджета, слушающий только свои id — во всех входах, не только в onUpdate: чужое
- * приложение может прислать DEBUG_UPDATE (Glance подставит все id), APPWIDGET_UPDATE_OPTIONS с
- * чужим id и APPWIDGET_DELETED (сотрёт состояние).
+ * Проверяем id во всех событиях Glance, включая смену размера и удаление.
+ * Отклоняем DEBUG_UPDATE, поскольку Glance подставляет в него все id.
  */
 abstract class OwnWidgetReceiver : GlanceAppWidgetReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -54,8 +49,7 @@ abstract class OwnWidgetReceiver : GlanceAppWidgetReceiver() {
     }
 
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        // Настоящий удалённый виджет в списках системы не значится, а живой значится: живые id
-        // (любого из трёх виджетов) не стираем.
+        // Если id всё ещё числится за одним из трёх виджетов, сохраняем его состояние.
         val manager = AppWidgetManager.getInstance(context)
         val live = RECEIVERS.flatMap { cls ->
             runCatching { manager.getAppWidgetIds(ComponentName(context, cls)).toList() }.getOrElse { return }

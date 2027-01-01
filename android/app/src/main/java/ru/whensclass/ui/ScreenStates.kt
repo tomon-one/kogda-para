@@ -38,20 +38,19 @@ import ru.whensclass.widget.formatSince
 import ru.whensclass.widget.plural
 
 /**
- * Плашка «расписание застряло на сервере»: без неё сбой выглядит как «колледж ещё не выложил».
- * Говорит, чья это беда, и даёт дорогу в обход — таблицу колледжа. Цвета свои: `errorContainer` в
- * схеме не задан, и Material подставил бы чужой розовый.
+ * При сбое обновления объясняем, почему данные устарели, и даём ссылку на таблицу колледжа.
+ * Задаём цвета явно, поскольку errorContainer по умолчанию не соответствует теме.
  */
 @Composable
 internal fun ServerBroken(
     sourceUrl: String?,
     since: String?,
     unreachable: Boolean = false,
-    /** Колледж правит таблицу (сказал автор): ожидание, а не сбой. */
+    /** Во время правки таблицы показываем статус ожидания. */
     editing: Boolean = false,
 ) {
     val context = LocalContext.current
-    // Свои часы: часы экрана идут по звонкам, и «уже N часов» отставало бы до звонка.
+    // Длительность сбоя обновляется независимо от расписания звонков.
     var now by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(java.time.Instant.now()) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
         while (true) {
@@ -61,7 +60,7 @@ internal fun ServerBroken(
     }
     CardFrame(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-            // Сервер не ответил телефону — не «не прочитал таблицу»: таблица ни при чём, как и в уведомлении.
+            // Если сервер недоступен, состояние самой таблицы неизвестно.
             Text(
                 when {
                     unreachable -> "Сервер расписания не отвечает"
@@ -82,11 +81,10 @@ internal fun ServerBroken(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // Давность — отдельной строкой: долгий сбой не должен выглядеть минутным рядом с «проверено 5 минут назад».
+            // Длительность сбоя и время последней проверки могут сильно отличаться.
             since?.let {
                 Text(
-                    // Не «получено» и не дата правки: до сбоя сервер читал таблицу исправно — на
-                    // экране она такая, какой была к его началу.
+                    // Отображаем начало сбоя. Последняя успешная проверка не обязательно совпадает с правкой таблицы.
                     if (editing) {
                         "С ${formatSince(it, now)}. " +
                             "На экране — таблица, какой она была до правки."
@@ -110,10 +108,7 @@ internal fun ServerBroken(
     }
 }
 
-/**
- * Плашка «обновите приложение»: сервер не обслуживает эту сборку (426 или `min` в /v2/meta),
- * расписание не обновится, пока её не заменят. Кнопка ведёт к обновлению в настройках.
- */
+/** При HTTP 426 или слишком низком номере сборки по `min` из /v2/meta ведём к обновлению в настройках. */
 @Composable
 internal fun Unsupported(
     onUpdate: () -> Unit,
@@ -138,10 +133,7 @@ internal fun Unsupported(
     }
 }
 
-/**
- * Один раз, когда расписание уже выбрано: у приложения есть канал новостей. Кнопка и крестик
- * убирают плашку насовсем.
- */
+/** После выбора расписания один раз предлагаем канал новостей. Оба действия скрывают предложение навсегда. */
 @Composable
 internal fun ChannelNotice(onDone: () -> Unit) {
     val context = LocalContext.current
@@ -179,10 +171,7 @@ internal fun ChannelNotice(onDone: () -> Unit) {
 internal const val CHANNEL_URL = "https://t.me/kogda_para_news"
 internal const val VK_URL = "https://vk.com/kogda_para_nsk"
 
-/**
- * Плашка «группы в таблице больше нет»: сервер отвечает 404 при здоровом состоянии — группу
- * переименовали, разделили или убрали. Выход один — выбрать заново.
- */
+/** Если исправный сервер подтвердил отсутствие группы, предлагаем выбрать её заново. */
 @Composable
 internal fun Gone(groupName: String, teacherMode: Boolean, onRepick: () -> Unit, shown: Boolean = true) {
     CardFrame(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
@@ -194,11 +183,10 @@ internal fun Gone(groupName: String, teacherMode: Boolean, onRepick: () -> Unit,
                 color = MaterialTheme.colorScheme.error,
             )
             Text(
-                // Без повтора заголовка; «разделили» о человеке — нелепица, а преподавателю 404
-                // приходит при другом написании имени или если его нет 60 дней.
+                // У преподавателя расписание может исчезнуть из-за смены написания имени или длительного отсутствия в таблице.
                 (if (teacherMode) "Имя «$groupName» в таблице записали иначе или убрали. "
                  else "Группу «$groupName» переименовали, разделили или убрали. ") +
-                    // Показать нечего — так и не говорить, что на экране прежнее.
+                    // При отсутствии снимка не упоминаем прежнее расписание.
                     if (shown) "На экране — последнее, что было." else "Выберите заново.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -208,18 +196,15 @@ internal fun Gone(groupName: String, teacherMode: Boolean, onRepick: () -> Unit,
     }
 }
 
-/** За сколько грузится таблица колледжа. Перемерено 8 сентября 2026 года. */
+/** Оценка времени открытия таблицы колледжа в секундах. */
 private const val SHEET_SECONDS = 8
 
-/**
- * Счёт ответов: сколько раз таблицу открывать не пришлось. Прячется под долгим нажатием на название
- * группы, нарочно без подсказки.
- */
+/** Счётчик открытий доступен по долгому нажатию на название группы. */
 @Composable
 internal fun TallyDialog(loadTally: suspend () -> ScheduleStore.Tally, onDismiss: () -> Unit) {
     var tally by remember { mutableStateOf<ScheduleStore.Tally?>(null) }
     LaunchedEffect(Unit) { tally = loadTally() }
-    // Пока считается — ничего не показываем: окно, мигнувшее нулями, выглядит поломкой.
+    // Открываем диалог после чтения счётчика, чтобы не показывать нули во время загрузки.
     val counted = tally ?: return
 
     val total = counted.opens
@@ -277,8 +262,8 @@ internal fun tallySince(day: LocalDate, today: LocalDate): String = when (day) {
 
 
 /**
- * Объяснение вместо пустого экрана, когда расписания нет. true — объяснили. [loading] — оно
- * загружается (сразу после выбора группы): «Проверьте интернет» было бы ложью.
+ * Возвращает true, если вместо расписания показано пояснение. Пока идёт [loading],
+ * отсутствие данных ещё не говорит об ошибке сети.
  */
 @Composable
 internal fun explainMissing(

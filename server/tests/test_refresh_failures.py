@@ -1,12 +1,5 @@
-"""Заход обновления падает громко: stale, тревога, архив — но не молча.
-
-Здесь пути, где обновление легко остановить без сигнала или сигналить не тем:
-тревога о диске на каждом заходе, повтор тревоги после перезапуска посреди
-сбоя, «сбой» на телефонах от чиха Google, страница входа под видом «формата»,
-смерть посреди разбора без следов.
-
-Общие для тестов захода `sent` и `sheet` — в conftest.py.
-"""
+"""Ошибки обновления, переход в stale и восстановление после перезапуска.
+Общие фикстуры sent и sheet находятся в conftest.py."""
 
 import datetime as dt
 
@@ -252,8 +245,7 @@ def test_closed_sheet_alerts_at_once(tmp_path, sheet, sent, monkeypatch, fixture
 
 
 def test_huge_sheet_is_refused_before_parsing(monkeypatch, google):
-    """Лист больше предела не разбирается: в 512 МБ службы разбор такого
-    упал бы на каждом заходе."""
+    """Слишком большой лист отклоняется до разбора, чтобы не исчерпать память службы."""
 
     monkeypatch.setattr(gsheets, "MAX_SHEET_CHARS", 100)
     google.reply = httpx.Response(200, text="Дата,ИСП-924/1\n" + "x" * 200)
@@ -297,8 +289,7 @@ def test_single_interrupted_refresh_is_quiet(tmp_path, sheet, sent):
 
 
 def test_stop_by_command_mid_refresh_is_not_a_crash(tmp_path, sheet, sent):
-    """Выкладка останавливает службу посреди захода: сколько бы раз подряд, это
-    не смерть от памяти — тревоги нет. А прежний настоящий обрыв помнится."""
+    """Штатная остановка при обновлении службы не считается аварией и не стирает отметку о прежнем сбое."""
     for _ in range(3):
         r = Refresher(SnapshotStore(tmp_path), tmp_path)
         r._mark_running()
@@ -313,10 +304,8 @@ def test_stop_by_command_mid_refresh_is_not_a_crash(tmp_path, sheet, sent):
 
 
 def test_network_blip_during_format_failure_is_not_a_new_alarm(tmp_path, sent, fixture_csv):
-    """Лист отвергнут по формату, через час один таймаут Google. Льгота сети —
-    от первого сетевого отказа, а не от начала сбоя: тревоги «таблица не
-    прочиталась» нет, и err не подменяется сетевым. Окно тишины после
-    перезапуска помнится для каждого вида."""
+    """Задержка сетевого уведомления отсчитывается от первой сетевой ошибки.
+    Единичный таймаут не заменяет уже зарегистрированную ошибку формата."""
     store = SnapshotStore(tmp_path)
     store.put(
         parse_csv(fixture_csv, "ф", FIXTURE), dt.datetime(2026, 9, 8, tzinfo=dt.UTC)
@@ -329,8 +318,7 @@ def test_network_blip_during_format_failure_is_not_a_new_alarm(tmp_path, sent, f
     assert len(sent) == 1, "один таймаут посреди отказа по формату — не тревога"
     assert r.last_error.startswith("формат таблицы изменился")
 
-    # Сеть лежит полчаса подряд — тревога о сети, и после перезапуска окно
-    # тишины помнится и для неё, и для формата.
+    # После перезапуска сохраняются отдельные интервалы повторных уведомлений для сети и формата.
     r._fetch_since -= FETCH_GRACE
     r._fail("таблица не прочиталась: ReadTimeout", kind="fetch")
     assert len(sent) == 2
@@ -343,8 +331,7 @@ def test_network_blip_during_format_failure_is_not_a_new_alarm(tmp_path, sent, f
 def test_freeze_is_stale_at_once_without_touching_the_sheet(
     tmp_path, sheet, sent, monkeypatch
 ):
-    """WHENSCLASS_FREEZE — сразу stale на прежнем снимке, в сеть не ходим,
-    тревог нет."""
+    """В режиме WHENSCLASS_FREEZE сохранённый снимок сразу получает статус stale без запросов и уведомлений."""
     store = SnapshotStore(tmp_path)
     r = Refresher(store, tmp_path)
     assert r.refresh(today=TODAY) is True
@@ -390,8 +377,7 @@ def test_recovery_requires_a_durable_snapshot(
 def test_disk_alert_window_survives_restart_and_recovery_is_told(
     tmp_path, sheet, sent, monkeypatch
 ):
-    """Окно тишины тревоги о диске переживает перезапуск посреди той же беды,
-    а «починилось» приходит."""
+    """Перезапуск не дублирует уведомление о дисковой ошибке и не мешает сообщить о восстановлении."""
     store = SnapshotStore(tmp_path)
 
     def full(*args, **kwargs):
@@ -412,8 +398,7 @@ def test_disk_alert_window_survives_restart_and_recovery_is_told(
 
 
 def test_network_grace_is_half_an_hour_by_the_clock(tmp_path, sent, fixture_csv):
-    """Льгота — минутами по часам, а не относительно самой константы: иначе
-    прошёл бы и FETCH_GRACE в секунду."""
+    """Проверяем реальную длительность задержки в минутах независимо от значения FETCH_GRACE."""
     store = SnapshotStore(tmp_path)
     store.put(
         parse_csv(fixture_csv, "ф", FIXTURE), dt.datetime(2026, 9, 8, tzinfo=dt.UTC)
@@ -431,8 +416,7 @@ def test_network_grace_is_half_an_hour_by_the_clock(tmp_path, sent, fixture_csv)
 
 
 def test_snapshot_survives_the_disk_whole(tmp_path, fixture_csv):
-    """Снимок на диске сверяется целиком, а не по одному полю: иначе забытое
-    новое поле пары не заметить."""
+    """Полная сверка снимка после записи выявляет потерю любого поля пары."""
     from whensclass.parser.export import parse_export
 
     snapshot = parse_export(fixture_csv, "лист", "656498718", limits=FIXTURE)

@@ -87,8 +87,7 @@ def _two_groups(first, second):
 
 
 def test_same_slot_in_different_states_stays_apart():
-    """Отменили пару у одной группы — у другой она идёт: склейка по времени не
-    раздаёт обеим состояние одной."""
+    """При совпадении времени отмена остаётся только у той группы, которой она назначена."""
     from whensclass.domain.models import Lesson
 
     kept = Lesson(number=2, subject="Физкультура", teachers=("Уэллс Д. Р.",), room="Спортзал")
@@ -123,8 +122,7 @@ def test_same_lesson_for_two_groups_is_still_one_entry():
 
 
 def test_column_follows_the_sheet_of_the_day():
-    """У склеенного снимка двух листов колонка группы — из того листа, на
-    который ведёт ссылка, а не из первого."""
+    """Колонка в ссылке определяется по тому листу, из которого взята пара."""
     from whensclass.api.payloads import schedule_payload
     from whensclass.domain.models import GroupRef, Lesson, SheetPlace, Snapshot
 
@@ -146,8 +144,7 @@ def test_column_follows_the_sheet_of_the_day():
 
 
 def test_spelling_twin_is_the_same_surname_and_initials():
-    """Опечатка в имени, исправленная колледжем, —
-    тот же человек. Однофамилец с другими инициалами — нет."""
+    """Исправление опечатки в имени допустимо, совпадения одной фамилии недостаточно."""
     from whensclass.domain.teachers import TeacherIndex, spelling_twin
 
     index = TeacherIndex(
@@ -167,9 +164,8 @@ def test_spelling_twin_is_the_same_surname_and_initials():
 
 
 def test_group_missing_from_the_next_sheet_gets_no_foreign_column_and_no_free_days():
-    """Группы нет в следующем листе (переименовали
-    или убрали): дни второго листа — за краем её `cov`, а не «пар нет», и
-    колонки у ссылки на второй лист нет — там на этом месте другая группа."""
+    """Если во втором листе нет группы, его даты выходят за пределы её `cov`.
+    В ссылке на этот лист нельзя использовать прежний номер колонки."""
     from whensclass.api.payloads import schedule_payload
     from whensclass.domain.models import GroupRef, Lesson, SheetPlace, Snapshot
 
@@ -209,9 +205,7 @@ def test_names_without_surname_do_not_become_teachers():
 
 
 def test_initials_are_merged_into_the_single_full_name():
-    """«Филатова Л.А.» и «Филатова Лариса
-    Андреевна» — один человек, а не пары, поделённые между двумя id. Краткая
-    запись сводится к полной, а её id отвечает полной (новый g перепишет выбор)."""
+    """Инициалы и полное имя одного преподавателя объединяются. Запрос по краткому ID возвращает полный ID."""
     from whensclass.domain.models import GroupRef, Lesson, Snapshot
 
     d1, d2 = dt.date(2026, 9, 7), dt.date(2026, 9, 14)
@@ -230,9 +224,8 @@ def test_initials_are_merged_into_the_single_full_name():
 
 
 def test_full_name_with_a_typo_is_the_same_teacher():
-    """«Данил» и «Даниил» при тех же фамилии и отчестве —
-    один человек: в списке одно имя, у которого больше пар, и все пары у него.
-    Старый id отвечает им же. «Анна» и «Алла» — две буквы, двое разных."""
+    """Варианты «Данил» и «Даниил» при совпадении остальных частей имени объединяются под более частым именем.
+    Старый ID остаётся доступным. «Анна» и «Алла» остаются разными именами."""
     from whensclass.api.payloads import teacher_answer
     from whensclass.domain.models import GroupRef, Lesson, Snapshot
 
@@ -258,9 +251,8 @@ def test_full_name_with_a_typo_is_the_same_teacher():
 
 
 def test_old_id_of_a_corrected_name_answers_with_the_corrected_one():
-    """Колледж исправил опечатку везде: прежнего id в листе нет. Он отвечает
-    расписанием исправленного, а не 404 и «вас больше нет»; однофамилец с
-    другим именем — по-прежнему 404, а не чужие пары."""
+    """После исправления опечатки прежний ID должен вернуть расписание того же преподавателя.
+    Если найден только однофамилец с другим именем, нужен ответ 404."""
     from whensclass.api.payloads import teacher_answer
     from whensclass.domain.models import GroupRef, Lesson, Snapshot
     from whensclass.domain.teachers import same_person

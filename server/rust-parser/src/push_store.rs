@@ -131,8 +131,7 @@ impl Store {
         self.edit(dir, |records| {
             let endpoint = sub["endpoint"].as_str().unwrap().to_owned();
             let old = records.get(&endpoint);
-            // Проверяем под той же блокировкой, что и запись. Старые клиенты
-            // не передают номер изменения.
+            // Проверка версии и запись выполняются под одной блокировкой. Старые клиенты версию не передают.
             if let Some(revision) = sub["revision"].as_u64()
                 && let Some(previous) = old.and_then(|s| s["revision"].as_u64())
                 && revision <= previous

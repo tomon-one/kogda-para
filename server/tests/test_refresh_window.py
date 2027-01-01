@@ -1,6 +1,4 @@
-"""Окно из нескольких листов: следующий лист недописан, отвергнут или ещё
-не начался, а текущий исправен — правки текущего доходят до людей.
-"""
+"""Проблемы с будущим листом не должны блокировать обновление текущего."""
 
 import datetime as dt
 import hashlib
@@ -320,8 +318,7 @@ def test_same_csv_after_failure_updates_replaced_gid(tmp_path, google, monkeypat
 
 
 def test_half_built_next_sheet_is_left_out_not_fatal(tmp_path, sent, fixture_csv, monkeypatch, google):
-    """Колледж завёл следующий лист и вписал в него один день: лист
-    пропускается до поры, а не валит весь набор со stale у всех."""
+    """Новый лист с одним заполненным днём пока пропускается без перехода в stale."""
     texts = {
         "лист": fixture_csv,
         "следующий": _first_day_only(fixture_csv, "14.09.2026 понедельник"),
@@ -409,9 +406,7 @@ def test_published_future_sheet_survives_timeout_and_restart(tmp_path, sent, fix
 def test_next_sheet_with_a_format_error_is_left_out_with_an_alarm(
     tmp_path, sent, fixture_csv, monkeypatch, google
 ):
-    """Черновик следующей вкладки с ошибкой формата (день недели не тот)
-    выпадает из окна, а владельцу — тревога. Если без него окну нечем покрыть
-    сегодня — это отказ."""
+    """Ошибка формата в черновике вызывает предупреждение. Отказ нужен, если без него нет данных на сегодня."""
     texts = {
         "лист": fixture_csv,
         "следующий": cell_replace(fixture_csv, "03.09.2026 четверг", "03.09.2026 пятница"),
@@ -435,8 +430,7 @@ def test_next_sheet_with_a_format_error_is_left_out_with_an_alarm(
     assert late.refresh(today=dt.date(2026, 9, 14)) is False
     assert "лист 'следующий'" in late.last_error
 
-    # Тот же заход по неизменным листам, когда текущий кончился: короткий
-    # путь по хешам не выдаёт окно, не покрывающее сегодня, за ok.
+    # Даже при совпадении хешей нужно проверить, что листы по-прежнему охватывают сегодня.
     assert r.refresh(today=dt.date(2026, 9, 14)) is False
     assert r.status == "stale" and "лист 'следующий'" in r.last_error
 
@@ -445,8 +439,7 @@ def test_next_sheet_with_a_format_error_is_left_out_with_an_alarm(
 def test_next_sheet_over_the_size_limit_is_left_out_with_an_alarm(
     tmp_path, sent, fixture_csv, monkeypatch, google
 ):
-    """Следующий лист больше предела: выпадает из окна, как отвергнутый, а не
-    роняет весь заход. Текущий принят, владельцу — тревога о следующем."""
+    """Превышение лимита размера будущим листом не мешает принять текущий и сообщить об ошибке."""
     monkeypatch.setattr(gsheets, "MAX_SHEET_CHARS", len(fixture_csv))
     texts = {"лист": fixture_csv, "следующий": fixture_csv + "x"}
     monkeypatch.setattr(
@@ -464,9 +457,7 @@ def test_next_sheet_over_the_size_limit_is_left_out_with_an_alarm(
 def test_week_moved_to_a_new_sheet_is_found_in_the_same_refresh(
     tmp_path, sent, fixture_csv, monkeypatch, google
 ):
-    """Колледж вынес текущую неделю в новый лист и стёр её из прежнего, а память
-    поиска помнит прежний длиннее. Сегодня пропало — служба забывает память про
-    листы окна и в том же заходе ищет заново, а не стоит в stale до воскресенья."""
+    """При переносе текущей недели служба сбрасывает сохранённые границы листов и повторяет поиск сразу."""
     import csv
     import io
 
@@ -504,9 +495,7 @@ def test_week_moved_to_a_new_sheet_is_found_in_the_same_refresh(
 
 
 def test_unfilled_sheet_after_a_break_is_not_a_failure(tmp_path, sent, fixture_csv, monkeypatch):
-    """Каникулы: старый лист кончился, колледж заводит следующий и дописывает
-    группу за группой. Недописанный лист, который начнётся позже сегодня, —
-    единственный в окне: это прежний снимок при ok, а не stale у всех."""
+    """На каникулах незавершённый лист с будущей датой начала не меняет статус прежнего снимка на stale."""
     from whensclass.parser.csv_schedule import Limits
 
     texts = {"старый": fixture_csv, "новый": weeks_later(fixture_csv, 3)}
@@ -550,8 +539,7 @@ def test_too_small_current_sheet_still_fails_and_names_itself(
 
 
 def test_window_of_sheets_starts_on_monday_like_the_app(tmp_path, sheet, sent, monkeypatch):
-    """Набор листов — с понедельника, как окно приложения: иначе в воскресенье
-    на стыке листов в снимке останется только будущий лист."""
+    """Начало периода в понедельник сохраняет текущую неделю при воскресном обновлении."""
     asked = []
 
     def window(start, days, state_dir, deep=False, *, downloaded=None):
@@ -567,9 +555,7 @@ def test_window_of_sheets_starts_on_monday_like_the_app(tmp_path, sheet, sent, m
 def test_only_the_failing_sheet_is_archived_as_rejected(
     tmp_path, sent, fixture_csv, monkeypatch, google
 ):
-    """Отвергнутым в архив ложится только упавший лист: исправный текущий не
-    получает чужое «нашёл всего». Отвергнутый следующий выпадает из окна,
-    отвергнутый текущий — отказ всего захода."""
+    """В архиве помечается только отклонённый лист. Отказ по текущему листу останавливает всё обновление."""
     broken = fixture_csv.replace("Дисциплина", "Предмет")
     texts = {"лист": fixture_csv, "следующий": broken}
     monkeypatch.setattr(
@@ -592,8 +578,7 @@ def test_only_the_failing_sheet_is_archived_as_rejected(
 def test_one_changed_sheet_of_two_rebuilds_the_whole_window(
     tmp_path, sent, fixture_csv, monkeypatch, google
 ):
-    """Окно из двух листов, изменился один —
-    снимок пересобирается из обоих."""
+    """Если изменился один из двух листов, для нового снимка всё равно нужны оба."""
     later = fixture_csv
     for old, new in (("02.09.2026", "14.09.2026"), ("03.09.2026", "15.09.2026"),
                      ("04.09.2026", "16.09.2026"), ("05.09.2026", "17.09.2026"),
@@ -624,9 +609,7 @@ def test_one_changed_sheet_of_two_rebuilds_the_whole_window(
 
 
 def test_shortened_sheet_corrects_the_search_memory(tmp_path, sent, fixture_csv, monkeypatch):
-    """Колледж стёр из старого листа недели, перенесённые в новый: память
-    поиска, помнившая старый лист длиннее, поправляется — иначе поиск снова
-    и снова брал бы его, а новый лист не читался бы никогда."""
+    """После переноса недель обновляются сохранённые границы листа, чтобы поиск нашёл новую вкладку."""
     from whensclass.sources.sheet_memory import SheetIndex
 
     SheetIndex(tmp_path).remember("лист", "1", dt.date(2026, 9, 2), dt.date(2026, 9, 26))

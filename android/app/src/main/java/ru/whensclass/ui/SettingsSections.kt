@@ -75,7 +75,7 @@ internal fun GroupSection(
 ) {
     Section(
         if (teacherMode) "Преподаватель" else "Группы и подгруппы",
-        // Строки добавляются и пропадают по одной: высота карточки едет за ними, а не прыгает.
+        // Плавно меняем высоту карточки при добавлении и удалении строк.
         modifier = Modifier.animateContentSize(),
     ) {
         val marks = if (teacherMode || extraGroups.isEmpty()) emptyList()
@@ -325,9 +325,7 @@ internal fun VersionSection(
                 )
             }
             if (!phone.canInstall) {
-                // Заранее: иначе системный запрос на установку из этого источника выглядит
-                // подозрительно, и осторожный человек отказывает. Имя — как у этого приложения: у
-                // tested своё.
+                // Заранее поясняем, зачем система запросит разрешение на установку. У tested своё имя приложения.
                 val name = androidx.compose.ui.res.stringResource(ru.whensclass.R.string.app_name)
                 Text(
                     "В первый раз Android попросит разрешить «$name» установку " +
@@ -339,7 +337,7 @@ internal fun VersionSection(
                 )
             }
             if (remember { Vendor.current() } == Vendor.SAMSUNG) {
-                // С One UI 6.1.1 «Автоблокировка» молча запрещает установку из файлов.
+                // В One UI 6.1.1 и новее «Автоблокировка» может запретить установку из APK.
                 Text(
                     "Samsung может не дать поставить: тогда выключите на время " +
                         "«Настройки» → «Безопасность и конфиденциальность» → «Автоблокировка».",
@@ -362,7 +360,7 @@ internal fun VersionSection(
                 )
             }
         } else {
-            // Кнопка отвечает всегда, и «не дозвонился» отдельно от «новее нет».
+            // При ручной проверке различаем ошибку соединения и отсутствие обновлений.
             if (updateChecked && !checkingUpdate) {
                 Text(
                     if (updateFailed) {
@@ -395,7 +393,7 @@ internal fun VersionSection(
 /** Разделы «Данные и ответственность» и «О приложении». */
 @Composable
 internal fun AboutSections(teacherMode: Boolean, loadDiagnostics: suspend () -> String) {
-    // Два текста, которые читают один раз, — одной карточкой.
+    // Объединяем сведения о данных и приложении в одной карточке.
     Section("Данные и ответственность") {
         Text(
             (if (teacherMode) {

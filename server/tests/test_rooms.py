@@ -91,8 +91,7 @@ def test_a_shared_lesson_is_one_sighting_of_a_room():
 
 
 def test_dot_before_the_subject_does_not_split_a_stream():
-    """«.Математика» у одной группы потока и «Математика» у другой — одна пара
-    одной строкой, и без преподавателя — не накладка."""
+    """Лишняя точка в названии не превращает общую пару потока в два занятия даже без преподавателя."""
     snap = _snapshot()
     snap.schedule["б"][DAY] = [Lesson(number=5, subject="Математика", room="269")]
     snap.schedule["в"][DAY] = [Lesson(number=5, subject=".Математика", room="269")]

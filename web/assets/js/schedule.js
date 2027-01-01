@@ -1,6 +1,5 @@
-// Расписание: окно дней, пропущенные дни, другие выбранные группы, идущая пара.
-// Правила те же, что в приложении (ScheduleRepository.kt, ScheduleMerge.kt,
-// DayList.kt, DayFormat.kt).
+// Период расписания, пропущенные дни и текущая пара.
+// Общие с приложением правила описаны в ScheduleRepository.kt, ScheduleMerge.kt, DayText.kt и DayFormat.kt.
 
 import { addDays, collegeNow, dayOfYear, isDate, plural, weekday } from './time.js';
 import { isCancelled, isOnline, onlineLabel, pairLabel, roomLabel, subjectBase, subjectKey, withoutCredit } from './format.js';
@@ -9,10 +8,7 @@ import { isNeighbours, onlyAt } from './group-merge.js';
 /** Дней в окне: эта неделя и следующая, с понедельника. */
 export var DAYS = 14;
 
-/**
- * Отметка окна: понедельник и размер. Сменилась неделя — окно перезапрашивается,
- * даже если таблица на сервере та же.
- */
+/** Понедельник и число дней определяют период запроса. При смене недели даже неизменённая таблица нужна заново. */
 export function windowMark(from) {
   return from + '/' + DAYS;
 }
@@ -34,8 +30,8 @@ export function rememberSubjects(catalog, days, source) {
 }
 
 /**
- * Предметы расписания строками таблицы сокращений: варианты с пометкой таблицы
- * сведены к названию без неё. `names` — все написания, `sn` — подсказка из словаря.
+ * Строки словаря сокращений объединяют варианты одного предмета без пометок о зачёте и экзамене.
+ * names содержит варианты написания, sn — подсказку из словаря.
  */
 export function subjectRows(days, catalog, custom) {
   var rows = [];
@@ -98,9 +94,8 @@ export function subjectCatalogRows(sources, history, legacy, custom) {
 }
 
 /**
- * Дни, которых нет в ответе, а по листу они есть, — воскресенье или будень без
- * строки. Только между первым и последним пришедшим днём и только внутри
- * `cov`: выдумывать дни за краем листа нельзя. У вставленного `absent`.
+ * Пустые дни с absent добавляются только между датами ответа и в пределах покрытия листа cov.
+ * За его границами отсутствие данных не означает выходной.
  */
 export function daysWithGaps(schedule) {
   var present = schedule.days || [];
@@ -121,13 +116,13 @@ export function daysWithGaps(schedule) {
   return out;
 }
 
-/** Первый день не раньше `date`; все раньше — последний. */
+/** Индекс первого дня начиная с date. Если все даты раньше, используется последний день. */
 export function dayIndex(days, date) {
   for (var i = 0; i < days.length; i++) if (days[i].d >= date) return i;
   return Math.max(0, days.length - 1);
 }
 
-/** «09:00» → секунды от полуночи; null — не время. */
+/** Секунды от полуночи или null для некорректного времени. */
 export function parseTime(value) {
   var m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(value || '');
   if (!m) return null;
@@ -138,10 +133,7 @@ export function parseTime(value) {
   return h * 3600 + min * 60 + s;
 }
 
-/**
- * Номер пары, которая идёт сейчас, по сетке звонков. Конец включительно с
- * точностью до секунды: в 10:30:01 пара «до 10:30» уже не идёт.
- */
+/** Последняя секунда пары включена. При окончании в 10:30 занятие перестаёт считаться текущим в 10:30:01. */
 export function currentLessonNumber(bells, day, now) {
   if (!bells || day !== now.date) return null;
   var keys = Object.keys(bells);
@@ -158,10 +150,8 @@ export function currentLessonNumber(bells, day, now) {
 }
 
 /**
- * «Где преподаватель сейчас» — только по расписанию: идущая пара (номер, место,
- * группы, до скольки), окно между парами или «пар больше нет». Перемен и уходов
- * не знаем, об этом говорит подпись рядом. null — сказать нечего: день служба не
- * прочитала. `now` — {date, sec} (collegeNow).
+ * Занятость преподавателя определяется по расписанию и времени колледжа (collegeNow).
+ * Если данных о дне или звонках недостаточно, результат — null.
  */
 export function teacherNow(schedule, now) {
   var day = (schedule.days || []).find(function (d) { return d.d === now.date; });
@@ -169,7 +159,7 @@ export function teacherNow(schedule, now) {
     var cov = schedule.cov || [];
     return cov.length === 2 && cov[0] <= now.date && now.date <= cov[1] ? 'Сегодня пар нет' : null;
   }
-  // Что в этот день, служба не знает: «свободен» было бы выдумкой.
+  // Непрочитанный день не подтверждает, что преподаватель свободен.
   if (day.un) return null;
   if (day.absent) return 'Сегодня выходной';
   var bells = dayBells(schedule, day);
@@ -203,7 +193,7 @@ export function teacherNow(schedule, now) {
   return previous ? 'Свободен с ' + previous.to + ' до ' + next.from : 'Свободен до ' + next.from;
 }
 
-/** Место пары: «онлайн», «каб. 214»; у блока в двух кабинетах — через запятую. */
+/** Места параллельных занятий перечисляются через запятую. */
 function placeOf(lessons) {
   var rooms = [];
   lessons.forEach(function (l) {
@@ -223,10 +213,7 @@ function groupsOf(lessons) {
   return names.join(', ') || null;
 }
 
-/**
- * Звонки дня: свои, если колледж записал их этому дню в таблице (сокращённые
- * пары), иначе обычные. Свои заменяют обычные целиком.
- */
+/** Особые звонки дня, например при сокращённых парах, полностью заменяют обычную сетку. */
 export function dayBells(schedule, day) {
   return (day && day.bl) || (schedule && schedule.bells) || {};
 }
@@ -238,9 +225,8 @@ export function possibleAnthem(lesson, bells) {
 }
 
 /**
- * С какого дня открыть список (openingDay в DayList.kt): сегодня, а когда
- * последний звонок сегодня уже прозвенел — завтра, как «Аудитории».
- * Сегодняшние пары остаются выше. `now` — {date, sec} (collegeNow).
+ * С момента последнего звонка список открывается на завтрашнем дне (openingDay в DayText.kt).
+ * Сегодняшние занятия остаются доступны выше.
  */
 export function openingDay(bells, now) {
   var last = Object.keys(bells || {}).map(Number).filter(function (n) { return !isNaN(n); })
@@ -249,14 +235,14 @@ export function openingDay(bells, now) {
   return end != null && now.sec >= end ? addDays(now.date, 1) : now.date;
 }
 
-/** Звонки дня по дате: дня в расписании нет — обычные. */
+/** Для отсутствующей даты используется обычная сетка звонков. */
 export function bellsOn(schedule, date) {
   var days = (schedule && schedule.days) || [];
   for (var i = 0; i < days.length; i++) if (days[i].d === date) return dayBells(schedule, days[i]);
   return dayBells(schedule, null);
 }
 
-// Службе нужно время прочитать лист. Разносим запросы клиентов за общим Wi-Fi.
+// Смещение даёт службе время прочитать лист и распределяет запросы клиентов за общим Wi-Fi.
 export function refreshDue(schedule, ms, last, offset) {
   var now = collegeNow(ms);
   var minute = Math.floor((now.sec - offset) / 60);
@@ -278,7 +264,7 @@ export function refreshDue(schedule, ms, last, offset) {
     ms - last >= 5 * 60000;
 }
 
-/** «09:00–10:30»; одно начало, если конца нет; null — пары нет в сетке. */
+/** Время пары без обязательного окончания. Если в сетке нет начала, результат — null. */
 export function lessonTime(bells, number) {
   var range = bells && bells[String(number)];
   if (!range || !range[0]) return null;
@@ -291,31 +277,25 @@ var FREE = [
   'Пар нет. Совсем',
   'Пусто. Так тоже бывает',
 ];
-/** Ещё одна — только студенту. */
+/** Дополнительная подпись для студентов. */
 var FREE_STUDENT = ['Пар нет. Можно одичать'];
 
 var STATE_WORDS = { session: 'сессия', holidays: 'каникулы', practice: 'практика' };
 
-/**
- * Календарный график колледжа (stateWord в DayText.kt): день
- * сессии, каникул или практики. Незнакомое состояние — null, обычный день.
- */
+/** Для неизвестного состояния календаря действует обычное расписание (stateWord в DayText.kt). */
 export function stateWord(state) {
   return STATE_WORDS[state] || null;
 }
 
-/** Пустой день по графику: вместо шутки «пар нет» — что на самом деле. */
+/** Календарная пометка дня имеет приоритет над стандартной подписью «Пар нет». */
 export function stateDayText(state) {
   var word = stateWord(state);
   return word ? word.charAt(0).toUpperCase() + word.slice(1) : null;
 }
 
 /**
- * Что написать в день без пар (freeDay в DayList.kt — правила одни).
- * Строка выбирается по дате. Воскресенье и день, которого в ответе нет, —
- * «Выходной». Студенту: первый из двух свободных — «повезло дважды»,
- * сегодня до полудня — про шторы; преподавателю — только прежние фразы.
- * `now` — {date, sec} (collegeNow).
+ * Подпись свободного дня определяется по дате и роли (freeDay в DayText.kt).
+ * Для студентов учитываются время колледжа и начало двухдневной паузы.
  */
 export function freeDay(day, teacher, freePairStart, now) {
   if (day.absent) return 'Выходной';
@@ -330,10 +310,8 @@ export function freeDay(day, teacher, freePairStart, now) {
 }
 
 /**
- * Пометки дня, который служба не прочитала (unreadNotes в DayText.kt):
- * своего — без имени, у преподавателя — с группами из `ug` (и `uk`, где пары
- * прежние), у других выбранных групп — с их именами. `kept` — пары прежние,
- * `missing` — их нет.
+ * Пометки непрочитанного дня (unreadNotes в DayText.kt). kept означает сохранённые пары, missing — отсутствие данных.
+ * У преподавателя ug и uk различают затронутые группы, а у студента unOthers перечисляет дополнительные группы.
  */
 export function unreadNotes(day) {
   var out = [];
@@ -361,7 +339,7 @@ export function unreadNotes(day) {
   return out;
 }
 
-// Больше трёх групп (день без даты задевает все) — числом: список занял бы экран.
+// При большом числе групп в предупреждении достаточно их количества.
 function joinNames(names) {
   var n = names.length;
   if (n > 3) return n + (n % 10 === 1 && n % 100 !== 11 ? ' группы' : ' групп');
@@ -369,8 +347,8 @@ function joinNames(names) {
 }
 
 /**
- * Под названием дня: «2 пары · до 12:10» (daySummary в DayText.kt). Свои и не
- * отменённые; считаются номера — две подгруппы в одну пару дают одну.
+ * В сводке дня учитываются уникальные номера своих неотменённых пар (daySummary в DayText.kt).
+ * Одновременные занятия подгрупп считаются одной парой.
  */
 export function daySummary(lessons, groups, bells) {
   var numbers = [];
@@ -396,7 +374,7 @@ function othersOnly(lessons, groups) {
   return slots.length ? 'Пары т' + onlyAt(slots, groups).slice(1) : null;
 }
 
-/** День будний, пришёл с сервера и без своих пар — для «повезло дважды». */
+/** Для «повезло дважды» нужен подтверждённый день без своих занятий. */
 export function freeOwnDay(day, groups) {
   if (!day || day.st || day.absent || day.un === 'missing' || !isDate(day.d) || weekday(day.d) === 6) return false;
   var lessons = day.l || [];
@@ -414,10 +392,7 @@ export function startsFreePair(days, index, groups) {
   return !!(free(0) && free(1) && !free(-1) && !free(2));
 }
 
-/**
- * День внутри снимка: дни есть и до, и начиная с него. Воскресенья и праздника
- * в ответе нет — снимок с ними вокруг всё равно свежий (как coversToday в приложении).
- */
+/** Пропущенные внутри диапазона даты, например воскресенья, не требуют обновления снимка (coversToday в приложении). */
 export function coversDay(schedule, date) {
   var days = (schedule && schedule.days) || [];
   return days.some(function (d) { return d.d >= date; }) && days.some(function (d) { return d.d <= date; });
@@ -435,11 +410,8 @@ function copyNames(source, target, key) {
 }
 
 /**
- * Ответ службы — к форме из docs/api.md: поле чужого типа отбрасывается или
- * приводится. Иначе одно такое поле (кабинет числом, звонок строкой)
- * сохранилось бы и вешало страницу на «Загрузке…» при каждом открытии, даже
- * после починки службы. Не похоже на расписание вовсе — исключение:
- * обновление не удалось, прежнее остаётся.
+ * Перед сохранением поля приводятся к формату docs/api.md, иначе ошибка в данных повторится при каждом открытии.
+ * Если ответ нельзя распознать как расписание, обновление прерывается и сохраняется прежний снимок.
  */
 function cleanBells(raw) {
   var out = {};

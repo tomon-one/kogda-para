@@ -6,10 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Выключатели сбоя сервера и пропажи подгруппы отделены от «изменений», но
- * пока человек их не трогал, повторяют их.
- */
+/** Уведомления о сбоях и пропаже подгруппы наследуют общую настройку до первого изменения. */
 class NotifyFlagTest {
 
     @Test

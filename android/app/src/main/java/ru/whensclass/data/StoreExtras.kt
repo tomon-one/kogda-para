@@ -37,10 +37,7 @@ suspend fun ScheduleStore.adoptExtra(oldId: String, id: String, name: String) {
     }
 }
 
-/**
- * Группа ответила 404 при здоровом сервере. Подтверждается тем же часом, что и пропажа своей
- * ([gone]). true — подтверждено.
- */
+/** Отсутствие группы подтверждает повторный 404 от исправного сервера спустя [GONE_CONFIRM_MILLIS]. */
 suspend fun ScheduleStore.noteExtraNotFound(id: String, nowMillis: Long): Boolean {
     var confirmed = false
     editExtras { list ->
@@ -54,7 +51,7 @@ suspend fun ScheduleStore.noteExtraNotFound(id: String, nowMillis: Long): Boolea
     return confirmed
 }
 
-/** Группы снова отвечают: отметки о пропаже — прочь, их пары вернутся. */
+/** При успешном ответе снимаем отметку об отсутствии группы. */
 suspend fun ScheduleStore.clearExtrasNotFound(ids: Set<String>) {
     if (ids.isEmpty()) return
     editExtras { list ->
@@ -62,7 +59,7 @@ suspend fun ScheduleStore.clearExtrasNotFound(ids: Set<String>) {
     }
 }
 
-/** Пропавшие группы, о которых уведомление сказало. */
+/** Группы, об отсутствии которых уже показано уведомление. */
 suspend fun ScheduleStore.markExtrasTold(ids: Set<String>) {
     editExtras { list -> list.map { if (it.id in ids) it.copy(told = true) else it } }
 }
@@ -101,9 +98,8 @@ internal fun ScheduleStore.writeExtras(prefs: MutablePreferences, groups: List<E
 }
 
 /**
- * Правка списка остальных групп одной записью: прочитанное и записанное — из одного состояния.
- * Расписания убранных — прочь сразу ([writeExtras]): иначе при повторном выборе вернулся бы прошлый
- * снимок.
+ * Изменяем список и удаляем снимки исключённых групп за одну запись ([writeExtras]).
+ * Иначе при повторном выборе группы на экране появится устаревшее расписание.
  */
 internal suspend fun ScheduleStore.editExtras(change: (List<ExtraGroup>) -> List<ExtraGroup>) {
     editExtras { list, _ -> change(list) }

@@ -1,15 +1,13 @@
-// Вкладка «Аудитории»: какие кабинеты свободны по расписанию на паре дня,
-// какие заняты и где накладки (docs/api.md, /v2/rooms). «По расписанию» —
-// всерьёз: ключей, переносов и мероприятий таблица колледжа не знает.
+// Занятость аудиторий и совпадения пар определяются по таблице (docs/api.md, /v2/rooms).
+// Фактическая доступность кабинетов может отличаться из-за переносов и мероприятий.
 
 import { h, spinner, loadFailed, shiftBack, failureText, registerSectionView } from './dom.js';
 import { addDays, dayTitle, plural } from '../time.js';
 import { currentLessonNumber, lessonTime, openingDay, parseTime } from '../schedule.js';
 
-// Время пар — функциями расписания (schedule.js): пара идёт до звонка
-// включительно, иначе вкладки расходились бы на звонке.
+// Момент окончания пары включён в интервал, как и в schedule.js.
 
-/** Пара по умолчанию: сегодня — идущая или следующая, иначе первая. */
+/** Для сегодняшнего дня выбирается текущая или ближайшая пара, после занятий — последняя. Для других дат — первая. */
 function defaultPair(body, numbers, now) {
   if (!numbers.length) return 1;
   if (body.date !== now.date) return numbers[0];
@@ -30,24 +28,24 @@ function dayLabel(date, today) {
   return dayTitle(date, today).split(',')[0];
 }
 
-/** Кабинет и кто в нём: каждая пара — своей строкой (группа, предмет, преподаватель). */
+/** Каждое занятие в кабинете получает отдельную строку. */
 function busyLine(room, entries) {
   return h('div', { class: 'room-busy' },
     h('div', { class: 'room-name' }, room),
     entries.map(function (e) {
-      // Точка держится за предметом: строка не начинается с «· Фамилия».
+      // Неразрывный пробел удерживает разделитель рядом с названием предмета.
       return h('div', { class: 'room-use' },
         h('span', { class: 'room-group' }, e.g),
         ' ' + e.s + (e.t && e.t.length ? '\u00a0· ' + e.t[0] : ''));
     }));
 }
 
-/** Сколько дней показывать: сегодня, завтра и следующий учебный — дальше колледж всё равно переставит. */
+/** В списке доступны первые три даты из ответа /v2/rooms. */
 var DAYS_SHOWN = 3;
 /** Сколько длится появление после смены дня или пары (motion.css, rooms-enter). */
 var ENTER_MS = 260;
 
-/** Только что сменили день или пару — то, что зависит от выбора, въезжает; перестройка продолжает с того же места. */
+/** После перерисовки анимация выбора дня или пары продолжается с прежнего места. */
 function entering(el, st, cls) {
   var since = Date.now() - st.changedAt;
   if (since < ENTER_MS) {
@@ -61,8 +59,7 @@ export function roomsView(app) {
   var wrap = h('div', { class: 'rooms' });
   var now = app.now();
   var st = app.state.roomsUi || (app.state.roomsUi = { date: null, pair: null, changedAt: 0 });
-  // Выбор дня и пары — на тот день, когда сделан: назавтра вкладка снова на
-  // сегодня и идущей паре (chosenOn в приложении), а не на прошедшем дне.
+  // При смене даты выбор сбрасывается, чтобы раздел вновь открывался на текущем дне.
   if (st.on && st.on !== now.date) {
     st.date = null;
     st.pair = null;
@@ -77,7 +74,7 @@ export function roomsView(app) {
     app.render();
   }
 
-  /** Ряд «День»: из этого дня или из любого уже загруженного — пока выбранный грузится или не пришёл. */
+  /** Пока выбранный день загружается, список дат доступен из кэша других дней. */
   function dayChips(days, selected) {
     return h('div', null, h('span', { class: 'chips-label muted' }, 'День'), h('div', { class: 'chips' }, days.map(function (d) {
       var c = chip(dayLabel(d, now.date), d === selected, function () {
@@ -88,7 +85,7 @@ export function roomsView(app) {
     })));
   }
 
-  // Уже показанное — перезапросить, когда полежало (data.js, ROOMS_FRESH_MS).
+  // Частота повторного запроса определяется ROOMS_FRESH_MS в data.js.
   app.loadRooms(date, false);
   if (body === 'missing' && st.date) {
     st.date = null;
@@ -110,9 +107,8 @@ export function roomsView(app) {
 
   var numbers = Object.keys(body.bells || {}).map(Number).sort(function (a, b) { return a - b; });
   var days = (body.days && body.days.length ? body.days : [body.date]).slice(0, DAYS_SHOWN);
-  // Поздно вечером сегодняшние пары кончились — сразу к следующему дню.
-  // Завтрашнего дня уже нет в таблице (колледж его убрал) — остаться на
-  // сегодня: иначе «дня нет» вернуло бы сюда, а отсюда снова туда, без конца.
+  // После последнего звонка автоматически открывается следующая доступная дата.
+  // Проверка missing предотвращает цикл возвратов, если эта дата исчезла из таблицы.
   if (!st.date && body.date === now.date && days.length > 1 && numbers.length &&
       app.state.rooms[days[1]] !== 'missing' && openingDay(body.bells, now) !== now.date) {
     st.date = days[1];
@@ -155,15 +151,15 @@ export function roomsView(app) {
       free++;
       (floors[r.floor] = floors[r.floor] || []).push(number);
     });
-    // Этажа не знает ни один кабинет корпуса (Вход 2) — без пустой колонки подписей.
+    // Колонка этажей нужна, только если известен этаж хотя бы одного свободного кабинета.
     var labelled = Object.keys(floors).some(function (f) { return !!f; });
     picked.appendChild(h('div', { class: 'list-card room-card' },
       h('div', { class: 'room-building' }, b.name),
-      // Из тех, где по таблице бывают пары: других кабинетов колледжа в ней нет (пояснение внизу).
+      // Общее число кабинетов включает только аудитории, встречающиеся в расписании.
       h('div', { class: 'room-count muted' }, 'свободно ' + free + ' из ' + plural(b.rooms.length, 'кабинета', 'кабинетов', 'кабинетов')),
       free ? Object.keys(floors).sort().map(function (f) {
         return h('div', { class: 'room-floor' },
-          // Без этажа («55/1») — пустая подпись: кабинеты в одну колонку с остальными.
+          // Пустая подпись сохраняет выравнивание кабинетов без известного этажа.
           labelled ? h('span', { class: 'room-floor-label muted' }, f ? f + ' этаж' : '') : null,
           h('div', { class: 'room-free' }, floors[f].map(function (room) {
             return h('span', { class: 'room-chip' }, room);
@@ -172,8 +168,7 @@ export function roomsView(app) {
   });
 
   if (clashes.length) {
-    // В таблице на одно время в кабинет поставлены разные пары — ошибка колледжа
-    // или перенос: кто-то из них будет в другом месте.
+    // Для одновременных занятий в одном кабинете расписание не позволяет определить фактическое место.
     picked.appendChild(h('h3', { class: 'section-title' }, 'Две пары в одном кабинете'));
     picked.appendChild(h('p', { class: 'room-note top' }, 'По таблице здесь в одно время разные пары — уточните, где ваша.'));
     picked.appendChild(h('div', { class: 'list-card' }, clashes.map(function (c) { return busyLine(places[c.room] || c.room, c.lessons); })));

@@ -1,22 +1,21 @@
-// Что сайт помнит о сервере: состояние, неудачи связи подряд и 404 групп
-// (как ScheduleStore в приложении). Наружу — через repo.js.
+// Состояние сервера, серии сетевых ошибок и обработка 404 для выбранных расписаний (ScheduleStore в приложении).
 
 import * as api from './api.js';
 import * as store from './store.js';
 
-/** Неудачи с таким перерывом — не одна цепочка (UNREACHABLE_STREAK_GAP приложения). */
+/** После длинного перерыва начинается новая серия ошибок (UNREACHABLE_STREAK_GAP в приложении). */
 var UNREACHABLE_STREAK_GAP_MS = 3 * 60 * 60 * 1000;
 var UNREACHABLE_BROKEN_AFTER_MS = 30 * 60 * 1000;
 
-/** 404 подтверждается повтором не раньше чем через час: опечатку колледж чинит быстрее. */
+/** Интервал подтверждения 404 даёт время исправить опечатку в таблице. */
 var GONE_CONFIRM_MS = 60 * 60 * 1000;
 
 export var STATUS_UNREACHABLE = 'unreachable';
 
-/** Автор сказал, что колледж правит таблицу (`refresh` в /v2/meta). */
+/** Значение editing в поле refresh означает, что колледж редактирует таблицу. */
 export var STATUS_EDITING = 'editing';
 
-/** {status, src_url, since} — как сервер сказал о себе в последний раз. */
+/** Последнее известное состояние сервера с адресом таблицы и временем последней проверки. */
 export function serverState() {
   return store.get('server') || { status: 'ok' };
 }
@@ -26,7 +25,7 @@ export function serverBroken() {
   return !!s.status && s.status !== 'ok';
 }
 
-/** Своё уже отвечало 404 при здоровом сервере — подтверждения ещё нет. */
+/** Запись о 404 при исправном сервере сохраняется до успешного ответа или смены выбора. */
 export function goneSuspected() {
   return !!store.get('gone');
 }
@@ -37,9 +36,8 @@ export function gone() {
 }
 
 /**
- * Состояние обновления. Непрочитанные дни одной-двух групп служба отдаёт
- * общим `stale` для прежних версий, а `refresh` — без них: их пометка — у
- * самих дней (`un` в расписании), не плашкой сбоя на всех.
+ * Старое поле status может содержать stale из-за отдельных непрочитанных дней.
+ * Поле refresh отражает общий сбой, а un отмечает затронутые дни в расписании.
  */
 export function health(meta) {
   return meta.refresh || meta.status;
@@ -48,15 +46,15 @@ export function health(meta) {
 function putServerState(status, srcUrl, since, checked) {
   var old = serverState();
   var next = { status: status || 'ok' };
-  // Адрес таблицы — только если пришёл: без него плашке сбоя некуда вести.
+  // Последний известный адрес таблицы нужен для ссылки в сообщении о сбое.
   if (srcUrl || old.src_url) next.src_url = srcUrl || old.src_url;
   if (since) next.since = since;
-  // Когда служба последний раз читала таблицу: о телефоне говорит fetchedAt, и путать их нельзя.
+  // checked — время проверки таблицы службой, fetchedAt — время проверки расписания браузером.
   if (checked) next.checked = checked;
   store.set('server', next);
 }
 
-/** Своё расписание тоже подтверждает связь, даже если meta не дошёл. */
+/** Успешная загрузка расписания подтверждает доступность сервера даже без ответа /v2/meta. */
 export function noteAnswer(meta) {
   store.remove('unreachable');
   store.set('lastOk', Date.now());
@@ -68,12 +66,12 @@ export function noteAnswer(meta) {
   }
 }
 
-/** Нужны две неудачи подряд при живой сети и полчаса с последнего ответа. */
+/** Для предупреждения нужны две ошибки подряд при доступной сети и полчаса без успешного ответа. */
 export function noteUnreachable() {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   var now = Date.now();
   var u = store.get('unreachable');
-  // Вечерняя неудача и утренняя — не две подряд.
+  // Большой перерыв между проверками прерывает серию ошибок.
   var streak = !!u && now - (u.last || 0) < UNREACHABLE_STREAK_GAP_MS;
   var chain = { since: streak ? u.since : now, last: now, count: streak ? (u.count || 1) + 1 : 1 };
   store.set('unreachable', chain);
@@ -84,19 +82,16 @@ export function noteUnreachable() {
 }
 
 /**
- * Пришло уведомление «выберите заново»: служба уже ждала свой час, и
- * следующее 404 своего — подтверждённое, без второго часа. Подсказка живёт
- * сутки и снимается первым же ответом своего и новым выбором: вернулась
- * группа — не повод сразу верить будущему 404.
+ * После уведомления «выберите заново» служба уже подтвердила отсутствие расписания.
+ * Следующий 404 не требует часового ожидания. Подсказка действует сутки, до успешной загрузки или смены выбора.
  */
 export function expectGone() {
   store.set('goneHint', Date.now());
-  // Свой — запросить в этом же заходе, даже если таблица не менялась: иначе
-  // подсказка пролежала бы сутки и подтвердила бы любое будущее 404 сразу.
+  // Проверка нужна сразу даже при прежнем gen, чтобы подсказка не подтвердила более поздний 404.
   store.remove('gen');
 }
 
-/** Отметить 404; true — подтверждено повтором через час. */
+/** Повторный 404 через час или недавнее уведомление подтверждает отсутствие расписания. */
 export function noteNotFound(now) {
   var g = store.get('gone');
   var hint = store.get('goneHint');
@@ -108,7 +103,7 @@ export function noteNotFound(now) {
   return confirmed;
 }
 
-/** Первое 404 у добавленной группы сохраняет её пары до подтверждения. */
+/** При первом 404 дополнительная группа сохраняет пары до подтверждения. */
 export function extraNotFound(group, now) {
   if (group.goneSince == null) return Object.assign({}, group, { goneSince: now });
   if (now - group.goneSince >= GONE_CONFIRM_MS) return Object.assign({}, group, { gone: true });

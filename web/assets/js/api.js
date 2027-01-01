@@ -1,9 +1,7 @@
-// Оба канала сайта читают один API. Для локальной разработки остаётся прокси web_dev.py.
-//
-// ETag и 304 браузер обрабатывает сам: `cache: 'no-cache'` велит каждый раз
-// сверяться с сервером.
+// У основного сайта и tested общий API. Локально запросы идут через прокси web_dev.py.
+// При cache: 'no-cache' браузер сам сверяет ETag с сервером и обрабатывает 304.
 
-// Ответы — единицы килобайт: дольше 15 с ждать незачем.
+// Таймаут для небольших JSON-ответов совпадает с сообщением в data.js.
 var TIMEOUT_MS = 15000;
 
 export function apiFetch(path, init) {
@@ -51,7 +49,7 @@ async function getJson(path) {
   }
 }
 
-// marks=1 — сайт знает пометку непрочитанного дня (docs/api.md).
+// marks=1 включает поддержку отметок непрочитанных дней (docs/api.md).
 function query(from, days) {
   return '?from=' + encodeURIComponent(from) + '&days=' + days + '&marks=1';
 }
@@ -88,7 +86,7 @@ export function teacher(id, from, days) {
   return getJson('/v2/teacher/' + encodeURIComponent(id) + query(from, days));
 }
 
-/** Короткий ответ `days=1` — чтобы узнать, под каким id сервер знает старый. */
+/** Для проверки нового id преподавателя по старому достаточно одного дня. */
 export function teacherOne(id) {
   return getJson('/v2/teacher/' + encodeURIComponent(id) + '?days=1');
 }

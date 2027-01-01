@@ -36,8 +36,7 @@ internal fun ChosenTeacher(
     onBack: () -> Unit,
 ) {
     val today = now.toLocalDate()
-    // Палец на строке с именем листает список, как с полоски: в альбомной строка и полоска — почти
-    // весь экран над парами.
+    // В альбомной ориентации над списком мало места, поэтому прокрутку можно начать и со строки имени.
     val dragSink = remember { mutableStateOf<((Float) -> Unit)?>(null) }
     Column(modifier = Modifier.fillMaxSize()) {
         if (schedule == null || schedule.days.isEmpty()) plates?.invoke()
@@ -68,7 +67,7 @@ internal fun ChosenTeacher(
             )
         }
         when {
-            // Обновление открытого — без крутилки на месте пар: прокрутка и прочитанное остаются, пока не пришло новое.
+            // До получения новых данных сохраняем текущие пары и позицию прокрутки.
             loading && schedule == null -> Centered { CircularProgressIndicator() }
             schedule == null -> Centered {
                 Text(
@@ -84,11 +83,10 @@ internal fun ChosenTeacher(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            // Дней нет — не пустой экран, а объяснение с выходом к таблице, как у своего расписания.
+            // Для пустого расписания показываем пояснение и ссылку на таблицу.
             else -> if (!explainMissing(schedule, today, null)) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // «Сейчас» — над днями: искать сегодняшний день не надо. Только у преподавателя
-                    // из списка: открытый из «Пересдач» — не тот, о ком спрашивают.
+                    // Блок «Сейчас» показываем только при выборе преподавателя из списка.
                     if (teacherList) teacherNow(schedule, now)?.let { TeacherNowCard(it) }
                     ScheduleDays(
                         modifier = Modifier.weight(1f),
@@ -106,7 +104,7 @@ internal fun ChosenTeacher(
     }
 }
 
-/** Что у преподавателя сейчас — строкой по расписанию и честной подписью под ней. */
+/** Текущая пара преподавателя по расписанию с пояснением источника. */
 @Composable
 private fun TeacherNowCard(line: String) {
     CardFrame(

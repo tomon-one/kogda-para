@@ -31,8 +31,8 @@ def measure_binary(args):
         for day, pairs in days.items():
             evidence[day].append(pairs)
 
-    # wait4 снимает точный пик RSS дочернего процесса. Отдельный лёгкий
-    # запускатель нужен, чтобы fork не унаследовал память подготовки JSON.
+    # Отдельный процесс запускает парсер и через wait4 измеряет его пиковый RSS.
+    # Память на подготовку JSON в замер не входит.
     runner = """
 import json, os, sys, time
 binary = sys.argv[1]

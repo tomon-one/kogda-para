@@ -138,10 +138,7 @@ internal fun assessmentTime(value: String): String {
 /** Ниже этой высоты (альбомная, половина экрана) шапка и вкладки уезжают при прокрутке. */
 internal const val SHORT_SCREEN_DP = 480
 
-/**
- * Низ рядов вкладок с отступом до списка. «Стекло»: список уходит под шапку и вкладки и по этой границе
- * размывает себя под ними (DayList.kt).
- */
+/** Нижняя граница вкладок задаёт область размытия списка в «Стекле» (DayList.kt). */
 internal val LocalTabsBottom = androidx.compose.runtime.compositionLocalOf<androidx.compose.runtime.State<Float>?> { null }
 
 @Composable
@@ -154,12 +151,8 @@ private fun topTabs(teacherMode: Boolean): List<Tab> =
     if (teacherMode) listOf(Tab.TEACHERS, Tab.STUDENTS) else listOf(Tab.STUDENTS, Tab.TEACHERS)
 
 /**
- * Вкладки над разделом и сам раздел ([content]). Нижний ряд (аттестация, аудитории)
- * уезжает вместе со списком и возвращается, когда список докручен до верха, как на сайте. Раздел из
- * нижнего ряда, опубликованный график ([session]) или настройка ([rowStays]) — ряд стоит.
- *
- * В альбомной и компактной раскладке уезжают оба верхних ряда, а полоска дней недели остаётся: она
- * живёт в списке ([DayList]).
+ * Нижний ряд закреплён, если выбрана его вкладка, есть график аттестации ([session]) или включён [rowStays].
+ * В низком окне и компактном режиме скрываем оба ряда. Полоска дней остаётся частью [DayList].
  */
 @Composable
 internal fun ScheduleTabs(
@@ -176,10 +169,10 @@ internal fun ScheduleTabs(
 ) {
     val tabsBottom = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val top = topTabs(teacherMode)
-    // В альбомной ряды уезжают всегда: шапка иначе отнимает больше половины высоты.
+    // При небольшой высоте окна закреплённая шапка заняла бы слишком много места.
     val short = shortScreen()
     val tight = compactView(compact)
-    // В компактном виде место нужно карточкам: оба ряда уезжают, как в альбомной.
+    // В компактном режиме освобождаем место под карточки, скрывая оба ряда при прокрутке.
     val rowsGo = short || tight
     val lowerIndex = when (current) {
         Tab.EXAMS, Tab.RETAKES -> 0
@@ -188,7 +181,7 @@ internal fun ScheduleTabs(
     }
     val pinned by rememberUpdatedState((lowerIndex >= 0 || session.live || rowStays) && !rowsGo)
     var rowHeight by remember { mutableIntStateOf(0) }
-    // Насколько ряды уехали вверх: от минус их высоты до нуля.
+    // Смещение рядов от минус суммарной высоты до нуля.
     var shift by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(current, session.live, rowStays, tight) { shift = 0f }
     val scope = rememberCoroutineScope()
@@ -205,7 +198,7 @@ internal fun ScheduleTabs(
                 return used
             }
 
-            // Вверх — сначала уезжает ряд, потом листается список.
+            // При прокрутке вверх сначала скрываем вкладки, затем сдвигаем список.
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 resumeAt = SystemClock.uptimeMillis() + 250
                 if (!scrolling) {
@@ -221,7 +214,7 @@ internal fun ScheduleTabs(
                 return if (available.y < 0f) Offset(0f, move(available.y)) else Offset.Zero
             }
 
-            // Вниз — ряд возвращается тем, что список не смог взять: он уже наверху.
+            // Открываем вкладки за счёт остатка прокрутки после достижения начала списка.
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
                 if (available.y > 0f) Offset(0f, move(available.y)) else Offset.Zero
         }
@@ -435,7 +428,7 @@ private fun TabPages(
     }
 }
 
-/** Объяснение вместо пустого экрана: пустой раздел без слов читается как поломка. */
+/** Пояснение причины отсутствия данных в разделе. */
 @Composable
 internal fun Explanation(
     title: String,
@@ -483,7 +476,7 @@ internal fun ExplanationContent(
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 8.dp),
         )
-        // Колледж не выложил или сервер не нашёл лист — отсюда не видно; зато видно, где лежит ответ.
+        // Отсутствие листа в ответе сервера ещё не означает, что колледж его не опубликовал. Даём ссылку на источник.
         sourceUrl?.let { url ->
             ActionButton(
                 label = "Открыть таблицу колледжа",

@@ -4,7 +4,7 @@ import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Часы экрана и будильник перерисовки ждут ближайшего звонка или полуночи. */
+/** Экран и виджеты обновляют время при ближайшем звонке или в 00:01, смотря что наступит раньше. */
 class NextTickTest {
 
     private val bells = mapOf("1" to listOf("09:00", "10:30"), "2" to listOf("10:40", "12:10"))
@@ -35,8 +35,7 @@ class NextTickTest {
 
     @Test
     fun `в первую минуту суток — сегодняшние 00_01, а не первый звонок`() {
-        // Будильник, заведённый в 00:00:30, не должен перешагнуть сегодняшние
-        // 00:01 и встать на 09:00.
+        // В 00:00:30 ближайшее обновление приходится на 00:01, ещё до первого звонка.
         assertEquals(
             LocalDateTime.of(2026, 9, 28, 0, 1),
             nextTick(bells, LocalDateTime.of(2026, 9, 28, 0, 0, 30)),

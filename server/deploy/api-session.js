@@ -50,7 +50,7 @@ function schedule(r) {
     const teacher = match[1] === 'teacher' || (match[1] === 'home' && r.args.kind === 'teacher');
     const item = image ? 'png:' + match[2] + '/' + match[3] : (teacher ? 't:' : 'g:') + match[2];
     const kind = android ? 'android' : browser ? 'web' : 'guest';
-    // У гостей за одним IP общий счётчик. Его сигнал сам по себе не повод закрывать доступ.
+    // Один IP может объединять много гостей, поэтому его счётчика недостаточно для блокировки.
     const limit = android ? 48 : browser ? 24 : 96;
     const now = Date.now();
     const bucket = Math.floor(now / windowMs);
@@ -87,7 +87,7 @@ function quota(group) {
     if (!group) return '';
     const counts = ngx.shared.whensclass_reads;
     const owner = group.owner;
-    // У массовой выборки общий лимит по обе стороны границы пятиминутки.
+    // Для массовой выборки лимит действует и при смене пятиминутного интервала.
     const key = 'wide' + group.client;
     const wide = counts.get(key) > Date.now();
     if (!wide && !bulk(group, counts.get(owner))) return '';
@@ -100,8 +100,8 @@ function known(group) {
     return group && (counts.has(group.owner) || counts.has(signature((group.bucket - 1) + group.client)));
 }
 
-// Даже точное совпадение за общим Wi-Fi может принадлежать соседу.
-// Отмечаем серию только после выдачи расписания, вне решения о квоте.
+// За общим Wi-Fi одинаковые запросы могут прийти от разных пользователей.
+// Серия учитывается после выдачи расписания и не влияет на решение по текущему запросу.
 function repeatedFirst(r, read) {
     const counts = ngx.shared.whensclass_reads;
     const network = counter(read, ':first:' + r.remoteAddress, 96);
@@ -204,7 +204,7 @@ function respond(r) {
         }
         if (r.status === 200) observe(r);
     } catch (e) {
-        // Сбой измерения не должен ломать выдачу расписания.
+        // Ошибка сбора статистики не должна прерывать выдачу расписания.
         r.variables.whensclass_observation = 'unavailable';
     }
     const site = r.headersIn['Sec-Fetch-Site'];

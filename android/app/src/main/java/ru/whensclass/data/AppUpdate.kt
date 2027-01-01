@@ -27,35 +27,30 @@ import ru.whensclass.BuildConfig
 import ru.whensclass.notify.Notifications
 
 /**
- * Проверка и установка обновлений. Проверка и загрузка автоматические, установка по кнопке сессией
- * установщика Android: она возвращает итог, неудача видна в настройках. Установку человек
- * подтверждает в системном окне (USER_ACTION_REQUIRED): приложение, которое ставит файлы само,
- * Play Protect принимает за дроппер.
+ * Пользователь подтверждает установку в системном окне (USER_ACTION_REQUIRED).
+ * Сессия установщика Android возвращает результат для показа в настройках.
  */
 class AppUpdate(private val context: Context, private val api: ScheduleApi) {
 
-    // Одна загрузка за раз: две в тот же файл стирают друг другу байты.
+    // Параллельные загрузки могут повредить один и тот же файл.
     private val downloading = Mutex()
 
     private companion object {
-        /** Куда кладём скачанное. Внутренняя память: снаружи туда не залезть. */
+        /** Папка APK во внутренней памяти приложения. */
         const val DIR = "updates"
         const val APK = "application/vnd.android.package-archive"
-        /** Потолок от ошибки сервера, а не размер сборки: она весит около 2,5 МБ. */
+        /** Лимит защищает от ошибочного размера APK в ответе сервера. */
         const val MAX_SIZE = 16L * 1024 * 1024
-        /** Экран проверяет сборку не чаще раза в полчаса ([checkForScreen]). */
+        /** Срок действия успешной проверки на экране ([checkForScreen]). */
         const val CHECK_EVERY_MILLIS = 30L * 60 * 1000
-        /** Не дозвонился — экран спросит снова не раньше чем через столько. */
+        /** Пауза перед повторной проверкой на экране после ошибки. */
         const val FAILED_EVERY_MILLIS = 10L * 60 * 1000
         const val BACKGROUND_EVERY_MILLIS = 5L * 60 * 1000
-        /** Фон спрашивает GitHub не чаще раза в шесть часов ([announceIfNew]). */
+        /** Минимальный интервал фоновых запросов к GitHub ([announceIfNew]). */
         const val GITHUB_EVERY_MILLIS = 6L * 60 * 60 * 1000
     }
 
-    /**
-     * Что известно о новой сборке. «Не дозвонился» отдельно от «обновлений нет»: не писать
-     * «Установлена последняя версия», не зная этого.
-     */
+    /** При сбое проверки нельзя утверждать, что установлена последняя версия. */
     sealed interface Check {
         data class Available(val release: ReleaseDto) : Check
         data object UpToDate : Check
@@ -85,13 +80,10 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
 
     private val checks = CheckCache()
 
-    /** Когда экран сам спрашивал GitHub — не чаще раза в полчаса. */
+    /** Время последнего запроса к GitHub с экрана. */
     private var screenGithubAt = 0L
 
-    /**
-     * Проверка для экрана: при открытии и возвращении — не чаще [CHECK_EVERY_MILLIS], по
-     * уведомлению о версии — всегда. Не пора — прежний ответ.
-     */
+    /** При переходе из уведомления о версии [force] отключает кэш проверки. */
     suspend fun checkForScreen(force: Boolean): Check = checks.get(force = force) {
         val now = System.currentTimeMillis()
         val github = force || now - screenGithubAt !in 0 until CHECK_EVERY_MILLIS
@@ -101,8 +93,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
     suspend fun check(github: Boolean = true): Check = checks.get(force = true) { fetch(github) {} }
 
     private suspend fun fetch(github: Boolean, askedGithub: () -> Unit): Check = withContext(Dispatchers.IO) {
-        // Сервер не ответил — спросить выпуски на GitHub: починка или новый адрес сервера должны
-        // дойти и когда он лежит.
+        // Через GitHub можно получить исправление или новый адрес сервера даже при сбое основного API.
         val release = runCatching { api.release() }.getOrNull()
             ?: (if (github) { askedGithub(); runCatching { api.githubRelease() }.getOrNull() } else null)
         when {
@@ -112,7 +103,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         }
     }
 
-    /** Сказать о новой сборке, если она вышла (про одну — раз). Зовётся из фонового обновления. */
+    /** Фоновое уведомление о новой версии показывается один раз на сборку. */
     suspend fun announceIfNew(store: ScheduleStore) {
         if (!store.notifyUpdatesEnabled()) return
         val result = checks.get(background = true) {
@@ -131,37 +122,31 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
             "Вышла версия ${release.versionName}",
             release.notes.ifBlank { "Откройте настройки, чтобы установить." },
         )
-        // Засчитываем, только если система уведомление приняла: иначе после выдачи разрешения о сборке не сказали бы.
+        // Если система отклонила уведомление, повторим его после выдачи разрешения.
         if (shown) store.setAnnouncedVersion(release.versionCode)
     }
 
-    /** Чем кончилась попытка обновиться. */
+    /** Результат подготовки или установки обновления. */
     sealed interface Result {
-        /**
-         * Файл скачан и проверен; [intent] открывает системный установщик.
-         * Открывает экран: из фона Android 10+ запуск молча отбрасывает.
-         */
+        /** APK проверен. Экран открывает [intent], поскольку Android 10+ ограничивает запуск из фона. */
         data class Ready(val file: File, val versionCode: Int, val intent: Intent) : Result
-        /** Сессия установщика не открылась — [intent] открывает его окно, как раньше. */
+        /** Если сессия недоступна, [intent] открывает установщик напрямую. */
         data class Manual(val intent: Intent) : Result
         data class Failed(val why: String) : Result
     }
 
-    /** Загрузка или установка идёт; null — не идёт. Иначе — чем кончилась, пока экран не забрал. */
+    /** Состояние загрузки или установки. Результат хранится до вызова [taken]. */
     sealed interface Download {
         data object Running : Download
         data class Done(val result: Result) : Download
     }
 
-    // Загрузка живёт здесь, а не в экране: поворот пересоздаёт экран, и она началась бы второй раз.
+    // Поворот экрана не должен прерывать загрузку и запускать её заново.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _download = MutableStateFlow<Download?>(null)
     val download: StateFlow<Download?> = _download.asStateFlow()
 
-    /**
-     * Скачивает обновление и готовит установщик одним нажатием. Итог — в [download]; экран забирает
-     * его через [taken].
-     */
+    /** Результат загрузки доступен в [download] до вызова [taken]. */
     fun start(release: ReleaseDto) {
         if (_download.value == Download.Running) return
         _download.value = Download.Running
@@ -172,10 +157,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         }
     }
 
-    /**
-     * Не вышло с сервера — та же сборка с GitHub (другой номер человек не выбирал). Не вышло и там
-     * — первая причина.
-     */
+    /** На GitHub ищем только выбранную сборку. При двух неудачах возвращаем первую ошибку. */
     private suspend fun fetchWithFallback(release: ReleaseDto): Result {
         val first = runCatching { fetchAndInstall(release) }.getOrElse { Result.Failed(updateFailure(it)) }
         if (first !is Result.Failed) return first
@@ -200,8 +182,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         }
         val file = File(dir(), name(release))
         if (!ready(file, release)) {
-            // Качаем во временное имя и переименовываем после сверки размера: обрезанный APK
-            // установщик встречает невнятной ошибкой разбора пакета.
+            // Файл остаётся временным до проверки размера, чтобы установщик не получил неполный APK.
             file.delete()
             val partial = File(dir(), name(release) + ".part")
             partial.delete()
@@ -215,7 +196,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
                 return Result.Failed("файл дошёл не целиком: $written из ${release.size} байт")
             }
         }
-        // Размер — не подлинность: APK другого пакета Android поставил бы рядом как новое приложение.
+        // Android может установить APK с другим именем пакета как отдельное приложение.
         genuine(file, release)?.let { why ->
             file.delete()
             return Result.Failed(why)
@@ -225,12 +206,11 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
     }
 
     /**
-     * Отдаёт проверенный файл установщику Android; итог придёт в [InstallResultReceiver]. Сессия не
-     * открылась — [Result.Manual]. Здесь, а не в экране: смена [download] перезапускает экран, и
-     * установка отменила бы сама себя.
+     * Результат установки получит [InstallResultReceiver]. При сбое сессии доступен [Result.Manual].
+     * Установка идёт вне экрана, чтобы изменение [download] не отменило её при перезапуске эффекта.
      */
     fun install(ready: Result.Ready) {
-        // Сразу: экран, забирая итог ([taken]), не должен стереть неудачу ниже.
+        // Меняем состояние до запуска корутины, чтобы [taken] не сбросил результат установки.
         _download.value = Download.Running
         scope.launch {
             runCatching { session(ready) }.onFailure {
@@ -255,7 +235,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
                     ready.file.inputStream().use { it.copyTo(out) }
                     session.fsync(out)
                 }
-                // Изменяемый: установщик дописывает в него статус и окно подтверждения.
+                // Установщику нужен изменяемый PendingIntent для передачи статуса и запроса подтверждения.
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                 val result = Intent(context, InstallResultReceiver::class.java)
@@ -269,12 +249,12 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         }
     }
 
-    /** Установщик ждёт подтверждения в своём окне: итог придёт, только если в нём ответят. */
+    /** Пока пользователь не ответит в системном окне, результата установки не будет. */
     internal fun awaitingUser() {
         if (_download.value == Download.Running) _download.value = null
     }
 
-    /** Итог от установщика ([InstallResultReceiver]). Удачный приходит уже новой сборке. */
+    /** Результат от [InstallResultReceiver]. Статус успешной установки получает уже новая сборка. */
     internal fun installed(status: Int) {
         _download.value = when (status) {
             PackageInstaller.STATUS_SUCCESS -> null
@@ -282,7 +262,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         }
     }
 
-    /** null — файл наш: тот же пакет, та же подпись, объявленный номер. Иначе — почему нет. */
+    /** Возвращает причину отказа или null, если пакет, версия и подпись прошли проверку. */
     private fun genuine(file: File, release: ReleaseDto): String? {
         val pm = context.packageManager
         val archive = archiveInfo(pm, file) ?: return "скачанный файл — не приложение"
@@ -298,8 +278,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
         val mine = certificates(runCatching { installedInfo(pm) }.getOrNull(), currentOnly = true)
         val theirs = certificates(archive, currentOnly = false)
         if (!signedAlike(mine, theirs)) {
-            // Совет «удалить и поставить заново» рядом с текстом обновления с сервера позволил бы
-            // завладевшему сервером увести людей на свою сборку.
+            // Удаление приложения лишит Android возможности сверить подпись с установленной версией.
             return "подпись файла не та. Не удаляйте приложение ради этого " +
                 "обновления и не ставьте файл по ссылкам из его текста — напишите автору в " +
                 "Telegram: @toomonn"
@@ -326,10 +305,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
             pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
         }
 
-    /**
-     * Отпечатки сертификатов. [currentOnly] — только нынешний: история
-     * ротированного ключа идёт от старого к новому, нынешний последний.
-     */
+    /** При ротации ключей [currentOnly] оставляет последний сертификат в истории подписи. */
     @Suppress("DEPRECATION")
     private fun certificates(info: PackageInfo?, currentOnly: Boolean): Set<String> {
         if (info == null) return emptySet()
@@ -353,10 +329,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
     private fun versionCode(info: PackageInfo): Long =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
 
-    /**
-     * Готов ли файл к установке: размер совпал с объявленным сервером. Иначе оборванная загрузка
-     * сошла бы за готовую.
-     */
+    /** Сверка с заявленным размером исключает незавершённые загрузки. */
     private fun ready(file: File, release: ReleaseDto): Boolean =
         file.exists() && release.size > 0 && file.length() == release.size
 
@@ -365,7 +338,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
     // Имя по номеру сборки: две сборки могут называться одинаково.
     private fun name(release: ReleaseDto): String = "kogda-para-${release.versionCode}.apk"
 
-    /** Убирает всё, кроме текущего файла, — иначе прошлые сборки копятся. */
+    /** После успешной загрузки хранится только текущий APK. */
     private fun sweep(keep: File) {
         dir().listFiles()?.forEach { file ->
             if (file != keep) file.delete()
@@ -373,8 +346,8 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
     }
 
     /**
-     * Намерение для установщика — явное: неявное ACTION_VIEW с правом чтения получило бы любое
-     * приложение с фильтром на APK. Системного нет — неявное: иначе не обновиться.
+     * По возможности выдаём доступ к APK только системному установщику.
+     * Если его нет, оставляем неявный ACTION_VIEW.
      */
     private fun installIntent(file: File): Intent {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
@@ -392,10 +365,7 @@ class AppUpdate(private val context: Context, private val api: ScheduleApi) {
 
 internal const val EXTRA_VERSION = "ru.whensclass.update.VERSION"
 
-/**
- * Итог сессии установщика. Попросил подтверждения — открыть окно: человек только что нажал
- * «Обновить». Остальное — в [AppUpdate].
- */
+/** Открывает системное окно подтверждения и передаёт результат установки в [AppUpdate]. */
 class InstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
@@ -406,12 +376,12 @@ class InstallResultReceiver : BroadcastReceiver() {
             val opened = confirm != null && runCatching {
                 context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }.isSuccess
-            // Окно у человека: брошенное оно итога не пришлёт, и «Обновляется…» висело бы до смерти процесса.
+            // Снимаем индикатор сразу. Если пользователь оставит окно без ответа, результат может не прийти.
             if (opened) updates.awaitingUser() else updates.installed(PackageInstaller.STATUS_FAILURE)
             return
         }
         updates.installed(status)
-        // Сборку поставили — об этом скажет уже новая (MidnightReceiver, MY_PACKAGE_REPLACED).
+        // Успешную установку фиксирует новая сборка в MidnightReceiver по MY_PACKAGE_REPLACED.
         if (status == PackageInstaller.STATUS_SUCCESS) return
         val code = intent.getIntExtra(EXTRA_VERSION, 0)
         val why = installFailure(status)

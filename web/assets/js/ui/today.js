@@ -1,5 +1,4 @@
-// Главный экран: шапка, вкладки, своё расписание и чужие (TodayScreen.kt,
-// TeacherScreen.kt).
+// Главный экран с вкладками и расписаниями групп и преподавателей (TodayScreen.kt, TeacherScreen.kt).
 
 import { h, icon, actionButton, actionLink, dialog, closeDialog, spinner, shiftBack, standalone, isIos, installKind, loadFailed, segmented, sectionView } from './dom.js';
 import { dayCards } from './days.js';
@@ -14,21 +13,19 @@ import { isSection, tabOrder } from '../state.js';
 
 var CHANNEL_URL = 'https://t.me/kogda_para_news';
 
-/** Сколько секунд грузится таблица колледжа. */
+/** Оценка времени загрузки таблицы для счётчика сэкономленного времени. */
 var SHEET_SECONDS = 8;
 
 export function mainScreen(app) {
   var teacherMode = app.isTeacher();
   var own = app.chosen();
   var route = app.route;
-  // Вкладка: у студента своё — «Студентам», у преподавателя — «Преподавателям».
+  // Личное расписание открывается на вкладке, соответствующей выбранной роли.
   var tab = isSection(route.kind) ? route.kind
     : route.kind === 'teachers' ? 'teachers'
     : route.kind === 'groups' ? 'students'
     : teacherMode ? 'teachers' : 'students';
-  // С ролью — своя память: своя вкладка преподавателя — не то, что смотрел студент.
-  // Открытый из «Пересдач» — не память вкладки: её нажатие ведёт к тому, что
-  // открывали на ней самой.
+  // Для каждой роли сохраняется свой путь на вкладке. Переход из «Пересдач» к преподавателю его не меняет.
   var viaRetakes = route.kind === 'teachers' && route.id && app.state.viaRetakes === route.id;
   if (!viaRetakes) {
     app.state.viaRetakes = null;
@@ -41,8 +38,7 @@ export function mainScreen(app) {
   var session = assessment(app.state.exams, app.state.retakes, now.date);
   app.state.assessment = session;
   var live = session.live;
-  // Полоска дней — у своего расписания, когда оно есть.
-  // Дней нет (воскресенье до выкладки) — без полоски: нажимать некуда.
+  // Календарь нужен только при наличии дней в расписании.
   var view = !route.kind && !teacherMode ? comparisonView(app, now.date) : null;
   var comparison = view && view.comparison;
   var picker = view && view.picker;
@@ -53,21 +49,18 @@ export function mainScreen(app) {
     strip.classList.add('with-comparison');
     strip.appendChild(picker);
   }
-  // Компактный вид: ряды разделов уезжают при листании, наверху остаются
-  // шапка и полоска дней — у списка она и переключатель, и навигация. В обычном
-  // виде ряды прилипают, как раньше.
+  // В компактном режиме при прокрутке закреплены только шапка и календарь.
+  // В обычном режиме в шапку входят и вкладки.
   var compact = app.compact();
   var firstRow = tabs(app, tab, teacherMode);
   var head = h('div', { class: 'head' }, topbar(app, own), channelPlate(app),
     compact ? null : firstRow,
     live && !compact ? secondTabs(app, tab, session) : null);
   var content = h('main', { class: 'content' }, strip ? null : picker);
-  // Страница открывается у сегодняшнего дня: над полоской ряд был бы выше экрана,
-  // поэтому он прилипает и уходит при листании вниз, как в приложении. На своих
-  // разделах ряд стоит: уходить некуда, он и есть переключатель.
+  // При открытии у выбранного дня ряд разделов остаётся видимым до прокрутки вниз.
+  // Внутри самих разделов он нужен постоянно для переключения.
   var row = live && !compact ? null : secondTabs(app, tab, session);
-  // Открытый преподаватель или группа: ряд разделов — над именем, в шапке, как
-  // в приложении и как при идущих пересдачах.
+  // При просмотре группы или преподавателя ряд разделов закреплён над именем.
   if (row && !compact && route.kind && route.id) {
     head.appendChild(row);
     row = null;
@@ -75,19 +68,17 @@ export function mainScreen(app) {
   var rowStays = isSection(tab);
   if (row && !compact && (strip || rowStays)) row.classList.add('float');
   if (row && !compact && rowStays) row.classList.add('stays');
-  // Полоска — под рядами вкладок, прилипает под шапкой.
+  // Календарь закрепляется под шапкой.
   var screen = h('div', { class: 'screen main' + (teacherMode && !route.kind ? ' with-bottom' : '') },
     head, compact ? [firstRow, row] : row, strip, content);
 
-  // Сбой и пропажа — на любой вкладке: иначе чужое
-  // расписание во время сбоя выглядело бы свежим. На расписании — у сегодняшнего
-  // дня, куда страница прокручивается.
+  // Предупреждения о сбое или пропаже расписания нужны на всех вкладках, в том числе при просмотре других групп.
   if (route.kind && !route.id) {
     var top = plates(app);
     if (top) content.appendChild(top);
   }
   if (route.kind && route.id) {
-    // Имя — часть шапки: прилипает с ней и размывается с ней одним слоем.
+    // Имя включено в шапку для общего слоя размытия.
     var box = chosenView(app, route.kind, route.id);
     head.appendChild(box.querySelector('.chosen-head'));
     if (box.querySelector('[data-day]')) screen.insertBefore(weekStrip(now.date, now.date), content);
@@ -121,7 +112,7 @@ export function mainScreen(app) {
   } else {
     ownView(app, content, comparison, schedule);
     if (teacherMode) {
-      // Своё расписание преподавателя — сразу, остальные — по кнопке.
+      // Личное расписание преподавателя открывается сразу, список остальных доступен по кнопке.
       screen.appendChild(h('div', { class: 'bottom-bar' },
         h('button', { type: 'button', class: 'text-button', onclick: function () { app.go('teachers'); } },
           'Посмотреть других преподавателей')));
@@ -130,10 +121,7 @@ export function mainScreen(app) {
   return screen;
 }
 
-/**
- * Почему у ⟳ крестик, а не галочка; null — всё хорошо. Та же строка уходит
- * чтецу экрана, чтобы он не сказал «обновлено» при крестике.
- */
+/** Причина ошибки используется и для индикатора, и для экранного диктора. При успехе результат — null. */
 export function refreshLabel(app) {
   if (app.state.refreshFailed) return 'Не удалось обновить расписание';
   if (app.state.partial) {
@@ -149,9 +137,8 @@ export function refreshLabel(app) {
 }
 
 /**
- * Тихая строка под названием группы. Говорит о службе, а не о телефоне: время
- * проверки телефона — `fetchedAt`, и смешивать их нельзя. Нечего сказать о
- * службе (сервер не отвечает телефону, сборка не та) — остаётся время телефона.
+ * Строка состояния показывает время проверки таблицы на сервере или начало сбоя.
+ * Если этих данных нет, fetchedAt указывает время последней проверки в браузере.
  */
 export function serviceLine(app) {
   var server = app.server();
@@ -185,11 +172,7 @@ function topbar(app, own) {
     }, icon('settings')));
 }
 
-/**
- * ⟳ в шапке. Отдельно от шапки: докрутка, галочка и её угасание меняют только
- * её (render.js, redrawRefresh) — перестройка всего экрана в эти полторы секунды
- * съедала нажатия, пришедшиеся на неё.
- */
+/** redrawRefresh в render.js обновляет кнопку отдельно. Перерисовка всего экрана во время анимации может прервать нажатие. */
 export function refreshButton(app) {
   var s = app.state;
   var broken = refreshLabel(app);
@@ -197,8 +180,7 @@ export function refreshButton(app) {
   var refreshIcon;
   var label;
   if (s.flash) {
-    // Запрос прошёл, но сервер отдал прежнее: галочка обещала бы свежесть,
-    // которой нет. Подробности — на плашке.
+    // Полученный ответ может содержать устаревшие данные. Тогда вместо галочки нужна отметка об ошибке.
     refreshIcon = icon(broken ? 'close' : 'check');
     label = broken || 'Расписание обновлено';
     var since = Date.now() - s.flashAt;
@@ -211,8 +193,7 @@ export function refreshButton(app) {
     if (spinning) refreshIcon.style.setProperty('--spin-shift', -((Date.now() - s.spinStart) % 450) + 'ms');
     label = 'Обновить расписание';
   }
-  // Пока крутится — не disabled, а aria-disabled и пропуск нажатий:
-  // выключенная кнопка теряет фокус клавиатуры.
+  // aria-disabled с проверкой нажатия позволяет сохранить фокус клавиатуры во время обновления.
   return h('button', {
     type: 'button', class: 'icon-button', 'aria-label': label, title: label, 'data-key': 'refresh',
     'aria-disabled': spinning ? 'true' : null,
@@ -224,7 +205,7 @@ var TAB_NAMES = {
   students: 'Студентам', teachers: 'Преподавателям', rooms: 'Аудитории',
 };
 
-/** Кнопка вкладки; [extra] — свои атрибуты поверх (подсветка идущих пересдач). */
+/** Дополнительные атрибуты нужны для подсветки вкладки с опубликованным графиком. */
 function tabButton(tab, on, onclick, extra, title) {
   return h('button', Object.assign({
     type: 'button', class: 'tab' + (on ? ' on' : ''), 'aria-current': on ? 'page' : null, 'data-key': 'tab:' + tab,
@@ -235,8 +216,8 @@ function tabButton(tab, on, onclick, extra, title) {
 function tabs(app, current, teacherMode) {
   return h('nav', { class: 'tabs', 'aria-label': 'Разделы' }, tabOrder(teacherMode).map(function (tab) {
     return tabButton(tab, tab === current, function () {
-      // Вкладка — к тому, что на ней было открыто (TodayScreen.kt: вкладки
-      // помнят своё); в первый раз своя — своё расписание, чужая — список.
+      // Вкладка восстанавливает последний открытый путь (TodayScreen.kt).
+      // При первом открытии доступны личное расписание на своей вкладке и список на соседней.
       var mine = teacherMode ? tab === 'teachers' : tab === 'students';
       var opened = app.state.opened[teacherMode + tab];
       var path = opened != null ? opened : mine ? '' : teacherMode ? 'groups' : 'teachers';
@@ -256,9 +237,8 @@ function secondTabs(app, current, session) {
 }
 
 /**
- * Один раз, когда расписание уже выбрано: у сайта есть канал новостей. Стоит в
- * шапке и прилипает с ней, а не среди дней.
- * И кнопка, и крестик убирают плашку насовсем.
+ * После выбора расписания в шапке появляется ссылка на канал.
+ * Переход по ссылке или закрытие плашки отключает её повторный показ.
  */
 function channelPlate(app) {
   if (!app.chosen() || app.channelSeen()) return null;
@@ -273,7 +253,7 @@ function channelPlate(app) {
     channel);
 }
 
-/** Плашки: группы нет в таблице, сервер в сбое. */
+/** Предупреждения об отсутствии расписания, недоступности сети и состоянии сервера. */
 function plates(app) {
   var out = [];
   var own = app.chosen();
@@ -287,8 +267,7 @@ function plates(app) {
         (app.saved() ? 'На экране — последнее, что было.' : 'Выберите заново.')),
       actionButton('Выбрать заново', function () { app.go(teacherMode ? 'pick/self' : 'pick'); })));
   }
-  // Другая группа пропала из таблицы — сказать об этом, а не убирать её пары
-  // молча (приложение тут присылает уведомление).
+  // Если дополнительная группа исчезла из таблицы, нужно пояснить отсутствие её пар.
   var goneExtras = teacherMode ? [] : app.extras().filter(function (g) { return g.gone; });
   if (goneExtras.length) {
     var names = goneExtras.map(function (g) { return g.name; });
@@ -300,7 +279,7 @@ function plates(app) {
         : 'Их пары не показываются и вернутся сами, когда они появятся. Если их переименовали — выберите заново в настройках.'),
       actionButton('Настройки', function () { app.go('settings'); })));
   }
-  // Без сети — сказать, что на экране не обновится: сам сбой сервера тут ни при чём.
+  // Вне сети расписание остаётся доступным без обновлений.
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     out.push(h('div', { class: 'plate' },
       h('div', { class: 'plate-title' }, 'Нет сети'),
@@ -308,7 +287,7 @@ function plates(app) {
   }
   var server = app.server();
   if (server.status === STATUS_EDITING) {
-    // Автор сказал: таблицу правит колледж — не сбой сервера, а ожидание.
+    // На время редактирования таблицы колледжем достаточно сообщения об ожидании.
     var source = sheetLink(app.saved(), app.now().date, server.src_url);
     out.push(h('div', { class: 'plate' },
       h('div', { class: 'plate-title plate-quiet' }, 'Колледж правит таблицу'),
@@ -335,14 +314,10 @@ function plates(app) {
   return out.length ? h('div', { class: 'plates' }, out) : null;
 }
 
-/**
- * Объяснение вместо пустого экрана; null — объяснять нечего. Пустой раздел
- * без единого слова читается как поломка.
- */
+/** Пояснение для пустого расписания или null, если оно не требуется. */
 function explainMissing(app, schedule, loading, fallback) {
-  // Своё — 404 от здорового сервера, а сохранённого нет: сказать сразу, а не
-  // «проверьте интернет». Час подтверждения нужен, только чтобы не прятать
-  // сохранённое.
+  // Первый 404 от исправного сервера можно показать сразу, если сохранённых пар нет.
+  // Час ожидания защищает уже загруженный снимок от временных изменений в таблице.
   if (!schedule && !loading && fallback !== null && app.goneSuspected() && !app.gone()) {
     var teacherMode = app.isTeacher();
     return explanation(teacherMode ? 'Вас с таким именем нет в таблице' : 'Группы с таким названием нет в таблице',
@@ -382,17 +357,14 @@ function ownView(app, content, comparison, schedule) {
     if (platesEl) content.appendChild(platesEl);
     content.appendChild(missing);
   } else {
-    // Вместе с парами остальных выбранных групп — только на экране.
+    // Расписания дополнительных групп объединяются с основным только для отображения.
     content.appendChild(dayCards(schedule, app.now(), platesEl, app.scrollTarget(), comparison));
   }
   var bar = installBar(app);
   if (bar) content.appendChild(bar);
 }
 
-/**
- * Установка — внизу своего расписания: на виду, а не только в настройках.
- * Где браузер даёт установку — кнопка; на айфоне её нет, там подсказка.
- */
+/** Под личным расписанием доступна кнопка установки или инструкция для iOS. */
 function installBar(app) {
   var kind = installKind(standalone(), !!app.installPrompt(), isIos());
   if (!kind) return null;
@@ -418,7 +390,7 @@ function chosenView(app, kind, id) {
   if (!ready || other.loading) {
     box.appendChild(spinner());
   } else if (other.notFound) {
-    // Сервер ответил: такого нет. Не «проверьте интернет» — ссылка устарела.
+    // При HTTP 404 ссылка могла устареть, хотя связь с сервером есть.
     box.appendChild(explanation(kind === 'teachers' ? 'Такого преподавателя нет в таблице' : 'Такой группы нет в таблице',
       'Ссылка устарела или название в таблице поменяли. Найдите в списке.'));
   } else if (!other.schedule) {
@@ -428,7 +400,7 @@ function chosenView(app, kind, id) {
   } else {
     var missing = explainMissing(app, other.schedule, false, null);
     if (other.failed) box.appendChild(h('p', { class: 'nothing' }, 'Не обновилось — на экране прежнее.'));
-    // «Сейчас» — над днями: искать сегодняшний день не надо.
+    // Текущая занятость видна без прокрутки к сегодняшнему дню.
     if (!missing && kind === 'teachers') {
       var line = teacherNow(other.schedule, app.now());
       if (line) {
@@ -437,7 +409,7 @@ function chosenView(app, kind, id) {
           h('div', { class: 'teacher-now-note' }, 'По расписанию — перемен и уходов не знаем.')));
       }
     }
-    // Плашки — перед днём, на котором список откроется: вечером это завтра.
+    // Предупреждения предшествуют выбранному дню. Вечером это может быть уже завтра.
     box.appendChild(missing || dayCards(other.schedule, app.now(), platesEl, openingDate(other.schedule)));
   }
   if (platesEl && !platesEl.parentNode) box.insertBefore(platesEl, box.children[1] || null);
@@ -446,10 +418,7 @@ function chosenView(app, kind, id) {
 
 // ——— счёт ответов ———
 
-/**
- * Счёт: сколько раз таблицу открывать не пришлось. Прячется под долгим
- * нажатием на название: ничто на него не указывает, и не должно.
- */
+/** Скрытый счётчик открывается долгим нажатием на заголовок и оценивает сэкономленное время. */
 function showTally(app) {
   var tally = app.tally();
   var total = tally.opens;
@@ -465,13 +434,13 @@ function showTally(app) {
   ], [{ label: 'Ладно', onClick: closeDialog }]);
 }
 
-/** Долгое нажатие — пальцем или мышью; правый щелчок тоже. */
+/** Срабатывает при долгом нажатии или щелчке правой кнопкой мыши. */
 function onLongPress(el, fire) {
   var timer = null;
   var firedAt = 0;
   function once() {
     cancel();
-    // Долгое касание на Android даёт ещё и contextmenu — второй раз не открывать.
+    // В Android долгое касание может вызвать ещё и contextmenu. Повторный вызов открыл бы второй диалог.
     if (Date.now() - firedAt < 1000) return;
     firedAt = Date.now();
     fire();

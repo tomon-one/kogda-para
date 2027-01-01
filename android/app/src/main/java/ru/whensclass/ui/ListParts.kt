@@ -39,8 +39,8 @@ internal fun List<GroupDto>.search(query: String): List<GroupDto> {
 }
 
 /**
- * Подходит ли имя под запрос. Без регистра, «ё» как «е», без пробелов, дефисов и косых: дефис на
- * русской клавиатуре спрятан, «исп924» должно находить «ИСП-924/1», а «Еринобу» — «Ёринобу».
+ * Поиск игнорирует регистр, пробелы, дефисы и косые черты, приравнивает «ё» к «е».
+ * Так «исп924» находит «ИСП-924/1» без переключения клавиатуры.
  */
 internal fun searchQuery(query: String): (String) -> Boolean {
     val wanted = searchKey(query)
@@ -78,7 +78,7 @@ private fun looseLatin(text: String): String = text
 private fun searchKey(text: String): String =
     text.lowercase().replace('ё', 'е').filter { it.isLetterOrDigit() }
 
-/** Раздел длинного списка — по первой букве; имена с цифры — в «0–9», чтобы глазу было за что зацепиться. */
+/** Разделы по первой букве. Названия, начинающиеся с цифры, объединяем в «0–9». */
 internal fun letterOf(name: String): String {
     val first = name.trimStart().firstOrNull() ?: return "#"
     return when {
@@ -88,8 +88,7 @@ internal fun letterOf(name: String): String {
     }
 }
 
-// Разные радиусы углов требуют обрезки по контуру. Для прямого края достаточно
-// вынести соответствующие углы обычного скруглённого прямоугольника за границу блока.
+// Для прямого края выносим соответствующие углы за границу блока. Это дешевле обрезки по сложному контуру.
 internal fun Modifier.clipSection(first: Boolean, last: Boolean, radius: Dp): Modifier =
     if (first || last) clip(SectionShape(first, last, radius)) else this
 
@@ -102,10 +101,7 @@ private data class SectionShape(val first: Boolean, val last: Boolean, val corne
     }
 }
 
-/**
- * Список с разделами по букве: у каждого заголовок и одна карточка, строки в ней через тонкую
- * черту. Порядок — как в списке с сервера.
- */
+/** Разделы по первой букве сохраняют порядок записей с сервера. */
 internal fun LazyListScope.lettered(list: List<GroupDto>, batch: Int = 4, row: @Composable (GroupDto, Modifier) -> Unit) {
     list.groupBy { letterOf(it.name) }.forEach { (letter, rows) ->
         item(key = "буква $letter", contentType = "letter") {
@@ -145,10 +141,7 @@ internal fun LazyListScope.lettered(list: List<GroupDto>, batch: Int = 4, row: @
     }
 }
 
-/**
- * Смена роли — первой строкой списка, такой же заметной, как остальные: мелкую красную надпись над
- * поиском легко пропустить.
- */
+/** Переключатель роли ставим первой строкой списка, чтобы он оставался заметен. */
 @Composable
 internal fun RoleSwitchRow(text: String, onClick: () -> Unit) {
     Row(
@@ -173,10 +166,7 @@ internal fun RoleSwitchRow(text: String, onClick: () -> Unit) {
     }
 }
 
-/**
- * Список не загрузился — со ссылкой, куда написать, и сведениями для отчёта: отсюда до настроек не
- * дойти, а спотыкается здесь тот, кто поставил приложение впервые.
- */
+/** При первой загрузке списка настройки ещё недоступны, поэтому показываем контакт и данные для отчёта здесь. */
 @Composable
 internal fun LoadFailed(what: String, loadDiagnostics: (suspend () -> String)?, onRetry: (() -> Unit)? = null) {
     val context = LocalContext.current
@@ -194,7 +184,7 @@ internal fun LoadFailed(what: String, loadDiagnostics: (suspend () -> String)?, 
                 .clickable { openLink(context, "https://t.me/toomonn") }
                 .padding(vertical = 4.dp),
         )
-        // Связь вернулась — повторить здесь же, а не перезапуском.
+        // После восстановления связи список можно загрузить без перезапуска приложения.
         onRetry?.let { ActionButton(label = "Повторить", onClick = it, modifier = Modifier.fillMaxWidth()) }
         loadDiagnostics?.let { ReportLink(it) }
     }

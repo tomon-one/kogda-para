@@ -21,7 +21,7 @@ GOLDEN = pathlib.Path(__file__).parent / "golden"
 
 @pytest.fixture
 def google(monkeypatch):
-    """Локальный источник для настоящего загрузчика. По умолчанию обрывает соединение."""
+    """Локальный HTTP-сервер для загрузчика. Без заданного ответа разрывает соединение."""
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -149,7 +149,7 @@ def sent(monkeypatch):
 
 @pytest.fixture
 def sheet(monkeypatch, fixture_csv):
-    """Лист, который служба «скачивает»: текст можно подменить в тесте."""
+    """Содержимое листа можно менять между запросами."""
     box = {"text": fixture_csv}
     monkeypatch.setattr(sheet_index, "resolve_window", lambda *a, **k: [("лист", "656498718")])
     monkeypatch.setattr(gsheets, "fetch_sheet_csv", lambda gid=None, title=None, if_digest=None: box["text"])

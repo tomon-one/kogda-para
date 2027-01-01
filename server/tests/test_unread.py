@@ -1,10 +1,5 @@
-"""Непрочитанный день группы: запись, которую разбор не знает, в одном-двух блоках.
-
-Лист принимается всем остальным; у задетых групп этот день — прежними парами
-(`un: kept`), а если прежних пар нет — пустым с пометкой (`un: missing`).
-Остальные дни группы — как обычно. Наружу — stale для старых версий и
-`refresh`/`unread` для новых. Сдвиг по многим блокам — отказ, как и был.
-"""
+"""При локальной ошибке разбора сохраняются прежние пары группы (`un: kept`) или пометка `un: missing`.
+Старые клиенты получают stale, новые — поля refresh и unread. Массовый сдвиг блокирует обновление."""
 
 import csv
 import datetime as dt
@@ -66,9 +61,7 @@ def test_one_letter_is_a_typo_not_an_unread_day(fixture_csv):
 
 
 def test_lone_room_under_an_empty_lesson_is_a_leftover(fixture_csv):
-    """Пару удалили, а «онлайн» или номер кабинета в пустой колонке остался:
-    пары из него не собрать, день читается. Рядом с предметом — по-прежнему
-    незнакомая запись."""
+    """Если предмет удалён, оставшийся кабинет или пометка «онлайн» не образуют пару."""
     honest = parse_csv(fixture_csv, "ф", FIXTURE)
     rows = read_csv(fixture_csv)
     empty = next(
@@ -93,8 +86,7 @@ def test_lone_room_under_an_empty_lesson_is_a_leftover(fixture_csv):
 
 
 def test_long_run_of_dots_in_empty_column_is_read_quickly(fixture_csv):
-    """Ряд точек на 50 000 знаков с двумя буквами в конце — запись, а не
-    опечатка, и разбирается за доли секунды."""
+    """Длинная строка с двумя буквами после точек должна распознаваться как содержимое ячейки."""
     import time
 
     rows = read_csv(fixture_csv)
@@ -164,8 +156,7 @@ def _days(body: dict) -> dict[str, dict]:
 
 
 def test_unread_day_without_previous_lessons_is_marked_and_the_week_stays(fixture_csv):
-    """Прежних пар нет — день пустой с пометкой, а прочитанные дни после него
-    на месте, и когда он уже прошёл: «сегодня» у группы не пропадает."""
+    """Без прежних пар день остаётся пустым с пометкой. Дальнейшие даты сохраняются."""
     honest = parse_csv(fixture_csv, "ф", FIXTURE)
     snapshot = parse_csv(spilled(fixture_csv, BP), "ф", FIXTURE)
     _hold_unread(snapshot, None)
@@ -180,9 +171,8 @@ def test_unread_day_without_previous_lessons_is_marked_and_the_week_stays(fixtur
 
 
 def test_day_that_was_free_is_not_kept_empty(fixture_csv):
-    """Прежний снимок знал дату, но пар у группы в ней не было: новым — не
-    «пары какими были… Пар нет», а «не прочитан». Прежним версиям — как
-    раньше: пустой день и вся неделя после него, без обрезки."""
+    """Если в предыдущем снимке не было занятий, день помечается как непрочитанный.
+    Старые клиенты сохраняют доступ к следующим дням."""
     before = parse_csv(fixture_csv, "ф", FIXTURE)
     before.schedule["bp-1126"].pop(DAY)
     snapshot = parse_csv(spilled(fixture_csv, BP), "ф", FIXTURE)
@@ -203,9 +193,7 @@ def _teacher_of(index, group_name: str, day: dt.date, number: int | None = None)
 
 
 def test_teacher_mark_names_the_group_and_only_his(fixture_csv):
-    """У преподавателя пометка — по группе, чьи пары у него в этот день
-    (прежние) или на этой неделе (не прочитан), с её именем. Другие его
-    группы и чужие преподаватели — без пометки."""
+    """У преподавателя пометка относится только к затронутым группам с учётом дня и недели занятий."""
     before = parse_csv(fixture_csv, "ф", FIXTURE)
     tid = _teacher_of(build_index(before), "БП-1126", DAY, 2)
 
@@ -227,8 +215,7 @@ def test_teacher_mark_names_the_group_and_only_his(fixture_csv):
 
 
 def _marked(fixture_csv, marks: dict[str, bool], day: dt.date = DAY):
-    """Честный лист, где у групп (по имени) день не прочитан: True — пары
-    прежние, False — их нет."""
+    """Для каждой непрочитанной группы True означает сохранённые пары, False — отсутствие данных."""
     snapshot = parse_csv(fixture_csv, "ф", FIXTURE)
     ids = {g.name: g.id for g in snapshot.groups}
     for name, kept in marks.items():
@@ -239,8 +226,7 @@ def _marked(fixture_csv, marks: dict[str, bool], day: dt.date = DAY):
 
 
 def test_teacher_mark_missing_keeps_the_groups_with_previous_lessons(fixture_csv):
-    """В один день у одной его группы пары прежние, другая не прочитана вовсе:
-    `missing` главнее, но и прежние пары названы — в `uk`."""
+    """При двух типах ошибок приоритет у missing, а группы с сохранёнными парами перечислены в `uk`."""
     snapshot, index = _marked(fixture_csv, {"ДП-1124": True, "ИСП-924/2": False})
     tid = "starostina-ekaterina-aleksandrovna"
     day = _days(teacher_payload(snapshot, index, tid, DAY, 1, GEN, today=TODAY))["2026-09-02"]
@@ -251,8 +237,7 @@ def test_teacher_mark_missing_keeps_the_groups_with_previous_lessons(fixture_csv
 
 
 def test_teacher_with_the_group_on_this_weekday_in_another_week_is_marked(fixture_csv):
-    """У группы он ведёт раз в неделю — по средам, но не на этой неделе: был ли
-    он в её непрочитанной среде, неизвестно."""
+    """Преподаватель ведёт у группы по средам, но на этой неделе связь с группой не подтверждена."""
     snapshot, index = _marked(fixture_csv, {"ГД-1125": False})
     tid = "starostina-ekaterina-aleksandrovna"
     assert DAY.weekday() == dt.date(2026, 9, 9).weekday()
@@ -261,10 +246,7 @@ def test_teacher_with_the_group_on_this_weekday_in_another_week_is_marked(fixtur
 
 
 def test_teacher_is_not_marked_by_groups_he_has_nothing_to_do_with_that_day(fixture_csv):
-    """Пятница: у ДП-1124 пары прежние, но он ведёт у неё по средам и
-    вторникам; ГД-1125 не прочитана, но у неё он ведёт только на следующей
-    неделе, и не по пятницам. Пометки нет — иначе у физрука с полусотней
-    групп она стояла бы почти всегда."""
+    """Пятничная ошибка не касается преподавателя, если он ведёт у группы в другие дни или на другой неделе."""
     friday = dt.date(2026, 9, 4)
     snapshot, index = _marked(fixture_csv, {"ДП-1124": True, "ГД-1125": False}, friday)
     tid = "starostina-ekaterina-aleksandrovna"
@@ -273,11 +255,8 @@ def test_teacher_is_not_marked_by_groups_he_has_nothing_to_do_with_that_day(fixt
 
 
 def test_unread_day_right_after_the_written_weeks_is_covered_alone(fixture_csv):
-    """Неделю группе ещё не вписали, а её понедельник не прочитан (день без
-    даты задевает всех): понедельник — в покрытии с пометкой, остаток недели —
-    «ещё не опубликовано», а не «пар нет». Непрочитанная среда той же
-    недели после пустых понедельника и вторника не покрывается: `cov` —
-    сплошной отрезок, и они вышли бы «пар нет»."""
+    """Непрочитанный понедельник можно включить в `cov` с пометкой. Добавление среды после двух пустых дней
+    ошибочно сделало бы понедельник и вторник свободными, поскольку `cov` — непрерывный период."""
     snapshot = parse_csv(fixture_csv, "ф", FIXTURE)
     week = [dt.date(2026, 9, 7) + dt.timedelta(days=i) for i in range(6)]
     for day in week:
@@ -291,8 +270,7 @@ def test_unread_day_right_after_the_written_weeks_is_covered_alone(fixture_csv):
 
 
 def test_changes_are_not_counted_on_an_unread_day():
-    """День без пар «не прочитан» — не «убрали»; прочитанный следом — не
-    «добавилась»."""
+    """Ошибку чтения и восстановление дня нельзя считать удалением и добавлением пар."""
     read = {"g": "a-1", "gn": "А-1", "days": [{"d": "2026-09-02", "l": [{"n": 2, "s": "Х"}]}]}
     unread = {"g": "a-1", "gn": "А-1", "days": [{"d": "2026-09-02", "l": [], "un": "missing"}]}
     assert compare(read, unread) == []
@@ -300,10 +278,8 @@ def test_changes_are_not_counted_on_an_unread_day():
 
 
 def test_versions_without_marks_get_the_cut_as_before(fixture_csv, monkeypatch):
-    """Прежние версии пометок не знают: непрочитанный день, которого прежний
-    снимок не знал, прочли бы как «пар нет». Им край — перед ним, без `un`;
-    новые просят пометки `?marks=1`. Прошедший такой день сегодняшний не
-    режет."""
+    """Без `marks=1` период заканчивается перед непрочитанным днём без прежних данных.
+    Ошибка в прошлом не должна скрывать сегодняшний день."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -362,9 +338,7 @@ def test_same_unread_days_remind_once_a_day_new_ones_at_once(tmp_path, sheet, se
 
 
 def test_unread_day_never_read_stays_unknown_on_the_next_refresh(tmp_path, sheet, sent, fixture_csv):
-    """Неделя пришла впервые с непрочитанным днём, следующий заход — тот же
-    лист. День так и не был прочитан: прежние версии по-прежнему видят край перед
-    ним, а не пустой день с «Пар нет»."""
+    """Повторная загрузка того же листа не превращает непрочитанный день в свободный для старых клиентов."""
     store = SnapshotStore(tmp_path)
     refresher = Refresher(store, tmp_path)
     sheet["text"] = spilled(fixture_csv, BP)

@@ -1,5 +1,4 @@
-// Полоска дней недели под шапкой (WeekStrip в DayList.kt): неделя дня, который
-// сейчас наверху списка, выделен он же, точка — сегодня. Нажатие ведёт к дню.
+// Календарь показывает неделю первого видимого дня. Точка отмечает сегодня, выделение — выбранную дату (WeekStrip.kt).
 
 import { h } from './dom.js';
 import { addDays, weekStart } from '../time.js';
@@ -26,7 +25,7 @@ function applyRow() {
   screen.style.setProperty('--row-shift', shift + 'px');
 }
 
-/** Экран перестроен. Прокрутка к дню — не листание: ждать, пока человек поведёт страницу сам. */
+/** Восстановление позиции после перерисовки не считается ручной прокруткой. */
 export function syncRow(navigated) {
   if (navigated || document.querySelector('.tabs.stays')) rowHidden = false;
   rowArmed = false;
@@ -66,14 +65,13 @@ window.addEventListener('scroll', function () {
   }
 }, { passive: true });
 
-/** `day` — с какого дня неделя (тот, к которому открыт список), `today` — дата колледжа. */
+/** day задаёт неделю открытого расписания, today — сегодняшнюю дату по часам колледжа. */
 export function weekStrip(day, today) {
   var frame = h('div', { class: 'week-frame' });
   var strip = h('nav', { class: 'week-strip', 'aria-label': 'Дни недели' }, frame);
   strip.__frame = frame;
   strip.__today = today;
-  // Экран перестраивается и при обновлении: с дня, что уже выделен, иначе плашка
-  // каждый раз съезжала бы на день открытия и возвращалась.
+  // При обновлении нужно сохранить выделение, чтобы календарь не возвращался к дате открытия.
   var shown = document.querySelector('.week-days:not(.week-leave) .week-day.on');
   var start = picked || (shown && shown.getAttribute('data-date')) || day;
   mark(strip, start);
@@ -84,7 +82,7 @@ export function weekStrip(day, today) {
   return strip;
 }
 
-/** Палец вбок по полоске — соседняя неделя (влево — следующая). */
+/** Смахивание влево открывает следующую неделю, вправо — предыдущую. */
 function swipeWeeks(strip) {
   var x = null;
   var y = 0;
@@ -97,7 +95,7 @@ function swipeWeeks(strip) {
     var dx = e.changedTouches[0].clientX - x;
     var dy = e.changedTouches[0].clientY - y;
     x = null;
-    // Короткое или больше вниз, чем вбок, — это листание страницы, а не недели.
+    // Короткие и преимущественно вертикальные жесты оставляют неделю без изменений.
     if (Math.abs(dx) < 48 || Math.abs(dx) < 1.5 * Math.abs(dy)) return;
     var on = strip.__days.querySelector('.week-day.on');
     go(strip, addDays(on ? on.getAttribute('data-date') : strip.__monday, dx < 0 ? 7 : -7));
@@ -116,7 +114,7 @@ function fill(strip, monday) {
       type: 'button',
       class: 'week-day' + (date === strip.__today ? ' today' : ''),
       'data-date': date,
-      // «Сегодня» — для чтеца; выделенный день — нажатая кнопка (ниже).
+      // aria-current обозначает сегодня, aria-pressed — выбранный день.
       'aria-current': date === strip.__today ? 'date' : null,
     }, h('span', { class: 'week-name' }, name), h('span', { class: 'week-num' }, String(Number(date.slice(8)))));
     button.addEventListener('click', function () { go(strip, date); });
@@ -132,9 +130,7 @@ function fill(strip, monday) {
     frame.appendChild(days);
     return;
   }
-  // Новая неделя въезжает со стороны листания: вперёд — справа, назад —
-  // слева; прежняя увозит свою плашку, иначе пока новая не въехала, выделения
-  // нет вовсе (WeekStrip.kt).
+  // Пока новая неделя появляется, выделение остаётся на предыдущей, как в WeekStrip.kt.
   strip.style.setProperty('--dir', forward ? '1' : '-1');
   old.classList.add('week-leave');
   old.addEventListener('animationend', function () {
@@ -162,14 +158,12 @@ function mark(strip, day) {
   strip.classList.toggle('marked', index >= 0);
 }
 
-// Нажатый день держит выделение, пока человек сам не поведёт страницу, а у
-// конца списка — пока страница стоит в самом низу: последние дни не докрутить
-// до верха, и выделение иначе уходило к дню, который наверху.
+// Выделение сохраняется до ручной прокрутки. В конце списка оно остаётся до ухода с нижней границы,
+// поскольку последнюю карточку не всегда можно поднять к верхнему краю.
 var picked = null;
 var touched = false;
 
-// День встаёт на 8 под полоской (headHeight отдаёт 14): край прошлого дня
-// в промежутке не торчит.
+// Из отступа 14 px в headHeight остаётся 8 px, чтобы над выбранным днём не был виден предыдущий.
 var LANDING = 6;
 
 /** Воскресенья и ещё не опубликованные дни могут отсутствовать в списке. */
@@ -178,14 +172,13 @@ export function dayCardAt(cards, date) {
   return cards[dayIndex(days, date)];
 }
 
-/** К дню — плавной прокруткой (без неё, если в системе «уменьшить движение»). */
+/** При ограничении движения переход к дню выполняется без анимации. */
 function go(strip, date, instant) {
   var card = dayCardAt(document.querySelectorAll('[data-day]'), date);
   if (!card) return;
   var y = card.getBoundingClientRect().top + window.pageYOffset - headHeight() + LANDING;
   var calm = instant || window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  // Выделен день, к которому пришли: нажатого (воскресенье, невыложенный
-  // будень) в списке может не быть.
+  // Выделяется фактически открытый день, поскольку запрошенной даты может не быть в списке.
   picked = card.getAttribute('data-day');
   touched = false;
   mark(strip, picked);
@@ -196,7 +189,7 @@ function go(strip, date, instant) {
   }
 }
 
-/** Список повели к дню не пальцем (полночь, уведомление) — выделение за ним. */
+/** При автоматическом переходе к дню по уведомлению или в полночь прежний выбор сбрасывается. */
 export function forgetPick() {
   picked = null;
 }
@@ -215,7 +208,7 @@ window.addEventListener('keydown', release);
 
 var pending = false;
 window.addEventListener('scroll', function () {
-  // Сам повёл страницу от низа — нажатый день больше не держит.
+  // Когда пользователь прокручивает список вверх от нижней границы, выделение снова следует за прокруткой.
   if (picked && touched && !atBottom()) picked = null;
   if (pending || picked) return;
   pending = true;
@@ -227,18 +220,17 @@ window.addEventListener('scroll', function () {
 }, { passive: true });
 
 /**
- * Сколько сверху закрыто: шапка (прилипает — с её высотой), ряд разделов, полоска дней
- * и её прилипающий отступ. Одно правило на прокрутку к дню (здесь) и на перестройку
- * экрана (render.js): расходились на зазор полоски, и карточка уезжала под неё.
+ * Прокрутка к дате и восстановление позиции в render.js должны учитывать одинаковую высоту
+ * закреплённых панелей с отступами. Иначе карточка частично скроется под календарём.
  */
 export function headHeight() {
   var head = document.querySelector('.head') || document.querySelector('.topbar');
   var strip = document.querySelector('.week-strip');
-  // Шапка не прилипает (альбомная) — после прокрутки её над полоской не будет.
+  // В альбомной ориентации незакреплённая шапка прокручивается вместе со страницей.
   var sticky = head && window.getComputedStyle(head).position === 'sticky';
   var top = sticky ? head.getBoundingClientRect().bottom : 0;
   if (!strip) return top;
-  // Прилипает полоска не вплотную к шапке, а на свой top (у «Стекла» с зазором).
+  // Позиция календаря включает зазор под шапкой в режиме «Стекло».
   var stuck = parseFloat(window.getComputedStyle(strip).top);
   return (isNaN(stuck) ? top : Math.max(top, stuck)) + strip.offsetHeight + 14;
 }
@@ -259,8 +251,8 @@ export function topDay() {
     var visible = Math.min(rect.bottom, bottom) - Math.max(rect.top, top);
     if (visible <= 0) continue;
     if (visible >= Math.min(rect.height, bottom - top) / 2) return cards[i].getAttribute('data-day');
-    // Между днями может быть плашка. Если половины нет ни у одного,
-    // оставляем тот день, от которого видно больше.
+    // Из-за плашки между днями обе карточки могут быть видны меньше чем наполовину.
+    // В этом случае выбирается карточка с большей видимой частью.
     if (visible > most) {
       most = visible;
       best = cards[i].getAttribute('data-day');

@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Короткие названия предметов: что показывать и как читаются свои. */
+/** Серверные и пользовательские сокращения названий предметов. */
 class SubjectsTest {
 
     private val lesson = LessonDto(number = 1, subject = "Основы алгоритмизации и программирования", shortSubject = "алгоритмы")
@@ -20,9 +20,9 @@ class SubjectsTest {
     @Test
     fun `короткое — от службы, а без него полное`() {
         val names = SubjectNames(short = true)
-        // Словарь отдаёт строчными; в карточке — с заглавной, как обычный текст.
+        // В словаре название может начинаться со строчной буквы, в карточке нужна заглавная.
         assertEquals("Алгоритмы", names.text(lesson))
-        // Служба короткого не дала — показываем полное, а не пустое.
+        // Если сокращения нет, остаётся полное название.
         assertEquals("Физика", names.text(plain))
     }
 
@@ -40,7 +40,7 @@ class SubjectsTest {
             mapOf("Основы алгоритмизации и программирования" to "алг", "Физика" to "Физ"),
             readShorts("Основы алгоритмизации и программирования\tалг\nФизика\tФиз"),
         )
-        // Испорченные строки не ломают остальные: без таба или с пустым хвостом.
+        // Строки без табуляции или с пустым сокращением пропускаются по отдельности.
         assertEquals(mapOf("Физика" to "Физ"), readShorts("мусор\n\t\nФизика\tФиз\nЕщё\t"))
         assertEquals(emptyMap<String, String>(), readShorts(null))
     }
@@ -55,7 +55,7 @@ class SubjectsTest {
         val lines = subjectLines(mapOf("своя" to rememberSubjects(emptyMap(), lessons)))
         assertEquals(listOf("Физика", "Экономика отрасли"), lines.map { it.subject })
         val economy = lines.first { it.subject == "Экономика отрасли" }
-        // Своё имя из строки пишется обоим вариантам — они и записаны в ней поимённо.
+        // Одно сокращение применяется к обоим вариантам названия.
         assertEquals(listOf("Экономика отрасли", "Экономика отрасли ЗАЧЕТ"), economy.variants)
         // В подсказке только название предмета, даже если в расписании есть один зачёт.
         assertEquals("экономика", economy.short)

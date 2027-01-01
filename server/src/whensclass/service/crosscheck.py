@@ -1,14 +1,9 @@
-"""Сверка разбора с листами преподавателей колледжа.
+"""Сверка расписания групп с отдельной выгрузкой преподавателей за ту же неделю.
 
-Лист преподавателей — отдельная выгрузка той же недели. Пара в нём есть — у
-названной группы в тот же день под тем же номером у нас должен быть тот же
-предмет. Не сходится большинство пар группы за день — значит, мы читаем её
-колонку не там: сдвиг блока, неделя не тем способом, стёртая колонка. Так
-ловится то, что шлюзы по объёму пропускают, пока ошибка у одной-двух групп.
-
-Положительные совпадения также помогают отличить перепечатанную неделю.
-Отсутствие пары в листе преподавателей само по себе ничего не подтверждает:
-поток записан одной группой.
+Предмет, дата и номер пары должны совпадать у указанной группы. Это помогает
+выявить сдвиг отдельных колонок, даже когда общий объём листа не изменился,
+и подтвердить повторно внесённую неделю. Отсутствие пары ничего не доказывает,
+поскольку для общей лекции может быть указана только одна группа.
 """
 
 from __future__ import annotations
@@ -40,9 +35,8 @@ from .clock import RefreshTimeout
 
 log = logging.getLogger(__name__)
 
-# Сдвиг колонки задевает весь день группы или соседние группы разом; одна
-# группа с двумя парами — обычно колледж поправил один лист без другого.
-# Такое приходит без звука.
+# Расхождение на весь день или у нескольких групп может указывать на сдвиг.
+# Для одной группы с двумя парами достаточно тихого уведомления.
 LOUD_PAIRS = 3
 # Насколько вперёд смотреть листы: дальше колледж их ещё не выкладывает.
 AHEAD = dt.timedelta(days=14)
@@ -58,7 +52,7 @@ class Mismatch:
 
 
 def loud(found: list[Mismatch], fresh: list[Mismatch]) -> bool:
-    """Будить ли владельца: похоже ли новое расхождение на сдвиг колонки."""
+    """Определяет, достаточно ли расхождений для звукового оповещения."""
     if any(m.total >= LOUD_PAIRS for m in fresh):
         return True
     groups: dict[dt.date, set[str]] = defaultdict(set)
@@ -89,7 +83,7 @@ def compare(snapshot: Snapshot, pairs: list[TeacherPair], today: dt.date) -> lis
 
 
 def teacher_evidence(today: dt.date) -> Callable[[dt.date], list[TeacherPair]]:
-    """Листы для спорного дня: не ходить в Google до запроса доказательств."""
+    """Загружает листы из Google только при необходимости проверить спорный день."""
     @lru_cache(maxsize=1)
     def weeks():
         try:
@@ -127,8 +121,8 @@ def teacher_evidence(today: dt.date) -> Callable[[dt.date], list[TeacherPair]]:
             if start <= day <= end:
                 pairs = [pair for pair in load(sheet.gid, sheet.title) if pair.day == day]
                 if pairs:
-                    # Один день бывает в двух выгрузках. Копии не удваивают
-                    # доказательства, а между расходящимися листами не выбираем.
+                    # Совпадающие выгрузки за одну дату учитываются один раз. При расхождении
+                    # нельзя определить, какая из них верна.
                     current = {(p.group, p.number, p.subject) for p in pairs}
                     if signature is not None and current != signature:
                         return []
@@ -168,8 +162,8 @@ def retyped_day_evidence(
                 if gid in known:
                     evidence.add((gid, pair.number, pair.subject))
 
-        # Повторные записи пары у нескольких преподавателей не увеличивают
-        # объём доказательств. Для разрешения нужна существенная часть дня.
+        # Проверка требует достаточного числа разных пар и групп. Повтор одной пары
+        # у нескольких преподавателей учитывается один раз.
         groups = {gid for gid, _, _ in evidence}
         if len(evidence) < 40 or len(groups) < 20 or groups.intersection(emptied):
             return False
@@ -192,12 +186,11 @@ def retyped_day_evidence(
 
 
 class CrossCheck:
-    """`snapshot` — принятый снимок или None, когда сверять нельзя (служба держит
-    прежний лист: новый лист преподавателей разошёлся бы с ним целиком)."""
+    """Для сверки нужен свежий снимок. При сбое обновления `snapshot` вернёт None."""
 
     def __init__(self, snapshot: Callable[[], Snapshot | None], directory: pathlib.Path | None = None):
         self.snapshot = snapshot
-        # О чём уже сказано — на диске: служба перезапускается при каждой выкладке.
+        # Сохраняем уже отправленные предупреждения, чтобы не повторять их после перезапуска.
         self.path = directory / "crosscheck.json" if directory else None
         self.reported: set[tuple[str, dt.date]] = set()
         if self.path:
@@ -213,8 +206,8 @@ class CrossCheck:
     def _save(self) -> None:
         if not self.path:
             return
-        # Не записалось (диск) — тревога всё равно уходит: о сказанном помнит
-        # память, а после перезапуска о том же скажут ещё раз — лучше, чем никогда.
+        # Если запись на диск не удалась, до перезапуска достаточно отметки в памяти.
+        # Сбой записи не должен помешать отправке.
         try:
             write_json(self.path, sorted([g, d.isoformat()] for g, d in self.reported))
         except OSError as exc:
@@ -224,7 +217,7 @@ class CrossCheck:
         snap = self.snapshot()
         if snap is None or settings.freeze:
             return
-        # Листы преподавателей большие: при 429 они отняли бы у расписания последнее.
+        # При ответе 429 приоритет у загрузки основного расписания.
         if gsheets.throttled():
             log.info("сверка: Google недавно ответил 429 — пропускаю заход")
             return
@@ -265,7 +258,7 @@ class CrossCheck:
         # Непрочитанные дни уже в тревоге «не прочитаны» — второй раз о них не говорим.
         found = [m for m in found if not m.unread]
         if broken:
-            # Сверка не сторожит эти недели — тихо, раз в сутки.
+            # О недоступности сверки этих недель сообщаем раз в сутки без звука.
             alerts.notify(
                 "crosscheck-sheet",
                 "Сверка с листами преподавателей не читает: " + "; ".join(f"«{t}»" for t in broken[:3])
@@ -276,8 +269,8 @@ class CrossCheck:
             alerts.forget("crosscheck-sheet")
         now_set = {(m.group, m.day) for m in found}
         fresh = now_set - self.reported
-        # Расхождения недель, чей лист в этот заход не прочитался, держатся: иначе
-        # о них сказали бы снова при следующем удачном чтении.
+        # Сохраняем сведения о расхождениях при сбое загрузки, чтобы не повторять
+        # оповещения после восстановления.
         kept = {(g, d) for g, d in self.reported if any(a <= d <= b for a, b in failed)}
         if now_set | kept != self.reported:
             self.reported = now_set | kept

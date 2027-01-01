@@ -1,19 +1,12 @@
-// Сервис-воркер: страница открывается и без сети — с тем, что браузер
-// сохранил. Расписание он не трогает: его хранит сама страница, а запросы к
-// службе идут мимо, всегда в сеть.
-//
-// Номер сборки вписывает скрипт выкладки: сменился любой файл —
-// сменился этот, и браузер ставит новый воркер с новым кэшем.
+// Воркер кэширует файлы сайта. Расписание хранит страница, запросы к API всегда идут в сеть.
+// Скрипт выкладки меняет BUILD вместе с файлами сайта, чтобы браузер обновил воркер и кэш.
 
 var BUILD = '__BUILD__';
-// Хранилище кэшей у сайта одно на весь домен, а воркеров два — основной и
-// tested. Имя с адресом, чтобы один не стирал кэш другого.
+// В одном домене кэши общие. Префикс со scope разделяет основной сайт и tested.
 var PREFIX = 'kogda-para ' + self.registration.scope + ' ';
 var CACHE = PREFIX + BUILD;
 
-// Все файлы сайта, кроме картинки превью ссылки (assets/og.jpg): её
-// мессенджеры берут с GitHub. Тест web/tests/files.test.mjs сверяет список с
-// каталогом.
+// Список сверяет web/tests/files.test.mjs. Превью для мессенджеров (assets/og.jpg) в кэш не входит.
 var FILES = [
   './',
   '404.html',
@@ -69,29 +62,24 @@ var FILES = [
 ];
 
 var URLS = FILES.map(function (f) { return new URL(f, self.registration.scope).href; });
-// Отметка «кэш собран целиком»: огрызок сорвавшейся установки прежним не считается.
+// Маркер отличает полный кэш от файлов незавершённой установки.
 var COMPLETE = new URL('__complete__', self.registration.scope).href;
 
 self.addEventListener('install', function (event) {
   event.waitUntil(caches.open(CACHE).then(function (cache) {
-    // Сверяясь с сервером (ETag), а не мимо HTTP-кэша: неизменившиеся файлы
-    // приходят ответом 304 без тела, а не второй раз целиком.
+    // Режим no-cache проверяет ETag. Для неизменившихся файлов достаточно ответа 304 без тела.
     return Promise.all(URLS.map(function (url) {
       return fetch(new Request(url, { cache: 'no-cache' })).then(function (response) {
         if (!response.ok) throw new Error(url + ': ' + response.status);
         if (url !== URLS[0]) return cache.put(url, response);
-        // Страница — той же сборки, что воркер: попав в выкладку посреди
-        // копирования, он не должен запомнить смесь. Не та — установка не
-        // удалась, браузер повторит позже.
+        // Версии страницы и воркера должны совпадать, иначе браузер повторит установку позже.
         return response.clone().text().then(function (html) {
           if (html.indexOf('content="' + BUILD + '"') < 0) throw new Error('страница другой сборки');
           return cache.put(url, response);
         });
       });
     })).then(function () {
-      // Выкладка могла подменить каталог посреди установки: страница пришла
-      // этой сборки, а стили — уже следующей. Страница всё ещё этой сборки —
-      // значит, и остальное пришло до подмены; иначе установка не удалась.
+      // Пока загружались файлы, могла смениться сборка. Проверяем версию ещё раз перед записью COMPLETE.
       return fetch(new Request(URLS[0], { cache: 'no-cache' })).then(function (response) {
         return response.text();
       }).then(function (html) {
@@ -102,16 +90,13 @@ self.addEventListener('install', function (event) {
   }).then(function () { return self.skipWaiting(); }));
 });
 
-// Новый воркер встаёт сразу, и открытые страницы прежней сборки дальше
-// спрашивают файлы у него. Отдать им новые — получить смесь: старая страница
-// без новых стилей, с новыми скриптами. Поэтому страницам, открытым до смены,
-// он отдаёт файлы их кэша, пока они не перезагрузятся (site.js). Прежний кэш
-// живёт до следующей смены; кэши ещё старше удаляются.
+// После skipWaiting новый воркер сразу обслуживает и открытые вкладки.
+// До перезагрузки (site.js) им нужны скрипты и стили прежней сборки.
+// Её кэш сохраняется до следующего обновления.
 var OLD_PAGES = new URL('__old-pages__', self.registration.scope).href;
 var oldPages = null;
 
-// При откате кэш используют повторно. Порядок создания уже не говорит,
-// какой воркер обслуживал открытые страницы перед обновлением.
+// При откате кэш используют повторно, поэтому дата создания не определяет последнюю активную сборку.
 async function cachePriority(name) {
   var cache = await caches.open(name);
   if (!await cache.match(COMPLETE)) return -1;
@@ -119,8 +104,7 @@ async function cachePriority(name) {
   if (!memo) return 0;
   var data = await memo.json().catch(function () { return null; });
   if (!data || data.active === false) return 0;
-  // Старый воркер записывает список без active. Если он сменил новый
-  // воркер, то не мог снять с него отметку об активности.
+  // Воркер без поля active не мог сбросить флаг предыдущей сборки. Его запись приоритетнее.
   return data.active ? 1 : 2;
 }
 
@@ -149,7 +133,7 @@ self.addEventListener('activate', function (event) {
   }).then(function () { return self.clients.claim(); }));
 });
 
-/** Кэш, из которого отдавать файлы этой странице: прежней сборки — её, иначе свой. */
+/** Открытым до обновления страницам нужен прежний кэш, остальным подходит текущий. */
 function cacheFor(clientId) {
   if (!clientId) return Promise.resolve(CACHE);
   var known = oldPages ? Promise.resolve(oldPages) : caches.open(CACHE).then(function (cache) {
@@ -167,16 +151,13 @@ self.addEventListener('fetch', function (event) {
   if (request.method !== 'GET') return;
   var url = new URL(request.url);
   var key = url.origin + url.pathname;
-  // Только свои файлы. /v2/, /download/ и сайт tested под основным воркером
-  // идут в сеть как есть.
+  // Основной воркер пропускает запросы к /v2/, /download/ и /tested/ мимо кэша.
   if (URLS.indexOf(key) < 0) return;
-  // Переход (перезагрузка, ссылка) — новая страница, и она своей сборки:
-  // clientId перехода — у страницы-инициатора, и прежний кэш отдал бы ей
-  // старую страницу с новыми файлами.
+  // При навигации clientId относится к исходной странице. Новой странице нужен текущий кэш.
   event.respondWith(cacheFor(request.mode === 'navigate' ? null : event.clientId).then(function (name) {
     return caches.open(name).then(function (cache) { return cache.match(key); }).then(function (hit) {
       if (hit || name === CACHE) return hit;
-      // Файла в прежнем кэше нет (файл новый) — из своего.
+      // Новые файлы доступны только в текущем кэше.
       return caches.open(CACHE).then(function (cache) { return cache.match(key); });
     });
   }).then(function (hit) {
@@ -184,18 +165,11 @@ self.addEventListener('fetch', function (event) {
   }));
 });
 
-// ——— уведомления (Web Push) ———
-// Что прислать, решает служба (server/src/whensclass/push): отмены и замены
-// своей группы и напоминания о паре. Здесь — только показать. Айфон требует
-// показывать каждое: пришедшее и не показанное он считает нарушением и
-// может отписать сайт.
-//
-// Сообщение — в декларативном формате Apple ({web_push: 8030, notification:
-// {title, body, navigate, tag, data}}): айфон с iOS 18.4 покажет его и сам,
-// если воркер не проснулся. Здесь оно разбирается так же, как в Chrome и
-// Firefox, где декларативного показа нет.
+// Web Push формирует служба (server/rust-parser/src/push/). Воркер показывает каждое сообщение,
+// иначе iOS может отозвать подписку. Декларативный формат Apple (web_push: 8030) позволяет
+// iOS с версии 18.4 показать уведомление, даже если воркер не запустился.
 
-// Больше строк шторка не покажет развёрнутой.
+// Ограничение по высоте развёрнутого уведомления.
 var MAX_LINES = 8;
 
 /** Новосибирск, UTC+7 без перевода часов. Формат даты не зависит от локали браузера. */
@@ -205,16 +179,16 @@ function collegeDay(offset) {
 
 var ICON = new URL('assets/icon-192.png', self.registration.scope).href;
 
-/** На айфоне одинаковый tag не заменяет прежнее уведомление. */
+/** На iOS уведомления с одинаковым tag могут дублироваться (WebKit 258922). */
 function closeNotifications(tag, matches) {
   return self.registration.getNotifications({ tag: tag }).then(function (open) {
     open.forEach(function (n) {
       if (!matches || matches(n.data || {})) n.close();
     });
-  }, function () { /* нечего закрывать */ });
+  }, function () { /* ошибка чтения уведомлений не мешает показу новых */ });
 }
 
-/** {t, title, body, …данные} из декларативного сообщения. */
+/** Заголовок, текст и поля notification.data в одном объекте. */
 function unpack(raw) {
   var note = raw && raw.notification;
   if (!note) return raw || {};
@@ -236,11 +210,8 @@ function showChanges(data) {
   var days = data.days || [];
   var who = data.who || '';
   var fresh = String(data.body || '').split('\n').map(function (text, i) { return [days[i] || '', text]; });
-  // Непрочитанное прежнее не затирать: новые строки — к старым, прошедшие
-  // дни — прочь (announceChanges в приложении). Прежнее закрыть: на айфоне
-  // тот же tag не заменяет уведомление, а ставит второе рядом (WebKit 258922).
-  // Склеиваются строки только того же расписания, иначе после смены группы
-  // висящая отмена прежней читалась бы как своя.
+  // Как в announceChanges, сохраняем актуальные строки из предыдущего уведомления.
+  // Проверка who исключает изменения прежней группы. На iOS старое уведомление закрываем явно.
   var shown = self.registration.getNotifications({ tag: 'changes' }).then(function (open) {
     var older = [];
     open.forEach(function (n) {
@@ -250,8 +221,7 @@ function showChanges(data) {
     });
     var today = collegeDay(0);
     function live(l) { return l && !(l[0] && l[0] < today); }
-    // Повтор строки — на её последнем месте, а не на первом, иначе «вернули →
-    // отменили → вернули» кончалось бы строкой «отменили».
+    // В цепочке «вернули → отменили → вернули» важен последний повтор.
     var byText = new Map();
     older.concat(fresh).filter(live).forEach(function (l) {
       byText.delete(l[1]);
@@ -259,15 +229,13 @@ function showChanges(data) {
     });
     var kept = Array.from(byText.values());
     if (kept.length > MAX_LINES) {
-      // Свежая правка важнее висящих строк, а в ней — сначала сегодня: строки
-      // идут по дням.
+      // Приоритет у последней правки. Внутри неё строки уже упорядочены по дням.
       var mine = fresh.filter(live);
       var newest = kept.filter(function (l) { return mine.some(function (m) { return m[1] === l[1]; }); });
       if (newest.length >= MAX_LINES) {
         kept = newest.slice(0, MAX_LINES);
       } else {
-        // Из висящих уходят сначала строки о более далёком дне, в одном дне —
-        // более старые: сегодняшнее важнее завтрашнего.
+        // Из прежних изменений оставляем ближайшие дни, а для одного дня — последние правки.
         var rest = kept.filter(function (l) { return newest.indexOf(l) < 0; });
         var order = rest.map(function (l, i) { return i; }).sort(function (a, b) {
           var da = rest[a][0] || '', db = rest[b][0] || '';
@@ -277,8 +245,7 @@ function showChanges(data) {
         kept = rest.filter(function (l, i) { return keep.indexOf(i) >= 0; }).concat(newest);
       }
     }
-    // Все строки про прошедшие дни (телефон вышел в сеть назавтра) — не
-    // показывать вчерашнее как новость.
+    // Если доставка задержалась, к моменту показа все изменения могли устареть.
     var body = kept.length ? kept.map(function (l) { return l[1]; }).join('\n')
       : 'Изменения касались прошедших дней.';
     return show(data.title || 'Расписание изменилось', body, 'changes', { lines: kept, who: who });
@@ -289,41 +256,34 @@ function showChanges(data) {
 }
 
 function showLesson(data) {
-  // Доставка могла задержаться. Исправления и отмены приходят без start,
-  // их заголовок уже составлен службой.
+  // При задержке доставки заголовок зависит от текущего времени.
+  // Для исправлений и отмен без start служба уже подготовила заголовок.
   var now = Date.now();
   if (data.start && data.end && now > data.end) {
     return show('Пара закончилась — ' + data.subject, 'Напоминание пришло с опозданием.', 'late-lesson');
   }
   var title = data.start && now > data.start ? 'Пара уже идёт — ' + data.subject : data.title;
   return closeNotifications('lesson').then(function () {
-    // «Войти» — ссылка на вебинар, если она есть у пары (служба кладёт только
-    // известные площадки). Кнопки у уведомлений есть не везде (на айфоне,
-    // похоже, нет) — тогда нажатие ведёт на сайт.
+    // Для «Войти» служба присылает ссылки только на известные площадки.
+    // В браузерах без кнопок нажатие на уведомление открывает сайт.
     return show(title || 'Скоро пара', data.body, 'lesson',
       { end: data.end, join: data.join || null, n: data.n || null, who: data.who || '', subject: data.subject },
       data.join ? [{ action: 'join', title: 'Войти' }] : null);
   });
 }
 
-/**
- * Пару, о которой висит напоминание, отменили, перенесли или сменили ссылку —
- * напоминание прочь: строка об изменении пришла рядом, а «Войти» вёл бы на
- * старую комнату (приложение так же снимает или переписывает своё).
- */
+/** После изменения пары кнопка «Войти» в старом напоминании может вести не в ту комнату. */
 function closeChangedReminders(lines, who) {
   var today = collegeDay(0);
   var changes = [];
   lines.forEach(function (l) {
-    // У преподавателя подпись группы в скобках есть даже у единственной пары.
-    // У студента подпись относится к одной половине блока.
+    // У преподавателя скобки обозначают группу, у студента — часть блока занятий.
     var change = l[1].replace(/^[а-яё]{2}, \d{1,2} [а-яё]+:\s*/i, '');
     var head = change.split(':')[0];
     if (!/отменили|убрали|замена|переехала|ссылк|онлайн|очная/.test(head)) return;
     var m = l[0] >= today && /(?:^|\D)(\d) пар/.exec(change);
     if (!m) return;
-    // У старого напоминания нет получателя. В явной отмене можно хотя бы
-    // отличить другой предмет с тем же номером пары.
+    // В старых напоминаниях нет who. При явной отмене можно сверить хотя бы предмет.
     var cancelled = /^(?:отменили|убрали) \d пару:\s*(.+)$/.exec(change);
     changes.push({ day: l[0], n: Number(m[1]), caption: /\(/.test(head), subject: cancelled && cancelled[1].replace(/\.+$/, '') });
   });
@@ -342,11 +302,7 @@ function closeChangedReminders(lines, who) {
   ]);
 }
 
-/**
- * Закрыть напоминания о закончившихся парах и «изменилось» о прошедших днях —
- * при любом приходе (приложение снимает такое в полночь; у воркера часов нет,
- * в полночь его будит страница, site.js).
- */
+/** При каждом push закрываем напоминания о завершённых парах и сообщения об изменениях за прошлые дни. */
 function closeEnded() {
   var today = collegeDay(0);
   return Promise.all([
@@ -358,14 +314,10 @@ function closeEnded() {
   ]);
 }
 
-/**
- * Вечерняя сводка: прежнюю закрыть и показать новую. Тот же tag на айфоне не
- * заменяет уведомление, а ставит второе рядом (WebKit 258922) — вчерашняя
- * сводка висела бы стопкой и читалась как завтрашняя.
- */
+/** Предыдущую сводку закрываем явно, чтобы на iOS не осталось двух сводок с одним tag (WebKit 258922). */
 function showDigest(data) {
   var day = /^\d{4}-\d{2}-\d{2}$/.test(data.day || '') ? data.day : collegeDay(1);
-  // В очереди доставки ещё могут быть сводки со старым заголовком.
+  // При задержке доставки «Завтра» и «Сегодня» могут относиться к другой дате.
   var date = day.slice(8) + '.' + day.slice(5, 7);
   var title = (data.title || date).replace(/^(Завтра|Сегодня)(?= |$)/, date);
   var number = /к (\d+)-й паре/.exec(title);
@@ -374,7 +326,7 @@ function showDigest(data) {
   });
 }
 
-// Следующая отмена должна увидеть уже показанное напоминание, а правка — предыдущую сводку.
+// Обрабатываем события по очереди, чтобы отмена или правка могла закрыть предыдущее уведомление.
 var pendingPush = Promise.resolve();
 
 self.addEventListener('push', function (event) {
@@ -397,8 +349,7 @@ function displayPush(data) {
   return Promise.all([shown, closeEnded()]);
 }
 
-// Окно этого сайта: у корня — не окно /tested/, хоть оно и под тем же
-// префиксом.
+// Префикс основного сайта совпадает и с /tested/, но у tested свой воркер.
 function ours(client) {
   var scope = self.registration.scope;
   if (client.url.indexOf(scope) !== 0) return false;
@@ -413,12 +364,11 @@ self.addEventListener('notificationclick', function (event) {
     event.waitUntil(self.clients.openWindow(data.join));
     return;
   }
-  // «Выберите заново»: служба уже ждала час — страница не ждёт своего
-  // (main.js). Вид сообщения — в теге уведомления (show).
+  // Для уведомления с тегом gone служба уже выждала час. Страница пропускает повторное ожидание (main.js).
   var exam = event.notification.tag === 'exam-link';
   var gone = event.notification.tag === 'gone';
   var who = gone && typeof data.who === 'string' ? data.who : null;
-  // Сводка — про завтрашний день: открываем именно его, а не сегодняшний.
+  // Открываем дату из сводки, даже если её прочитали позже.
   var day = event.notification.tag === 'digest' && /^\d{4}-\d{2}-\d{2}$/.test(data.day || '')
     ? data.day : null;
   var url = (data.url || self.registration.scope) + (gone ? '?gone=1' + (who ? '&who=' + encodeURIComponent(who) : '')
@@ -426,8 +376,7 @@ self.addEventListener('notificationclick', function (event) {
   event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
     for (var i = 0; i < list.length; i++) {
       if (ours(list[i]) && 'focus' in list[i]) {
-        // Уведомление — о своём расписании: страница уходит к нему, а не
-        // остаётся на открытом чужом.
+        // Уведомление относится к своему расписанию, даже если сейчас открыто чужое.
         list[i].postMessage({ t: exam ? 'exams' : 'own', gone: gone, day: day, who: who });
         return list[i].focus();
       }
@@ -436,15 +385,14 @@ self.addEventListener('notificationclick', function (event) {
   }));
 });
 
-// Браузер сменил подписку сам (Chrome на Android): новый адрес — службе, с
-// прежним выбором. На айфоне этого события нет — там подписку пересылает
-// страница при открытии (push.js, sync).
+// При смене адреса подписки переносим настройки на новый адрес. В браузерах без этого события
+// подписку обновляет страница при открытии (sync в push.js).
 self.addEventListener('pushsubscriptionchange', function (event) {
   var old = event.oldSubscription;
   if (!old) return;
   var fresh = event.newSubscription ? Promise.resolve(event.newSubscription)
     : self.registration.pushManager.subscribe(old.options);
-  // Не перенеслось (прежней записи уже нет — 404) — перешлёт страница.
+  // Если запись уже удалена (404), страница отправит подписку заново.
   event.waitUntil(fresh.then(function (sub) {
     var json = sub.toJSON();
     var api = new URL(self.registration.scope).origin === 'https://kogda-para-nsk.ru'

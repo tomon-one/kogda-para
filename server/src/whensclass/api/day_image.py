@@ -1,9 +1,7 @@
-"""PNG «картинка дня» для отправки в чат.
+"""PNG для чата по данным /v1/schedule за один день.
 
-Рендер — по готовому телу /v1/schedule на один день: те же пары, звонки и
-состояние дня, что видит приложение. Пиксели собираются Pillow, шрифт —
-системный, с кириллицей и полужирным начертанием; список путей можно задать
-переменной WHENSCLASS_IMAGE_FONT.
+Pillow использует встроенный или системный шрифт с кириллицей.
+WHENSCLASS_IMAGE_FONT задаёт один файл для обоих начертаний.
 """
 
 from __future__ import annotations
@@ -35,14 +33,14 @@ WEEKDAYS = ("Понедельник", "Вторник", "Среда", "Четв�
 MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля",
           "августа", "сентября", "октября", "ноября", "декабря")
 
-# Слова календарного графика — те же, что в дне приложения и на сайте.
+# Названия периодов календаря совпадают с подписями в приложении и на сайте.
 STATES = {
     "session": "по графику сессия",
     "holidays": "каникулы",
     "practice": "практика",
 }
 
-# Версия раскладки входит в ключ кэша вместе с данными картинки.
+# При изменении раскладки нужно обновить RENDER_VERSION в ключе кэша.
 log = logging.getLogger(__name__)
 
 RENDER_VERSION = 7
@@ -55,16 +53,14 @@ SUBJECT_LINE = 54
 BOTTOM_LINE = 42
 FOOTER = "kogda-para-nsk.ru"
 
-# Свой шрифт — в api/fonts: на сервере шрифтов может не быть вовсе, а без
-# кириллицы картинка не собирается. DejaVu Sans, урезанный до нужных знаков
-# (латиница, кириллица, цифры и пунктуация), лицензия рядом, LICENSE.
+# Для серверов без кириллических шрифтов в api/fonts есть сокращённый DejaVu Sans.
+# Он содержит латиницу, кириллицу, цифры и пунктуацию. Лицензия в api/fonts/LICENSE.
 BUNDLED = (
     (str(pathlib.Path(__file__).parent / "fonts" / "DejaVuSans-Bold.ttf"),
      str(pathlib.Path(__file__).parent / "fonts" / "DejaVuSans-Regular.ttf")),
 )
 
-# Пары «полужирный, обычный» по порядку. env задаёт один файл на оба
-# начертания: своей копии шрифта на сервере может не быть.
+# В каждой паре первым указан полужирный шрифт, вторым — обычный.
 FONT_PAIRS = BUNDLED + (
     ("/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
      "/usr/share/fonts/google-noto/NotoSans-Regular.ttf"),
@@ -106,7 +102,7 @@ def _cut(draw: ImageDraw.ImageDraw, text: str, font, width: float) -> str:
 
 def _fit(draw: ImageDraw.ImageDraw, text: str, font, width: float,
          max_lines: int = 2) -> list[str]:
-    """Строки по словам, не шире `width`; хвост — с многоточием."""
+    """Переносит текст по словам в пределах `width` и отмечает пропуск многоточием."""
     words = text.split()
     lines: list[str] = []
     index = 0
@@ -127,7 +123,7 @@ def _fit(draw: ImageDraw.ImageDraw, text: str, font, width: float,
 
 
 def _day_span(lessons: list[dict], bells: dict) -> tuple[str, str] | None:
-    """Начало первой и конец последней пары дня по звонкам; None — не по чему считать."""
+    """Границы дня по неотменённым парам. Без пар или полных данных о звонках — None."""
     spans = [bells.get(str(lesson.get("n"))) for lesson in lessons if not lesson.get("x")]
     if not spans or any(not isinstance(s, list) or len(s) != 2 or not all(s) for s in spans):
         return None
@@ -155,8 +151,7 @@ def _time_text(lesson: dict, bells: dict) -> str:
 
 
 def _person(name: str) -> str:
-    """«Трухачев Даниил Дмитриевич» → «Трухачев Д. Д.»: на картинке место тесно, а
-    фамилии с инициалами хватает, чтобы узнать человека (как в клиентах)."""
+    """Фамилия и инициалы занимают меньше места на карточке."""
     parts = name.split()
     if len(parts) < 2:
         return name
@@ -164,8 +159,7 @@ def _person(name: str) -> str:
 
 
 def _capitalize(text: str) -> str:
-    """Короткое название приходит строчным («алгоритмы», «физра») — заголовок карточки
-    с маленькой буквы читался бы опечаткой."""
+    """Название из словаря может начинаться со строчной буквы. Заголовку нужна прописная."""
     return text[:1].upper() + text[1:] if text else text
 
 
@@ -174,8 +168,7 @@ def _parts(draw: ImageDraw.ImageDraw, lesson: dict, bells: dict,
     subject = _capitalize(lesson.get("sn") or lesson.get("s") or "")
     teacher = ", ".join(_person(name) for name in (lesson.get("t") or []))
     room = _room_text(lesson)
-    # Длинный кабинет и длинное ФИО в одну строку не встают: тогда
-    # преподаватель уходит под кабинет.
+    # Если имя не помещается рядом с кабинетом, оно переносится на следующую строку.
     stacked = bool(room and teacher) and (
         draw.textlength(room, font=_font(36))
         + draw.textlength(teacher, font=_font(34))
@@ -301,11 +294,7 @@ def render(payload: dict, day: dt.date) -> bytes:
 
 
 def day_png(payload: dict, day: dt.date, directory: pathlib.Path) -> bytes:
-    """PNG дня из кэша на диске или после рендера.
-
-    Ключ учитывает данные дня, звонки и версию рисунка. При тех же
-    данных отдаётся готовый файл.
-    """
+    """Кэширует PNG на диске по данным дня, звонкам и версии раскладки."""
     key = hashlib.blake2b(
         json.dumps((RENDER_VERSION, day.isoformat(), payload["gn"], payload["days"][0],
                     payload.get("bells")), sort_keys=True).encode(),
@@ -326,7 +315,7 @@ def day_png(payload: dict, day: dt.date, directory: pathlib.Path) -> bytes:
 
 
 def _store(path: pathlib.Path, data: bytes) -> None:
-    """Файл целиком или никак: читатель не увидит половину PNG."""
+    """Атомарная запись защищает читателя от неполного PNG."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:

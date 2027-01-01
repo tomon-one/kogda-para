@@ -1,6 +1,5 @@
-// Вкладка «Пересдачи»: лист пересдач колледжа списком с поиском. Лист ведётся
-// по преподавателям, без групп и предметов; даты служба разбирает по дням, а что
-// преподаватель ведёт сейчас, берёт из расписания (docs/api.md, /v2/retakes).
+// Лист пересдач сгруппирован по преподавателям. Служба разбирает даты и дополняет список
+// предметами из расписания (docs/api.md, /v2/retakes).
 
 import { h, clear, spinner, loadFailed, searchField, failureText, registerSectionView } from './dom.js';
 import { queryMatcher } from '../search.js';
@@ -15,7 +14,7 @@ function line(label, text, cls) {
 
 function slotLines(row, today) {
   if (!row.slots || !row.slots.length) {
-    // Даты не разобрались — как в таблице.
+    // При ошибке разбора дата показана в исходном виде.
     return [line('Дата:', row.dates), line('', assessmentTime(row.time))];
   }
   return row.slots.map(function (s) {
@@ -72,12 +71,11 @@ export function retakesView(app) {
     return wrap;
   }
 
-  // В листе часто только инициалы. Имена для карточек и поиска берём из списка один раз.
+  // В листе бывают только инициалы. Для карточек и поиска полные имена берутся из списка преподавателей.
   var names = new Map((app.state.teachers || []).map(function (t) { return [t.id, t.name]; }));
   function fullName(row) { return names.get(row.teacher_id) || row.teacher; }
 
-  // Ищут того, у кого долг: если его долги принимает другой, найдётся и строка
-  // «долги принимает», и сам принимающий.
+  // Поиск по основному преподавателю должен находить и того, кто принимает пересдачу вместо него.
   var redirects = [];
   (data.redirects || []).forEach(function (r) {
     var ids = r.teacher_ids || [];

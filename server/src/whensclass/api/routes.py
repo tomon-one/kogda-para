@@ -1,9 +1,4 @@
-"""Эндпоинты API.
-
-Тела ответов собираются на каждый запрос из снимка в памяти — это десятки
-миллисекунд. ETag считается по байтам тела, поэтому повторный разбор
-неизменившейся таблицы не заставляет телефон качать то же самое.
-"""
+"""Обработчики API. Ответы строятся из снимка в памяти, ETag зависит от байтов ответа."""
 
 from __future__ import annotations
 
@@ -35,17 +30,14 @@ from .payloads import (
 from .published import _alive_since, _group_edge, health, published
 from .releases import CHANNELS, latest_release
 
-# Маршруты — на GET и HEAD: nginx пропускает оба, а сторожа по коду ответа
-# ходят HEAD-ом и на голый @router.get получили бы 405.
+# Мониторинг проверяет доступность через HEAD. Один @router.get вернул бы 405.
 router = APIRouter()
 log = logging.getLogger(__name__)
 
 
 JSON = "application/json; charset=utf-8"
-# Хранить можно, отдавать без спроса — нет: каждый раз сверять ETag (304 и
-# ноль байт, если ничего не изменилось). С max-age OkHttp в телефоне отдаёт
-# расписание из кэша как свежее, и ручное обновление приносит старое. Решается
-# здесь, а не в приложении: так и у уже установленных сборок.
+# Кэш нужно проверять по ETag при каждом запросе. С max-age OkHttp может вернуть
+# старое расписание даже при ручном обновлении. Правило сервера действует и для старых APK.
 CACHE = "public, no-cache"
 
 
@@ -67,11 +59,10 @@ def _state(request: Request):
 
 
 def _too_old(request: Request) -> Response | None:
-    """426, если сборка приложения ниже `min_build`: её форматы служба уже не
-    держит. Маршрут app и /download/ остаются доступны для обновления."""
+    """426 для сборок ниже `min_build`. Обновление через app и /download/ доступно всем."""
     raw = request.headers.get("X-App-Build", "")
-    # isdigit пропускает «²», а int() на нём падает: только цифры ASCII. Длиннее
-    # 4300 цифр int() не разбирает вовсе — такой сборки нет, числа хватит девяти.
+    # isdigit() принимает «²», а int() — нет. Девяти цифр ASCII достаточно для номера сборки
+    # и заведомо меньше лимита int() на длину строки.
     if (settings.min_build <= 0 or not (raw.isascii() and raw.isdigit()) or len(raw) > 9
             or int(raw) >= settings.min_build):
         return None
@@ -84,14 +75,11 @@ def _too_old(request: Request) -> Response | None:
 
 
 def _marks(request: Request) -> bool:
-    """Клиент знает пометку непрочитанного дня (`?marks=1`): прежним версиям
-    пустой непрочитанный день читался бы как «пар нет» и «убрали»."""
+    """Без `?marks=1` клиент может принять непрочитанный день за отсутствие или отмену пар."""
     return request.query_params.get("marks") == "1"
 
 
-# Дальше года от сегодняшнего дня спрашивать незачем: приложение просит неделю
-# от понедельника. Без границы ?from=9999-12-31 падает на переполнении даты с
-# 500 и длинной трассировкой — любой прохожий забил бы journald соседям.
+# Ограничение защищает от переполнения даты при расчёте конца окна, например для 9999-12-31.
 MAX_FROM_DAYS = 366
 
 
@@ -120,7 +108,7 @@ def healthz(request: Request) -> Response:
 
 
 def _not_loaded() -> Response:
-    """Служба ещё ничего не разобрала: 503 — «временно», телефон держит своё."""
+    """До первой загрузки снимка ответ 503 позволяет клиенту сохранить прежнее расписание."""
     return Response(status_code=503, content='{"error":"расписание ещё не загружено"}',
                     media_type=JSON)
 
@@ -138,10 +126,8 @@ def app_release(request: Request) -> Response:
         return Response(status_code=404, content='{"error":"сборка не выложена"}',
                         media_type=JSON)
 
-    # Схему берём не из запроса: служба намеренно не верит заголовкам от
-    # nginx (--no-proxy-headers, иначе в журнал попадал адрес телефона), и
-    # request.base_url для неё всегда http. Приложение должно качать по https:
-    # ссылка уходит наружу и переживает нас в чатах.
+    # С --no-proxy-headers журнал не содержит адресов клиентов, но request.base_url
+    # за nginx использует HTTP. Внешним ссылкам на APK нужен HTTPS.
     base = str(request.base_url).rstrip("/")
     if base.startswith("http://") and not base.startswith("http://127."):
         base = "https://" + base[len("http://"):]
@@ -216,20 +202,17 @@ def rooms(request: Request, date: str | None = Query(None)) -> Response:
         day = dt.date.fromisoformat(date) if date else today
     except ValueError:
         return Response(status_code=400, content='{"error":"date — вида 2026-10-16"}', media_type=JSON)
-    # Только выложенные дни: недописанный хвост листа показал бы почти весь
-    # колледж свободным — у групп, до которых колледж не дошёл, пар ещё нет.
+    # Незаполненные даты в конце листа создали бы видимость свободных кабинетов.
     shown = published(snapshot, today)
     if day not in shown and day == today:
-        # Сегодня в листе нет (воскресенье, праздник) — ближайший учебный день:
-        # иначе вкладке весь день неоткуда взять, на какой день перейти.
+        # Если сегодня выходной, вкладке нужна ближайшая учебная дата.
         day = next((d for d in shown if d > day), day)
     if day not in shown:
         return Response(status_code=404, content='{"error":"этого дня в таблице нет"}', media_type=JSON)
     bells = snapshot.bells.get(day) or bells_on(day)
     body = rooms_payload(snapshot, day, bells)
     body["days"] = [d.isoformat() for d in shown if d >= today][:7]
-    # День выложен по листу (больше половины групп), но не всем: кабинеты
-    # групп, до которых колледж ещё не дошёл, показались бы свободными.
+    # Общая граница публикации не гарантирует, что все группы уже заполнены.
     monday = today - dt.timedelta(days=today.weekday())
     late = sum(
         1 for g in snapshot.groups
@@ -375,7 +358,7 @@ def day_image(request: Request, group_id: str, day: str) -> Response:
     try:
         png = day_png(payload, wanted, state_dir() / "day-image")
     except NoFont as exc:
-        # Картинка — не расписание: без шрифта служба жива, но день не рисуется.
+        # Отсутствие шрифта мешает только созданию PNG.
         log.error("картинка дня: %s", exc)
         return _error(503, "картинка дня недоступна")
 
@@ -387,8 +370,8 @@ def day_image(request: Request, group_id: str, day: str) -> Response:
 
 
 # --- уведомления сайта --------------------------------------------------------
-# Только для сайта: приложение считает уведомления само. POST — единственное,
-# что служба принимает; nginx пропускает /push/ в обеих версиях API с телом до 2 КБ.
+# Android рассчитывает уведомления локально. Для Web Push nginx принимает
+# POST-запросы обеих версий API с телом до 2 КБ.
 
 MAX_PUSH_BODY = 4096
 
@@ -443,8 +426,7 @@ async def push_subscribe(request: Request) -> Response:
             bool(index and (sub["id"] in index.names or sub["id"] in index.aliases))
             or store.known_teacher(sub["id"]) is not None
         )
-    # Запись push.json — на диск, целиком: в потоке, а не в цикле событий,
-    # иначе на тысячах подписок каждый запрос держал бы все остальные.
+    # Запись всего push.json в отдельном потоке не блокирует цикл событий.
     saved = await run_in_threadpool(push.subscribe, sub, _today(), known=known)
     if saved is None:
         return _error(404, "группа не найдена" if sub["kind"] == "group" else "преподаватель не найден")
@@ -454,8 +436,7 @@ async def push_subscribe(request: Request) -> Response:
 
 
 def _rejected(body: object, exc: Exception) -> None:
-    """Отвергнутая подписка — в журнал хост её службы рассылки (не адрес): вдруг у
-    какого-то браузера служба своя и её нет в списке."""
+    """Для проверки службы рассылки в журнале нужен только хост. Полный адрес секретен."""
     endpoint = body.get("endpoint") if isinstance(body, dict) else None
     host = None
     if isinstance(endpoint, str):
@@ -481,9 +462,8 @@ async def push_move(request: Request) -> Response:
         _rejected(body, exc)
         return _error(422, str(exc))
     if not await run_in_threadpool(push.move, body["old"], fresh):
-        # Прежней записи нет (стёрта по 410): сервис-воркер на ответ не
-        # смотрит, а страница при первом открытии видит, что адрес подписки
-        # не тот, что она пересылала, и перешлёт его с выбором (push.js, sync).
+        # Если прежнюю подписку удалили после 410, при следующем открытии страницы
+        # sync в push.js обнаружит смену адреса и отправит его вместе с настройками.
         return _error(404, "прежней подписки нет")
     return Response(status_code=204)
 

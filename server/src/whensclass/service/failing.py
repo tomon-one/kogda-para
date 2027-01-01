@@ -1,7 +1,6 @@
-"""Сбой обновления: с какого момента и почему, что видно наружу, кому тревога.
+"""Состояние сбоя обновления и оповещения владельца.
 
-Часть `Refresher`: поля заводит его __init__. Сбой лежит на диске
-(failing.json) — «лежим с четверга» должно пережить перезапуск.
+Refresher сохраняет время начала и причину в failing.json для восстановления после перезапуска.
 """
 
 from __future__ import annotations
@@ -18,32 +17,27 @@ log = logging.getLogger(__name__)
 
 
 class Failing:
-    """Состояние сбоя захода и тревоги о нём; методы `Refresher`."""
+    """Обработка сбоев обновления в `Refresher`."""
 
     def _init_failing(self) -> None:
         state_dir = self.state_dir
         self.status = "empty"          # empty | ok | stale
-        # «Само исправилось» — только если починилось без рук: без рычага и
-        # без перезапуска (выкладки) посреди сбоя.
+        # Считаем восстановление автоматическим только без ручного подтверждения и перезапуска.
         self._started = dt.datetime.now(dt.UTC)
         self._lever_used = False
         self.checked_at: dt.datetime | None = None
-        # С какого момента и почему не обновляемся. Лежит на диске: «лежим с
-        # четверга» должно пережить перезапуск при выкладке.
+        # Время начала и причина сбоя сохраняются на диске.
         self._failing_path = state_dir / "failing.json"
         self.failing_since: dt.datetime | None = None
         self.last_error: str | None = None
         self._alerted = False
-        # Сбой из одних сетевых чихов: такой наружу не показываем, пока не
-        # пролежал FETCH_GRACE, — как и тревогу владельцу.
+        # Если были только ошибки сети, статус и оповещение откладываются на FETCH_GRACE.
         self._fetch_only = True
-        # Тревога «диск» уже ушла: следующая — только после окна тишины
-        # (окна помнятся между перезапусками).
+        # Ограничение повторов при ошибке диска действует и после перезапуска.
         alerts.keep_in(state_dir / "alerts.json")
         self._load_failing()
-        # Сколько заходов подряд начались и не кончились: служба умерла
-        # посреди разбора (память — MemoryMax) и перезапустилась. Без счётчика
-        # на диске перезапуск по systemd стирал бы это без следа.
+        # Счётчик незавершённых обновлений сохраняется на диске. Он выявляет повторные
+        # аварийные остановки во время разбора, например при превышении MemoryMax.
         self._running_path = state_dir / "refresh.running"
 
         try:
@@ -65,7 +59,7 @@ class Failing:
             log.warning("не удалось сохранить статус обновления: %s", exc)
 
     def _freeze(self) -> None:
-        """Заморожено владельцем: прежний снимок, stale, в сеть не ходим."""
+        """Заморозка отключает запросы к таблице и даёт прежнему снимку статус stale."""
         self.checked_at = dt.datetime.now(dt.UTC)
         if self.failing_since is None:
             self.failing_since = self.checked_at
@@ -76,7 +70,7 @@ class Failing:
         self._save_failing()
 
     def restore_status(self) -> None:
-        """Состояние после перезапуска: какое было — такое и есть."""
+        """Восстанавливает видимый статус после перезапуска."""
         self.status = self._visible_status()
 
     def _visible_status(self, now: dt.datetime | None = None) -> str:
@@ -86,8 +80,7 @@ class Failing:
             return "ok"
         now = now or dt.datetime.now(dt.UTC)
         if self._fetch_only and now - self.failing_since < FETCH_GRACE:
-            # Чих Google: владельцу о нём не говорят полчаса, и телефонам
-            # незачем полчаса показывать «сбой на нашем сервере».
+            # Кратковременные сетевые ошибки не меняют статус уже загруженного снимка.
             return "ok"
         return "stale"
 
@@ -99,9 +92,8 @@ class Failing:
             self._alerted = False
             self._fetch_only = True
         self._fetch_only = self._fetch_only and kind == "fetch"
-        # Сеть отсчитывается от первого сетевого отказа подряд, а не от начала
-        # всего сбоя: иначе один таймаут посреди отказа по формату сразу уйдёт
-        # тревогой «таблица не прочиталась» и подменит err.
+        # Отсчёт начинается с первой подряд ошибки сети. Иначе один тайм-аут после
+        # длительной ошибки формата мог бы вызвать ложную тревогу и изменить `err`.
         self._fetch_since = (self._fetch_since or now) if kind == "fetch" else None
         if kind != "fetch" or self._fetch_only:
             self.last_error = public or message
@@ -109,9 +101,8 @@ class Failing:
         self._sheets = None
         log.error("%s (состояние: %s)", message, self.status)
 
-        # Формат и поиск листа сами не чинятся — говорить сразу. Сеть и
-        # Google чинятся к следующему заходу: о них — только если сеть лежит
-        # дольше получаса, иначе каждый чих Google будит человека дважды.
+        # О проблемах формата и поиска листа сообщаем сразу. Сетевой сбой может
+        # исчезнуть при следующем обновлении, поэтому для него действует FETCH_GRACE.
         if kind != "fetch" or now - self._fetch_since >= FETCH_GRACE:
             sent = alerts.notify(
                 kind,
@@ -127,8 +118,8 @@ class Failing:
         self._save_failing()
 
     def _recovered(self) -> None:
-        """Обновление удалось после сбоя: сказать, что и сколько лежало."""
-        # Правка колледжа кончилась — рычаг «колледж правит» больше не нужен.
+        """Сообщает о восстановлении и длительности сбоя, если о нём уже было оповещение."""
+        # После успешного обновления режим правки таблицы больше не нужен.
         try:
             self._editing_path.unlink(missing_ok=True)
         except OSError as exc:
@@ -170,8 +161,7 @@ class Failing:
             log.warning("состояние сбоя не записалось: %s", exc)
 
     def _load_failing(self) -> None:
-        # Когда уходила тревога каждого вида, помнит alerts.json (keep_in
-        # выше): перезапуск посреди сбоя её не повторит.
+        # Время отправки каждого типа оповещений восстанавливается из alerts.json.
         self._fetch_since: dt.datetime | None = None
         try:
             data = json.loads(self._failing_path.read_text("utf-8"))
@@ -192,8 +182,7 @@ class Failing:
             log.warning("отметка захода не записалась: %s", exc)
 
     def stopping(self) -> None:
-        """Службу останавливают командой (выкладка, перезапуск): заход, который
-        оборвётся вместе с ней, — не смерть посреди разбора, в счёт не идёт."""
+        """Штатная остановка службы не учитывается как аварийное прерывание разбора."""
         try:
             if not self._running_path.exists():
                 return
@@ -212,16 +201,16 @@ class Failing:
             log.warning("отметка захода не снялась: %s", exc)
 
 
-# Сколько сетевой сбой держим за чих: ни тревоги, ни stale наружу.
+# Задержка перед оповещением о сетевом сбое и переходом в stale.
 FETCH_GRACE = dt.timedelta(minutes=30)
-# После скольких заходов подряд, умерших посреди разбора, — тревога.
+# Сколько аварийных остановок подряд запускают оповещение.
 CRASHES_TO_ALERT = 2
-# Виды тревог о сбое: все забываются, когда обновление снова удалось.
+# При успешном обновлении сбрасываем все предупреждения о сбое.
 FAIL_KINDS = ("format", "sheet", "fetch", "error", "closed", "crash")
 
 
 def _lying(delta: dt.timedelta) -> str:
-    """Сколько лежали, по-человечески: короткий сбой — минутами, а не «0.0 ч»."""
+    """Длительность сбоя короче часа выводится в минутах."""
     minutes = int(delta.total_seconds() // 60)
     if minutes < 60:
         return f"{minutes} мин"

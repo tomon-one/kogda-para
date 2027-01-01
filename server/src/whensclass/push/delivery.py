@@ -1,7 +1,6 @@
-"""Доставка уведомлений сайта: своя очередь у каждой службы рассылки, один
-повтор, снятие подписок, которые не доставляются.
+"""Очереди доставки Web Push, однократные повторы и удаление недействующих подписок.
 
-`Delivery` — часть `Push`: подписки, замок и счётчики заводит Push.__init__.
+Подписки, блокировку и счётчики создаёт Push.__init__.
 """
 
 from __future__ import annotations
@@ -24,16 +23,13 @@ log = logging.getLogger(__name__)
 # Одна повторная попытка на 429 и 5xx: через Retry-After, но не дольше двух минут.
 RETRY_AFTER = 30
 RETRY_MAX = 120
-# Повторы ждут в одной очереди с одним потоком (`_Delayed`); больше стольких —
-# не встают.
+# Все отложенные повторы используют одну очередь ограниченной длины и один поток.
 MAX_PENDING_RETRIES = 2000
-# Соединение со службой рассылки — не дольше трёх секунд: пока Google не
-# отвечает, его подписки держат очередь.
+# Тайм-аут соединения ограничивает задержку остальных заданий той же службы.
 TIMEOUT = httpx.Timeout(10.0, connect=3.0)
 WORKERS_PER_SERVICE = 4
-# Подписку, которая не доставляется столько раз подряд, служба снимает — если
-# та же служба рассылки за это время доставляла другим: сбой всей службы
-# или нашего ключа подписки не стирает.
+# При серии ошибок проверяем, были ли успешные доставки другим подписчикам.
+# Так общий сбой службы или ключа не приведёт к массовому удалению подписок.
 DROP_AFTER_FAILS = 5
 
 
@@ -59,8 +55,7 @@ class Delivery:
     """Рассылка подписчикам; методы `Push`."""
 
     def _send(self, job: Job, attempt: int = 0) -> None:
-        """Одна доставка. Любое исключение — в журнал, а не в Future, которую
-        никто не читает."""
+        """Записывает исключения в журнал, поскольку вызывающий код не читает Future."""
         try:
             self._deliver(job, attempt)
         except Exception as exc:
@@ -89,12 +84,11 @@ class Delivery:
                 job.message, job.ttl, urgency="high" if kind == "lesson" else "normal",
             )
         except webpush.TooLarge as exc:
-            # Наша ошибка, не подписки: не снимаем и не повторяем.
+            # Превышение размера сообщения не требует повтора или удаления подписки.
             log.warning("уведомление не влезло (%s): %s", kind, exc)
             return
         except ValueError as exc:
-            # Ключи подписки не расшифровываются (не точка кривой) — до сети:
-            # доставить такую нельзя никогда.
+            # С недействительными ключами повторная отправка тоже невозможна.
             self.unsubscribe(sub["endpoint"], why=f"ключи не годятся: {exc}")
             return
         except httpx.HTTPError as exc:
@@ -108,8 +102,7 @@ class Delivery:
             return
         said = str(result.status)
         if result.status in webpush.GONE or result.reason == "VapidPkHashMismatch":
-            # Подписки нет или она под другим ключом — слать дальше незачем;
-            # страница при открытии подпишется заново.
+            # Если подписки нет или ключ сменился, при открытии страницы она создастся заново.
             self.unsubscribe(sub["endpoint"], why=f"служба рассылки ответила {said}")
             return
         log.warning("служба рассылки %s ответила %s (%s)", _host(sub["endpoint"]), said, kind)
@@ -123,8 +116,8 @@ class Delivery:
             self._delivered[name] = time.monotonic()
             self._fails.pop(sub["endpoint"], None)
             self._stats.setdefault(name, [0, 0, None])[0] += 1
-            # Доставлялось хоть раз — настоящая подписка: не снимается ни как
-            # мусор под потолком, ни за несуществующий адрес.
+            # Первая успешная доставка защищает подписку от удаления при нехватке мест
+            # или отсутствии хоста в DNS.
             record = self._subs.get(sub["endpoint"])
             if record is not None and not record.get("ok"):
                 record["ok"] = dt.date.today().isoformat()
@@ -141,9 +134,8 @@ class Delivery:
             count, since = self._fails.get(endpoint, (0, now))
             count += 1
             self._fails[endpoint] = (count, since)
-            # Адреса нет в DNS, и ни разу не доставлялось — выдуманный поддомен
-            # службы рассылки. Снимаем и без доставок другим: у Microsoft их
-            # может не быть вовсе.
+            # Без успешных доставок достаточно повторяющегося отсутствия хоста в DNS.
+            # У этой службы может не быть других подписчиков для сравнения.
             never = not self._subs.get(endpoint, sub).get("ok")
             dead = count >= DROP_AFTER_FAILS and (
                 self._delivered.get(name, -1.0) > since or (how == "dns" and never)
@@ -152,8 +144,7 @@ class Delivery:
             self.unsubscribe(endpoint, why=f"не доставляется {count} раз подряд: {said}")
 
     def _retry(self, job: Job, attempt: int, after: int | None) -> bool:
-        """Одна повторная попытка; напоминание — только пока пара не началась.
-        True — повтор встал в очередь."""
+        """Возвращает True, если повтор помещён в очередь до начала пары."""
         if attempt > 0:
             return False
         delay = min(max(after or RETRY_AFTER, 1), RETRY_MAX)
@@ -182,8 +173,7 @@ class Delivery:
 
 
 class _Delayed:
-    """Отложенные повторы — одна очередь и один поток, а не поток ОС на
-    каждый повтор: тысячи неудач за минуту упрутся в MemoryMax."""
+    """Один поток обслуживает все повторы, чтобы при массовых сбоях не превысить MemoryMax."""
 
     def __init__(self, limit: int):
         self._heap: list[tuple[float, int, object]] = []
@@ -222,7 +212,7 @@ class _Delayed:
 
 
 def _no_such_host(exc: BaseException) -> bool:
-    """Имени нет в DNS (EAI_NONAME), а не сбой сети или своего резолвера."""
+    """Отличает отсутствие имени в DNS (EAI_NONAME) от временного сбоя сети или резолвера."""
     import socket
 
     seen = 0

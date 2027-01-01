@@ -23,16 +23,11 @@ android {
         applicationId = "ru.whensclass"
         minSdk = 26
         targetSdk = 37
-        // Правила имени — в docs/versions.md. versionCode просто растёт: по нему приложение узнаёт
-        // о новой сборке на сервере.
+        // Правила нумерации сборок и названия версий описаны в docs/versions.md.
         versionCode = 17
         versionName = "r-Голец.1.3.2"
         buildConfigField("String", "API_ORIGIN", "\"$apiOrigin\"")
     }
-    // Tested-сборка (docs/versions.md, «Tested»): отдельное приложение рядом с основным, на нём
-    // автор проверяет новое до выкладки. Номер — versionCode × 100 + TESTED_TRY, имя —
-    // versionName-tTESTED_TRY: versionCode и versionName поднять до будущей основной, TESTED_TRY —
-    // с каждой выложенной tested-сборкой.
 
     signingConfigs {
         create("release") {
@@ -45,8 +40,7 @@ android {
             val props = gradleLocalProperties(keysDir, "keystore.properties")
             val store = props.getProperty("storeFile")
             if (store != null) {
-                // В keystore.properties путь записан с той машины, где файл заводили; нет такого
-                // пути — ищем ключ по имени рядом.
+                // Если путь с другой машины недоступен, ищем ключ рядом с keystore.properties.
                 storeFile = File(store).takeIf { it.isFile } ?: File(keysDir, File(store).name)
                 storePassword = props.getProperty("storePassword")
                 keyAlias = props.getProperty("keyAlias")
@@ -57,11 +51,10 @@ android {
 
     buildTypes {
         debug {
-            // Отдельный идентификатор: отладочная ставится рядом с рабочей и не трогает её данные.
+            // Отдельный идентификатор изолирует данные отладочной сборки.
             applicationIdSuffix = ".debug"
-            // По умолчанию отладочная ходит туда же, куда рабочая. Против локального сервера:
-            // WHENSCLASS_BASE_URL=http://localhost:8081 в local.properties и `adb reverse tcp:8081
-            // tcp:8081` (http к localhost разрешает src/debug/res/xml/network_security_config.xml).
+            // Для локальной службы задайте WHENSCLASS_BASE_URL=http://localhost:8081 в local.properties
+            // и выполните `adb reverse tcp:8081 tcp:8081`. HTTP разрешён только в debug.
             val local = gradleLocalProperties(rootDir)
             val url = local.getProperty("WHENSCLASS_BASE_URL") ?: apiOrigin
             buildConfigField("String", "BASE_URL", "\"$url\"")
@@ -80,10 +73,10 @@ android {
         }
         create("candidate") {
             initWith(getByName("release"))
-            // Свой идентификатор — ставится рядом с основным, данные раздельные; название и виджеты
-            // — из src/candidate/res. Имя типа не «tested»: имена на «test» Gradle не разрешает.
+            // Tested устанавливается рядом с основным приложением и хранит данные отдельно.
+            // Тип сборки называется candidate, так как Gradle резервирует префикс test.
             applicationIdSuffix = ".tested"
-            // Обновления — своим каналом сервера, без GitHub.
+            // Сборки tested получают обновления по отдельному каналу.
             buildConfigField("String", "CHANNEL", "\"tested\"")
             matchingFallbacks += "release"
         }
@@ -99,22 +92,21 @@ android {
         buildConfig = true
     }
 
-    // Интерфейс только русский: строки библиотек на 80 языках — около 100 КБ в каждой загрузке.
+    // Ограничиваем набор переводов библиотек, чтобы уменьшить APK.
     androidResources {
         localeFilters += listOf("ru", "en")
     }
 
-    // Тесты — в поясе, который не колледжа: в Asia/Novosibirsk они не
-    // заметили бы место, где время колледжа подменили часами телефона.
+    // В UTC тесты выявляют подмену времени колледжа местным временем устройства.
     testOptions {
         unitTests.all { it.systemProperty("user.timezone", "UTC") }
     }
 
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
-        // Их читает только kotlin-reflect, а его в сборке нет.
+        // В сборке нет kotlin-reflect, поэтому метаданные встроенных типов не нужны.
         resources.excludes += listOf("kotlin/**.kotlin_builtins", "DebugProbesKt.bin")
-        // Загрузчик этой библиотеки (многопроцессный DataStore) R8 вырезает, и .so лежали бы в APK впустую.
+        // R8 удаляет загрузчик многопроцессного DataStore, поэтому библиотеку можно исключить.
         jniLibs.excludes += "**/libdatastore_shared_counter.so"
     }
 }
@@ -123,7 +115,7 @@ kotlin {
     jvmToolchain(21)
 }
 
-/** Попытка tested-сборки; см. комментарий у versionCode. */
+/** Номер попытки увеличивается с каждой публикацией tested в пределах одной версии. */
 val TESTED_TRY = 5
 
 androidComponents {
@@ -135,7 +127,7 @@ androidComponents {
     }
 }
 
-/** Читает файл настроек рядом с проектом: адрес сервера, ключ подписи. */
+/** Читает локальные настройки сервера или подписи APK. */
 fun gradleLocalProperties(root: File, name: String = "local.properties"): Properties {
     val props = Properties()
     val file = File(root, name)

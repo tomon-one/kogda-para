@@ -1,8 +1,5 @@
-// Хранилище браузера: выбор, последнее расписание, списки, состояние сервера.
-//
-// localStorage один на все адреса сайта, поэтому у tested свой префикс. Браузер
-// может запретить хранилище (приватный режим) — тогда всё живёт в памяти до
-// закрытия страницы.
+// У двух каналов сайта общий localStorage, поэтому tested использует собственный префикс.
+// При запрете хранилища выбор и расписание остаются в памяти вкладки до закрытия страницы.
 
 export var CHANNEL = typeof location !== 'undefined' && /^\/tested(\/|$)/.test(location.pathname)
   ? 'tested' : 'main';
@@ -11,7 +8,7 @@ var PREFIX = CHANNEL === 'tested' ? 'wct:' : 'wc:';
 var memory = Object.create(null);
 var storage = null;
 try {
-  // При полной квоте прежние выбор и расписание всё ещё доступны для чтения.
+  // Даже при исчерпанной квоте можно прочитать сохранённый выбор и расписание.
   localStorage.getItem(PREFIX + 'role');
   storage = localStorage;
 } catch (e) {
@@ -29,7 +26,7 @@ export function scheduleChanged(event) {
     ['role', 'group', 'teacher', 'schedule', 'extras', 'extraSchedules'].indexOf(event.key.slice(PREFIX.length)) >= 0;
 }
 
-/** Значение строкой, как лежит: по ней сверяют, не изменилось ли, без разбора. */
+/** Сравнение исходных строк позволяет проверить изменения без повторного разбора JSON. */
 export function raw(key) {
   var stored = null;
   if (storage) {
@@ -37,8 +34,7 @@ export function raw(key) {
       return memory[key] ? memory[key].value : null;
     }
   }
-  // Пока места не было, снимок жил только во вкладке. Новая запись из
-  // соседней вкладки должна заменить его и здесь.
+  // При исчерпанной квоте снимок оставался в памяти. Запись из другой вкладки должна заменить его.
   if (memory[key]) {
     if (stored === memory[key].previous) return memory[key].value;
     delete memory[key];

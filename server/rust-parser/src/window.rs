@@ -303,8 +303,8 @@ fn parse(w: Window, out: &mut ResultSet) -> Result<(), Failure> {
                 .check_cleared(w.checked, &w.cleared_since, &mut out.warnings)?;
         }
         out.review.emptied = gates::emptied(old, current, w.today, dropped, &w.calendar);
-        // Неделю могли перенести в другую вкладку. Даже при ручном приёме
-        // сперва заново ищем лист, не заменяя известное расписание пустотой.
+        // Даже при ручном подтверждении сначала ищем неделю на другой вкладке,
+        // чтобы не заменить сохранённое расписание пустым листом.
         if !w.canary && previous_today.is_some() && !current.dates.contains(&w.today) {
             return Err(missing_day(&current.sheet_title, w.today));
         }

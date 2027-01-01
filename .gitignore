@@ -18,7 +18,7 @@ android/.idea/
 *.apk
 *.aab
 
-# Ключ и пароли подписи нужны для обновлений приложения.
+# Ключи и пароли подписи Android
 *.keystore
 *.jks
 keystore.properties
@@ -28,10 +28,10 @@ keystore.properties
 .env.*
 server/var/
 
-# Мусор ОС и редакторов
+# Временные файлы ОС и редакторов
 .DS_Store
 Thumbs.db
 *.swp
 
-# Личные разрешения Claude Code — у каждого свои, в репозиторий не идут.
+# Локальные разрешения Claude Code
 .claude/settings.local.json

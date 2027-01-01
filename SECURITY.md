@@ -3,7 +3,8 @@
 Если вы нашли уязвимость, напишите [автору в Telegram](https://t.me/toomonn)
 или нажмите «Report a vulnerability» в разделе
 [Security → Advisories](https://github.com/tomon-one/kogda-para/security/advisories).
-Опишите, что произошло и как повторить. До исправления не публикуйте подробности.
+Опишите, что произошло и как воспроизвести проблему. До исправления
+не публикуйте подробности.
 
 Исправления выходят для последней основной версии приложения, сайта
 (включая `/tested/`) и API на `api.kogda-para-nsk.ru` и `kogda-para-nsk.ru`.
@@ -14,14 +15,15 @@
 
 Официальные APK доступны [на сайте](https://kogda-para-nsk.ru/download/latest.apk) и в
 [выпусках на GitHub](https://github.com/tomon-one/kogda-para/releases).
-Для проверки запустите `apksigner` из Android SDK с именем скачанного файла.
+Для проверки подписи запустите `apksigner` из Android SDK. В примере
+замените `kogda-para-16.apk` на имя скачанного файла.
 
 ```sh
 apksigner verify --print-certs kogda-para-16.apk
 ```
 
-Проверка должна пройти без ошибок, а значение `certificate SHA-256 digest`
-должно совпасть с отпечатком сертификата проекта.
+Убедитесь, что проверка прошла без ошибок. Сравните значение
+`certificate SHA-256 digest` с отпечатком сертификата проекта.
 
 ```text
 7186a3bbabe77ee14d7895845699706c310ebe07f96feaabd0ba34334d003d62

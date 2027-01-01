@@ -17,11 +17,7 @@ import ru.whensclass.widget.refreshDue
 import ru.whensclass.widget.weekDays
 import ru.whensclass.work.lessonChecks
 
-/**
- * День со своими звонками: колледж сокращает пары перед праздником и пишет
- * время в таблице. У такого дня время, подсветка и напоминания — по его
- * звонкам, у остальных — по обычным.
- */
+/** Время пар, подсветка и напоминания учитывают особое расписание звонков на конкретный день. */
 class DayBellsTest {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -99,7 +95,7 @@ class DayBellsTest {
         assertEquals("10:10–11:10", lessonTime(schedule.bellsOf(schedule.days[0]), 2))
         assertEquals("10:40–12:10", lessonTime(schedule.bellsOf(schedule.days[1]), 2))
         assertEquals(schedule.bells, schedule.bellsOn(tuesday))
-        // Дня в расписании нет — обычные.
+        // Для отсутствующей даты действуют обычные звонки.
         assertEquals(schedule.bells, schedule.bellsOn(monday.minusDays(2)))
         assertEquals(schedule.bells, schedule.bellsOf(null))
     }
@@ -110,7 +106,7 @@ class DayBellsTest {
         assertEquals(2, currentLessonNumber(schedule.bellsOn(monday), monday, now))
         assertEquals(monday.atTime(11, 10), nextTick(schedule.bellsOn(monday), now))
         assertEquals("История", nextLesson(schedule, now)?.lesson?.subject)
-        // По обычной сетке в 12:00 шла бы вторая, по своей следующая — пятая.
+        // В полдень по обычным звонкам ещё идёт вторая пара, а по сокращённым уже ожидается пятая.
         assertEquals("Право", nextLesson(schedule, monday.atTime(12, 0))?.lesson?.subject)
     }
 

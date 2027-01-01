@@ -53,7 +53,7 @@ def worker(args):
 
     @app.get("/bench/ready")
     def ready():
-        # Вызывается после прогрева. Считаем успешным замер только с живым Rust.
+        # После прогрева замер имеет смысл только при работающем процессе Rust.
         gc.collect()
         if backend is None:
             return 0

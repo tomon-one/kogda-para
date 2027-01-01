@@ -313,8 +313,8 @@ fn book(dir: &Path) -> io::Result<Book> {
     Book::new(dir).map_err(|_| io::Error::other("не удалось настроить чтение таблицы"))
 }
 
-// Для запуска без systemd оставшийся после завершения сокет помешает
-// следующему bind. Чужое имя и сокет, открытый systemd, не трогаем.
+// Сокет от предыдущего запуска мешает повторному bind.
+// Удалять можно только собственный сокет, созданный без systemd.
 pub(crate) struct LocalSocket(PathBuf, u64);
 impl Drop for LocalSocket {
     fn drop(&mut self) {

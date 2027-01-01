@@ -12,7 +12,7 @@ import ru.whensclass.data.RetakeDto
 import ru.whensclass.data.RetakeSlotDto
 import ru.whensclass.data.RetakesDto
 
-/** Слова и позиция экрана расписания. */
+/** Подписи и начальная позиция прокрутки расписания. */
 class ScreenWordsTest {
 
     @Test
@@ -66,9 +66,9 @@ class ScreenWordsTest {
     fun `дня нет в окне — ближайший к нему, а не понедельник`() {
         val days = listOf("2026-09-14", "2026-09-15", "2026-09-21").map { DayDto(date = it) }
         assertEquals(1, dayIndex(days, "2026-09-15"))
-        // Воскресенья нет — открываемся на следующем дне.
+        // Если воскресенья в списке нет, выбирается следующий день.
         assertEquals(2, dayIndex(days, "2026-09-20"))
-        // Окно прошлой недели, а сегодня четверг: конец окна, не начало.
+        // Когда сегодня уже за пределами расписания, нужен его последний день.
         assertEquals(2, dayIndex(days, "2026-09-24"))
         assertEquals(0, dayIndex(emptyList(), "2026-09-24"))
     }

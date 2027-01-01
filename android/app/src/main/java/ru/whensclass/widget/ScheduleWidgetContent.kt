@@ -61,16 +61,15 @@ fun ScheduleWidgetContent(
 ) {
     val context = LocalContext.current
     val size = LocalSize.current
-    // Оболочки вроде Nova дают сжать виджет ниже минимума — тогда убираем то, без чего можно,
-    // начиная с логотипа. Узость — с учётом крупного шрифта: время в sp, колонка в dp.
+    // Некоторые лаунчеры разрешают уменьшить виджет ниже минимума. Сначала скрываем логотип.
+    // Для оценки доступной ширины учитываем масштаб шрифта, поскольку текст задан в sp, а колонки в dp.
     val scale = fontScale()
     val fit = Fit(narrow = size.width < 220.dp * scale, dense = size.height < 120.dp, scale = scale)
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            // Нажатие по пустому месту открывает приложение; стрелки, обновление и копирование
-            // перехватывают своё сами (в Glance ближний обработчик выигрывает).
+            // Нажатие по свободному месту открывает приложение. В Glance обработчики вложенных кнопок имеют приоритет.
             .clickable(actionStartActivity(openDay(context, day)))
             .background(colors.background)
             .cornerRadius(20.dp)
@@ -100,7 +99,7 @@ fun ScheduleWidgetContent(
             today?.let { it.unread != null && it.lessons.isNotEmpty() } == true,
             fit,
             colors,
-            // График колледжа — и у дня с парами; у пустого он скажет сам день строкой ниже.
+            // В день без пар календарная отметка уже есть в основной строке.
             state = stateNote(today?.state, today?.lessons?.isNotEmpty() == true),
         )
         Spacer(GlanceModifier.height(if (fit.dense) 3.dp else 6.dp))
@@ -129,15 +128,13 @@ fun ScheduleWidgetContent(
             today.lessons.isEmpty() && today.unread != null -> MissingHint(
                 "Сервер не прочитал этот день в таблице", colors, sheetLink(schedule, day, sourceUrl),
             )
-            // Свободный день: «нажмите, чтобы обновить» читалось бы как «не загрузилось», поэтому
-            // нажатие ведёт в приложение. Фраза та же, что на экране.
+            // В свободный день открываем приложение. Подсказка об обновлении выглядела бы как ошибка загрузки.
             today.lessons.isEmpty() -> MissingHint(
-                // График колледжа важнее шутки: в неделю сессии «пар нет» — неправда.
+                // Сессия, практика и каникулы имеют приоритет над стандартной подписью свободного дня.
                 today.state?.let { ru.whensclass.ui.stateDayText(it) } ?: ru.whensclass.ui.freeDay(
                     day.toString(), schedule.isTeacher,
                     freePairStart = ru.whensclass.ui.startsFreePair(day.toString(), schedule.days, schedule.groupNames),
-                    // Время — как на экране: «до полудня» своя фраза (к полудню виджет
-                    // перерисовывается, MidnightUpdater); простоя экрана виджет не знает.
+                    // Для утренней подписи используем то же время, что на экране. В полдень виджет обновит MidnightUpdater.
                     now = now,
                 ),
                 colors, open = actionStartActivity(openDay(context, day)),
@@ -212,13 +209,12 @@ private fun Header(
     val context = LocalContext.current
     val openApp = actionStartActivity(openDay(context, day))
 
-    // Крупно — день; свою группу знают наизусть, она во второй строке.
+    // В заголовке выделяем дату, название группы показываем ниже.
     Row(
         modifier = GlanceModifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Логотип колледжа — одни контуры; красим цветом темы: фирменный красный на чёрном
-        // сливается. На узком виджете уходит первым.
+        // Для контраста на тёмном фоне используем цвет темы. На узком виджете первым скрываем логотип.
         if (!fit.narrow) {
             Image(
                 provider = ImageProvider(R.drawable.logo_ngok),
@@ -300,21 +296,19 @@ private fun TapButton(
     Text(
         label,
         style = TextStyle(fontSize = 15.sp, color = color),
-        // Отступы внутри кликабельной области, иначе нажатие ловит только текст. Около 40×40 dp:
-        // шапка «Дня» в две строки, а палец меньше не ловит.
+        // Отступы входят в область нажатия, чтобы кнопку можно было нажать и за пределами текста.
         modifier = modifier.padding(horizontal = 18.dp, vertical = 10.dp),
     )
 }
 
 
-/** Насколько тесно виджету — от этого зависит, что показывать. */
+/** Доступное место определяет набор отображаемых элементов. */
 internal data class Fit(val narrow: Boolean, val dense: Boolean, val scale: Float = 1f)
 
 /** Приложение открывается на том же дне, что показывает виджет; null — на том, что откроется само. */
 internal fun openDay(context: android.content.Context, day: LocalDate?): Intent {
     val intent = Intent(context, ScheduleActivity::class.java)
-        // CLEAR_TOP: без него каждое нажатие клало бы в стек ещё копию экрана; SINGLE_TOP: без него
-        // CLEAR_TOP пересоздаёт живой экран.
+        // CLEAR_TOP возвращает существующий экран, а SINGLE_TOP позволяет не пересоздавать его.
         .addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP,
@@ -325,9 +319,8 @@ internal fun openDay(context: android.content.Context, day: LocalDate?): Intent 
 
 
 /**
- * Во сколько раз система увеличила шрифт. Бюджет строк считается в dp, а текст в sp растёт со
- * шрифтом: без поправки нижние строки обрезаются (прокрутки в виджете нет). Снизу единица:
- * уменьшенный шрифт лишних строк не даёт, зато добавит пустоты.
+ * Высоту рассчитываем в dp с учётом масштаба текста в sp, иначе нижние строки могут обрезаться.
+ * Для уменьшенного шрифта оставляем коэффициент 1, поскольку отступы не уменьшаются.
  */
 @Composable
 internal fun fontScale(): Float =

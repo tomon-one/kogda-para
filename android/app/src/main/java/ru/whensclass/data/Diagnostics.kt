@@ -17,11 +17,8 @@ import ru.whensclass.widget.WeekWidgetReceiver
 import ru.whensclass.widget.widgetIds
 
 /**
- * Что приложение знает о себе — одним куском текста для отчёта об ошибке: какая сборка, чей сбой
- * (сервера или телефона), стоит ли виджет и что мешает напоминанию. Есть модель телефона, версия
- * Android, часовой пояс и (у преподавателя) его имя из таблицы: без них жалобу не разобрать. Нет
- * опознавателя телефона и ничего, что связало бы обращения к серверу с человеком. Текст человек
- * видит до отправки.
+ * Пользователь видит текст диагностики перед отправкой. В него входят модель телефона,
+ * версия Android, часовой пояс и выбранная группа или преподаватель. Идентификатора устройства нет.
  */
 internal suspend fun collectDiagnostics(
     context: Context,
@@ -45,7 +42,7 @@ internal suspend fun collectDiagnostics(
         "Группа: ${state.main.groupName ?: "не выбрана"} " +
             "[${state.groupId ?: "—"}]"
     }
-    // Только у студента: у преподавателя список от старого выбора экран прячет.
+    // В режиме преподавателя прежний выбор дополнительных групп не используется.
     if (!teacher) state.extraGroups.takeIf { it.isNotEmpty() }?.let { extras ->
         lines += "Ещё группы: " + extras.joinToString(", ") {
             "${it.name} [${it.id}]" + if (it.gone) " — нет в таблице" else ""
@@ -55,14 +52,13 @@ internal suspend fun collectDiagnostics(
     if (schedule == null) {
         lines += "Расписание: не загружено"
     } else {
-        // Две даты: старая проверка при свежем снимке — телефон перестал ходить за расписанием;
-        // старые обе — расписание встало на сервере.
+        // Сравнение времени проверки на телефоне и времени снимка помогает найти причину задержки.
         lines += "Расписание: телефон проверял ${stamp(state.main.fetchedAt, zone)}, " +
-            // gen — не обязательно правка: сервер пишет новый и после перезапуска и ночного поиска листа.
+            // gen меняется и без правок таблицы, например после перезапуска сервера.
             "снимок сервера от ${stamp(schedule.generatedAt, zone)}"
         schedule.sheet?.let { lines += "Лист: $it" }
         if (schedule.coverage.size == 2) {
-            // cov в ответе расписания — край группы, а не листа.
+            // cov задаёт границы расписания выбранной группы.
             lines += "Дни группы: ${schedule.coverage[0]} — ${schedule.coverage[1]}"
         }
         lines += "Дней на телефоне: ${schedule.days.size}"
@@ -71,12 +67,12 @@ internal suspend fun collectDiagnostics(
     store.lastInstall()?.let { lines += "Последняя установка из приложения: $it" }
     lines += widgets(context)
     lines += reminders(context, state)
-    // Выключатели сообщений — первая причина «не приходят сообщения об отменах».
+    // Уведомления могут быть отключены отдельно для каждого события.
     fun yes(on: Boolean) = if (on) "вкл" else "выкл"
     lines += "Сообщать об изменениях: ${yes(state.notifyChanges)}, " +
         "о сбоях: ${yes(state.notifyServer)}, о версиях: ${yes(state.notifyUpdates)}, " +
         "объявления: ${yes(state.notifyNotices)}, о пропаже групп: ${yes(state.notifyGroupsGone)}"
-    // То, что телефон делает с приложением сам.
+    // Системные ограничения действуют независимо от настроек приложения.
     val phone = ru.whensclass.notify.PhoneState.read(context)
     val off = listOfNotNull(
         Notifications.CHANNEL_LESSON.takeIf { phone.lessonChannelOff },
@@ -97,7 +93,7 @@ internal suspend fun collectDiagnostics(
     return lines.joinToString("\n")
 }
 
-/** Сколько виджетов приложения стоит на экране: первый вопрос на «виджет не обновляется» — добавлен ли он вообще. */
+/** Количество установленных виджетов всех трёх типов. */
 private suspend fun widgets(context: Context): String = runCatching {
     val count = listOf(
         ScheduleWidgetReceiver::class.java,
@@ -107,10 +103,7 @@ private suspend fun widgets(context: Context): String = runCatching {
     "Виджетов на экране: $count"
 }.getOrDefault("Виджетов на экране: посчитать не вышло")
 
-/**
- * Почему могло не прийти напоминание — тремя условиями: выключены в приложении, запрещены системой,
- * нет разрешения на точное время.
- */
+/** Проверяем настройки напоминаний, разрешения на уведомления и точные будильники. */
 private fun reminders(context: Context, state: ScreenState): String {
     if (!state.notifyEnabled) return "Напоминания: выключены"
     val allowed = runCatching {
@@ -122,12 +115,12 @@ private fun reminders(context: Context, state: ScreenState): String {
         "точное время ${if (LessonAlarms.exactAllowed(context)) "да" else "нет"}"
 }
 
-/** Дата с часами, без года и секунд: отчёт читает человек, а не машина. */
+/** В отчёте достаточно точности до минуты. */
 private val STAMP = DateTimeFormatter.ofPattern("dd.MM HH:mm")
 
 private fun stamp(millis: Long, zone: ZoneId): String =
     if (millis <= 0L) "никогда" else Instant.ofEpochMilli(millis).atZone(zone).format(STAMP)
 
-/** Время сервера (в ответе — UTC) — в местное. */
+/** Время сервера в UTC переводится в часовой пояс телефона. */
 private fun stamp(iso: String, zone: ZoneId): String =
     runCatching { Instant.parse(iso).atZone(zone).format(STAMP) }.getOrDefault(iso)

@@ -1,10 +1,8 @@
 import { hasCredit, isCancelled, isOnline } from './format.js';
 
 /**
- * Пара из соседней подгруппы — в снимке до веб-0.2.0, где склейка хранилась
- * вместе со своими парами. Склейка подписывала на общем номере и свою пару
- * своим именем, поэтому «есть подпись» ещё не значит «чужая»; у преподавателя
- * подпись группы стоит у каждой пары.
+ * В снимках до веб-0.2.0 при совпадении номера пары подписывались занятия обеих подгрупп.
+ * Для преподавателей группа указана у каждой пары, поэтому такая проверка к ним не применяется.
  */
 export function isNeighbours(schedule, lesson) {
   return schedule.kind !== 'teacher' && lesson.gr != null && lesson.gr !== schedule.gn;
@@ -14,7 +12,7 @@ function copy(obj, changes) {
   return Object.assign({}, obj, changes);
 }
 
-/** Только свои пары, без соседней подгруппы и своей подписи: перевод снимка до веб-0.2.0. */
+/** Миграция снимка до веб-0.2.0 оставляет только свои пары и удаляет из них подпись своей группы. */
 export function ownOnly(schedule) {
   return copy(schedule, {
     days: (schedule.days || []).map(function (day) {
@@ -35,7 +33,7 @@ function trimmed(value) {
   return value == null ? null : String(value).trim();
 }
 
-/** Одна ли это пара в двух колонках. Аудитория входит: разные кабинеты — разные пары. */
+/** Пары с одинаковым номером в разных кабинетах считаются разными. */
 export function same(a, b) {
   return a.n === b.n &&
     a.s.trim() === b.s.trim() &&
@@ -46,16 +44,13 @@ export function same(a, b) {
     hasCredit(a) === hasCredit(b);
 }
 
-/** Сколько групп можно выбрать вместе со своей: любая группа колледжа целиком, больше всего подгрупп — шесть. */
+/** Лимит учитывает основную группу и позволяет выбрать все шесть подгрупп. */
 export var MAX_GROUPS = 6;
 
 /**
- * Своё расписание вместе с парами остальных выбранных групп — для экрана
- * (combineGroups в ScheduleMerge.kt). Одинаковая пара у нескольких групп —
- * одна строка, у неё в `slots` все эти группы, своя — 0: так видно
- * совмещённые. Пара, которой у своей нет, — отдельной строкой без 0. В один
- * номер своя выше чужих. `extras` — [[имя, расписание или null], …] по порядку
- * выбора; дни — только внутри своего окна. В `groupNames` — имена по порядку.
+ * Объединение только для экрана, в пределах дат основной группы (combineGroups в ScheduleMerge.kt).
+ * extras содержит пары [имя, расписание или null] в порядке выбора.
+ * Общее занятие занимает одну строку. В slots хранятся индексы из groupNames, где 0 — своя группа.
  */
 export function combineGroups(main, extras) {
   if (!main || !extras.length || main.kind === 'teacher') return main;
@@ -69,7 +64,7 @@ export function combineGroups(main, extras) {
     ((pair[1] && pair[1].days) || []).forEach(function (day) {
       byDate.set(day.d, day);
       if (first && day.d >= first && day.d <= last && !have.has(day.d)) {
-        // У отсутствующего в своей группе дня звонки берём из соседнего расписания.
+        // Для дня, которого нет в основном расписании, звонки берутся из дополнительного.
         var extra = added.get(day.d) || { d: day.d, l: [] };
         if (day.bl) extra.bl = day.bl;
         added.set(day.d, extra);
@@ -101,7 +96,7 @@ export function combineGroups(main, extras) {
           }
         });
       });
-      // Устойчивая сортировка: в один номер своя выше чужих, чужие — по порядку.
+      // При одинаковом номере сначала идёт своя пара, затем остальные в порядке выбора групп.
       var sorted = rows.map(function (l, i) { return { l: l, i: i }; })
         .sort(function (a, b) { return a.l.n - b.l.n || a.i - b.i; })
         .map(function (x) { return x.l; });
@@ -112,10 +107,7 @@ export function combineGroups(main, extras) {
 
 var SUBGROUP = /^(.+)\/(\d+)$/;
 
-/**
- * Подписи групп для значков (shortLabels в GroupMarks.kt): подгруппы той же
- * группы, что своя, — коротко, «/1», «/2»; остальные — полным названием.
- */
+/** Короткие метки «/1», «/2» используются только внутри своей группы (shortLabels в GroupMarks.kt). */
 export function shortLabels(names) {
   var m = SUBGROUP.exec(String(names[0] || '').trim());
   return names.map(function (name) {
@@ -124,11 +116,7 @@ export function shortLabels(names) {
   });
 }
 
-/**
- * Подпись пары, которой нет у своей группы: «Только у /4», «Только у /2, БД-1125».
- * Длинный список в узкой строке не читается — тогда «Только у других групп»:
- * кто именно, видно по значкам под временем.
- */
+/** Если список групп не помещается в подпись «Только у /2, БД-1125», группы видны по значкам под временем. */
 export function onlyAt(slots, names) {
   var labels = shortLabels(names);
   var whose = (slots || []).slice().sort(function (a, b) { return a - b; }).map(function (i) { return labels[i]; })

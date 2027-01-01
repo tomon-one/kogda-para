@@ -1,7 +1,7 @@
-"""Слежка за книгой: не появился ли в ней лист, которого служба ещё не видела.
+"""Поиск новых вкладок в книге расписания.
 
-Часть `Refresher`: поля заводит его __init__. Имена виденных листов — на диске
-(seen_titles.json), чтобы перезапуск не терял базовую линию.
+Refresher хранит список известных названий в seen_titles.json, чтобы после
+перезапуска отличать новые листы от уже проверенных.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ def _daily(starts, hours, interval, before, day, start, recheck, retry, book_ret
 
 
 class SheetWatch:
-    """Слежка за книгой; методы `Refresher`."""
+    """Планирование обновлений и проверка новых листов в `Refresher`."""
 
     def _init_watch(self) -> None:
         # При недоступном диске продолжаем наблюдение в памяти.
@@ -57,7 +57,7 @@ class SheetWatch:
 
     @refresh_budget()
     def poll(self, now: dt.datetime | None = None) -> None:
-        """Один заход на минуту, даже если совпали несколько поводов."""
+        """Несколько причин для обновления в одну минуту приводят к одной проверке."""
         now = now or dt.datetime.now(_zone())
         first, last = settings.active_hours
         if not first <= now.hour <= last or gsheets.throttled():
@@ -106,12 +106,10 @@ class SheetWatch:
                 self._retry = (*failed, refresh, action["force"], searched) if self._retryable else None
 
     def look_for_new_sheet(self) -> bool:
-        """Не появился ли в книге лист, которого мы ещё не видели.
+        """Проверяет список вкладок через Sheets API между плановыми поисками.
 
-        Проверка дешёвая: один маленький запрос к Sheets API. Нужна ради
-        перехода между листами — самого опасного места в службе: о неделе,
-        выложенной в пятницу днём, утренний поиск узнал бы только в субботу.
-        Без ключа Sheets API список листов не получить — тогда просто False.
+        Так расписание новой недели можно загрузить в день публикации. При заморозке
+        или недоступности списка возвращает False.
         """
         if settings.freeze:
             return False

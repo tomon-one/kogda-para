@@ -9,8 +9,7 @@ import kotlinx.serialization.json.Json
 import ru.whensclass.BuildConfig
 import ru.whensclass.notify.Notifications
 
-// ScheduleStore: что приложение помнит о сервере — состояние, недозвоны,
-// придержанные изменения, пропажа своей группы.
+// Состояние сервера, ошибки связи, отложенные изменения и отсутствие основной группы.
 
 suspend fun ScheduleStore.putServerState(
     status: String,
@@ -31,8 +30,8 @@ suspend fun ScheduleStore.putServerState(
 }
 
 /**
- * Сервер ответил расписанием, хотя /v2/meta в этом заходе сорвался: «не отвечает» — уже неправда.
- * true — отметка стояла и снята.
+ * Успешная загрузка расписания снимает отметку «не отвечает» даже при сбое /v2/meta.
+ * Возвращает true, если отметка была снята.
  */
 suspend fun ScheduleStore.forgetUnreachable(): Boolean {
     var was = false
@@ -81,11 +80,9 @@ suspend fun ScheduleStore.putNotice(notice: NoticeDto?) {
 }
 
 /**
- * Неудача связи с сервером при живой сети: с какого момента он молчит
- * ([ScheduleStore.Unreachable.since] — для текста «Сбой с …», держится до первого удачного ответа)
- * и с какого — подряд, без перерывов дольше [UNREACHABLE_STREAK_GAP] ([Unreachable.run] — для
- * решения «не отвечает»). Второй счёт нужен, чтобы вечерняя и утренняя неудачи через ночь без
- * проверок не сложились в сбой.
+ * При доступной сети [ScheduleStore.Unreachable.since] задаёт дату для текста «Сбой с …» до первого ответа.
+ * При перерыве от [UNREACHABLE_STREAK_GAP] отсчёт [ScheduleStore.Unreachable.run] начинается заново.
+ * Так ночной перерыв между проверками не продлевает сбой.
  */
 suspend fun ScheduleStore.noteUnreachable(now: java.time.Instant): ScheduleStore.Unreachable {
     var first = now
@@ -112,10 +109,7 @@ suspend fun ScheduleStore.clearUnreachable() {
     }
 }
 
-/**
- * Строки непрочитанного «Расписание изменилось»: день и текст. Копятся, потому что новое
- * уведомление с тем же id заменяет прежнее, и неосмотренная отмена пропала бы.
- */
+/** Сохраняем дату и текст непрочитанных изменений, поскольку уведомления с одним id заменяют друг друга. */
 suspend fun ScheduleStore.pendingChanges(): List<Pair<String, String>> =
     context.dataStore.data.first()[KEY_PENDING_CHANGES].asLines()
         .mapNotNull { line -> line.split("\t", limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }
@@ -133,7 +127,7 @@ suspend fun ScheduleStore.setChangesHeld(held: Boolean) {
     context.dataStore.edit { if (held) it[KEY_CHANGES_HELD] = "1" else it.remove(KEY_CHANGES_HELD) }
 }
 
-/** О каком сбое (по его `since`) телефон уже сказал уведомлением. */
+/** Значение `since` для сбоя, о котором уже показано уведомление. */
 suspend fun ScheduleStore.staleNotifiedFor(): String? = context.dataStore.data.first()[KEY_STALE_NOTIFIED]
 
 suspend fun ScheduleStore.setStaleNotifiedFor(since: String?) {
@@ -142,7 +136,7 @@ suspend fun ScheduleStore.setStaleNotifiedFor(since: String?) {
     }
 }
 
-/** Отмечает 404. True, если пора говорить человеку. */
+/** Возвращает true, если повторный 404 подтверждает отсутствие выбранной группы. */
 suspend fun ScheduleStore.noteNotFound(nowMillis: Long): Boolean {
     var confirmed = false
     context.dataStore.edit {

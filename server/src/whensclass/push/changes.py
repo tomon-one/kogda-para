@@ -1,11 +1,7 @@
-"""Что сказать уведомлением сайта: изменения и напоминания о паре.
+"""Изменения расписания и напоминания для Web Push по данным ответов API.
 
-Правила — те же, что у приложения, и перенесены из него построчно:
-изменения — `ScheduleDiff.kt` и `announceChanges` в `ScheduleRepository.kt`,
-напоминания — `LessonAlarms.plan` и `LessonAlarms.text`. Расхождение с
-приложением — ошибка: человек с приложением и с сайтом должен получать одно
-и то же. Работают по телам ответов API (`schedule_payload`, `teacher_payload`)
-— ровно по тому, что видит приложение.
+Правила должны совпадать с Android (`ScheduleDiff.kt`, `announceChanges`
+в `ScheduleRepository.kt`, `LessonAlarms.plan` и `LessonAlarms.text`).
 """
 
 from __future__ import annotations
@@ -25,15 +21,14 @@ from .labels import (
     url_host,
 )
 
-# Больше строк шторка всё равно не покажет развёрнутой (MAX_CHANGE_LINES).
+# Ограничение по числу видимых строк развёрнутого уведомления (MAX_CHANGE_LINES).
 MAX_LINES = 8
 
 
 def compare(old: dict | None, fresh: dict, same: bool = False) -> list[tuple[str, str]]:
-    """(день, что изменилось) — ScheduleDiff.compare для одного и того же субъекта.
+    """Изменения одной группы или преподавателя по датам (`ScheduleDiff.compare`).
 
-    `same` — оба ответа об одной подписке, даже если id в них разный: у
-    преподавателя основное написание имени бывает другим от снимка к снимку.
+    `same` указывает на одну подписку даже при смене id из-за исправления имени.
     """
     if old is None or (not same and old.get("g") != fresh.get("g")):
         return []
@@ -45,9 +40,8 @@ def compare(old: dict | None, fresh: dict, same: bool = False) -> list[tuple[str
         before = old_days.get(day["d"])
         if before is None:
             continue
-        # Непрочитанный день без пар — не «убрали», а «не знаем»; прочитанный
-        # следом — не «добавилась». У преподавателя пометка — о группах из
-        # `ug`: пары остальных его групп в этот день сравниваются как обычно.
+        # Потеря и восстановление данных не означают отмену и добавление занятий.
+        # Если у преподавателя есть список `ug`, пропускаются только перечисленные в нём группы.
         unknown = _unknown_groups([before, day], teacher)
         if unknown is None:
             continue
@@ -58,9 +52,8 @@ def compare(old: dict | None, fresh: dict, same: bool = False) -> list[tuple[str
             if not teacher:
                 _compare_number(day["d"], number, was, now, teacher, name, changes)
                 continue
-            # У преподавателя запись склеена из групп, и меняется обычно одна:
-            # её убрали, отменили, перевели в онлайн. Сравниваем по группам, а
-            # одинаковые строки потом склеиваем обратно.
+            # У общей пары изменение может касаться одной группы. Сравниваем группы
+            # отдельно, затем объединяем одинаковые строки.
             lines: list[tuple[str, str]] = []
             was = [x for x in _per_group(was) if x.get("gr") not in unknown]
             now = [x for x in _per_group(now) if x.get("gr") not in unknown]
@@ -70,7 +63,7 @@ def compare(old: dict | None, fresh: dict, same: bool = False) -> list[tuple[str
 
 
 def _unknown_groups(days: list[dict], teacher: bool) -> set[str] | None:
-    """Группы, чьих пар в этом дне не знаем; None — не знаем весь день."""
+    """Группы с неизвестным расписанием. None означает, что весь день неизвестен."""
     out: set[str] = set()
     for day in days:
         if day.get("un") != "missing":
@@ -89,15 +82,15 @@ def _per_group(lessons: list[dict]) -> list[dict]:
     return out
 
 
-# Место групп в склеиваемой строке: такого знака в тексте пары не бывает.
+# Метка для подстановки групп. В тексте пары этот знак не встречается.
 _SLOT = "\x00"
 
 
 def _merge_groups(lines: list[tuple[str, str]], groups: set[str]) -> list[tuple[str, str]]:
-    """«отменили 5 пару (А)» и «отменили 5 пару (Б)» → «… (А, Б)».
+    """Объединяет совпадающие изменения разных групп, например «отменили 5 пару (А, Б)».
 
-    Группу строки ищем среди групп номера, а не по скобкам: в имени группы
-    бывают свои — «ФД(1)-926», «СИС(а)-926/1».
+    Группы определяются по занятиям с этим номером, поскольку в самих именах
+    могут встречаться скобки, например «ФД(1)-926».
     """
     merged: dict[tuple[str, str], list[str]] = {}
     longest_first = sorted(groups, key=len, reverse=True)
@@ -130,19 +123,18 @@ def _compare_number(
     def own(lesson: dict) -> bool:
         return not teacher and lesson.get("gr") in (None, name)
 
-    # Две свои пары на номере (блок пополам) — какая из них, говорит предмет,
-    # а при одинаковом — ещё и преподаватель: иначе подгруппа, у которой
-    # ничего не менялось, пойдёт в чужой кабинет.
+    # Одновременные занятия подгрупп различаются по предмету, а при совпадении
+    # предмета — по преподавателю.
     several = sum(map(own, was)) > 1 or sum(map(own, now)) > 1
 
     def named(lesson: dict) -> str:
-        """Название пары в строке; у половинки с тем же названием — и преподаватель."""
+        """Если у подгрупп один предмет, к названию добавляется преподаватель."""
         twins = several and lesson.get("t") and any(
             x["s"] == lesson["s"] and x.get("t") != lesson.get("t") for x in was + now)
         return f"{lesson['s']}, {lesson['t'][0]}" if twins else lesson["s"]
 
     def tag(lesson: dict) -> str:
-        """Чья пара — для строк без названия («переехала», «стала онлайн»)."""
+        """Уточняет, какого занятия касается изменение без названия предмета."""
         if several and own(lesson):
             return f" ({named(lesson)})"
         return whose(lesson)
@@ -155,8 +147,7 @@ def _compare_number(
         return {p.strip() for p in (value or "").split(",") if p.strip()}
 
     def related(a: str, b: str) -> bool:
-        """Группа и её подгруппа — та же пара: колледж разделил «С-926» на
-        «С-926/1» и «С-926/2», а пара осталась на месте."""
+        """Разделение группы на подгруппы само по себе не меняет занятие."""
         return a == b or b.startswith(a + "/") or a.startswith(b + "/")
 
     def covered(group: str, among: set[str]) -> bool:
@@ -166,13 +157,11 @@ def _compare_number(
         return any(covered(g, groups_of(b)) for g in groups_of(a))
 
     def listed(lesson: dict, keep: set[str]) -> str:
-        """Только эти группы записи — в её порядке."""
+        """Выбирает группы в исходном порядке."""
         value = lesson.get("gr") or ""
         return ", ".join(p.strip() for p in value.split(",") if p.strip() in keep)
 
-    # Группы на этом номере до и после: у преподавателя записи склеены из
-    # групп, и к паре присоединяется или уходит группа — «добавилась» и
-    # «убрали» только о ней, а не о всей записи.
+    # Для общей пары добавление или удаление касается только изменившихся групп.
     before_groups = set().union(*(groups_of(x) for x in was)) if was else set()
     after_groups = set().union(*(groups_of(x) for x in now)) if now else set()
 
@@ -190,8 +179,7 @@ def _compare_number(
             continue
         if _cancelled(lesson) or any(x["s"] == lesson["s"] for x in was):
             continue
-        # Из двух пар с этим названием заменили ту, у которой в новом листе
-        # нет точной копии: другая половинка блока осталась как была.
+        # При совпадении названий заменено то занятие, у которого нет точной копии.
         index = next((i for i, x in enumerate(unmatched)
                       if x["s"] == instead and not kept_as_is(x)), -1)
         if index < 0:
@@ -207,9 +195,8 @@ def _compare_number(
     for lesson in now:
         if any(lesson is r for r in replaced):
             continue
-        # Две пары одного названия на номере (подгруппы одного языка) —
-        # сначала та, что с тем же преподавателем и кабинетом, иначе по порядку
-        # выйдут «другой преподаватель» и «переехала» вместо «убрали».
+        # При одинаковых названиях сначала сопоставляем преподавателя и кабинет.
+        # Иначе удаление одной пары может выглядеть как перенос другой.
         ranked = sorted(
             (x.get("t") != lesson.get("t"), x.get("r") != lesson.get("r"), i)
             for i, x in enumerate(unmatched)
@@ -222,8 +209,7 @@ def _compare_number(
         if index < 0 and not teacher:
             index = next((i for i, x in enumerate(unmatched) if x["s"] == lesson["s"]), -1)
         if index < 0:
-            # Та же пара под чуть другим названием — у тех же групп (у
-            # преподавателя — пересекающихся) и с тем же преподавателем.
+            # Исправленное название сопоставляем по преподавателю и общим группам.
             index = next((i for i, x in enumerate(unmatched)
                           if same_subject(x["s"], lesson["s"]) and overlap(x, lesson)
                           and x.get("t") == lesson.get("t")), -1)
@@ -244,8 +230,7 @@ def _compare_number(
             continue
 
         previous = unmatched.pop(index)
-        # Половинку называет прежняя запись: нового преподавателя подгруппа
-        # ещё не знает.
+        # Подгруппу проще узнать по прежнему преподавателю.
         label = tag(previous)
         if teacher:
             added = {g for g in groups_of(lesson) if not covered(g, before_groups)}
@@ -290,9 +275,8 @@ def _compare_number(
 
     for gone in unmatched:
         if teacher and gone.get("gr"):
-            # Все её группы на номере остались при той же паре — запись просто
-            # склеилась с другой. При другом предмете у тех же групп это
-            # замена, и «убрали» прежний нужен.
+            # После объединения записей занятие сохраняется у групп с тем же предметом.
+            # У остальных нужно отметить удаление прежней пары.
             kept = set().union(*(groups_of(x) for x in now if same_subject(x["s"], gone["s"]))) \
                 if now else set()
             left = {g for g in groups_of(gone) if not covered(g, kept)}
@@ -300,34 +284,32 @@ def _compare_number(
                 continue
             say(f"убрали {number} пару ({listed(gone, left)}): {gone['s']}")
             continue
-        # Та же пара слилась с записью других групп — не новость. С записью тех
-        # же групп (половинка блока одного языка) — убрали.
+        # При объединении с другими группами занятие сохраняется. Если группы
+        # не изменились, могла исчезнуть одна из одновременных пар.
         if any(x["s"] == gone["s"] and groups_of(x) != groups_of(gone) for x in now):
             continue
         say(f"убрали {number} пару{whose(gone)}: {named(gone)}")
 
 
 def change_lines(old: dict | None, fresh: dict, today: dt.date, same: bool = False) -> list[list[str]]:
-    """Строки уведомления: только сегодня и завтра, «вт, 29 сентября: …».
+    """Строки уведомления за сегодня и завтра (`announceChanges`).
 
-    День — словами и датой, а не «Завтра»: уведомление висит, и наутро
-    «Завтра» читалось бы как новость о послезавтра (announceChanges).
+    Явная дата вроде «вт, 29 сентября» остаётся понятной после полуночи.
     """
     soon = {today.isoformat(), (today + dt.timedelta(days=1)).isoformat()}
     out: list[list[str]] = []
     for day, text in compare(old, fresh, same):
         if day in soon:
             out.append([day, f"{day_label(dt.date.fromisoformat(day))}: {text}"])
-    # Строки идут по дням, сначала сегодня: обрезка внутри одной правки
-    # режет завтрашний хвост, а не срочное сегодняшнее.
+    # При ограничении длины приоритет у сегодняшних изменений.
     return out[:MAX_LINES]
 
 
 def reminders(payload: dict, minutes: int, day: dt.date) -> list[dict]:
-    """Что и когда напомнить в этот день (LessonAlarms.plan).
+    """Время и текст напоминаний на день (`LessonAlarms.plan`).
 
-    О первой паре дня — всегда; о следующих — только если напоминание
-    приходится на перемену, а не на предыдущую пару. Отменённые не в счёт.
+    Для первой неотменённой пары напоминание планируется всегда. Для следующих
+    оно должно приходиться на время после окончания предыдущего занятия.
     """
     today = next((d for d in payload.get("days", []) if d["d"] == day.isoformat()), None)
     if today is None or minutes <= 0:
@@ -336,16 +318,14 @@ def reminders(payload: dict, minutes: int, day: dt.date) -> list[dict]:
     own = None if teacher else payload.get("gn")
     out: list[dict] = []
     busy_until: dt.datetime | None = None
-    # Две пары одного номера — подгруппы в разных кабинетах (какая своя,
-    # неизвестно) или у преподавателя одна пара в двух залах: напоминание одно
-    # и называет все места.
+    # Подгруппы могут заниматься одновременно в разных кабинетах. Для одного
+    # номера пары в напоминании указываются все места.
     by_number: dict[int, list[dict]] = {}
     for lesson in today["l"]:
         by_number.setdefault(lesson["n"], []).append(lesson)
     for number in sorted(by_number):
         same = [x for x in by_number[number] if not _cancelled(x)]
-        # Отменённая половинка — строкой «Отменена»: её подгруппа иначе пошла
-        # бы на чужую пару, приняв её за свою.
+        # Явная пометка отмены помогает подгруппе отличить своё занятие от чужого.
         off = [x for x in by_number[number] if _cancelled(x)]
         if not same:
             continue
@@ -369,8 +349,7 @@ def reminders(payload: dict, minutes: int, day: dt.date) -> list[dict]:
             "number": number,
             "title": f"{start:%H:%M} — {subject}",
             "subject": subject,
-            # Ссылка для «Войти» — только известной площадки: чужая в таблице
-            # бывает ошибкой или подменой, кнопка открыла бы её одним касанием.
+            # Кнопка «Войти» сразу открывает адрес. Разрешены только известные площадки.
             "join": next((x["u"].strip() for x in same if x.get("u") and known_webinar(x["u"].strip())), None),
             "text": reminder_text(lesson, own) if len(same) == 1 and not off
             else "\n".join([_number_line(same)] + [_pair_line(x, own, differ) for x in same]
@@ -411,8 +390,10 @@ def reminder_text(lesson: dict, own_group: str | None) -> str:
 
 
 def _join_subjects(names: list[str]) -> str:
-    """«Иностранный язык: немецкий / английский» — общая часть один раз, иначе
-    однострочный заголовок теряет второе название (joinSubjects в DayFormat.kt)."""
+    """Как в `joinSubjects` из DayFormat.kt, общий префикс занимает место только один раз.
+
+    Пример заголовка — «Иностранный язык: немецкий / английский».
+    """
     head = names[0].split(", ", 1)[0] if names and ", " in names[0] else ""
     if len(names) > 1 and head and all(n.startswith(head + ", ") for n in names):
         return head + ": " + " / ".join(n[len(head) + 2:] for n in names)
@@ -441,7 +422,9 @@ def _off_line(lesson: dict, own_group: str | None, with_subject: bool) -> str:
 
 
 def _pair_line(lesson: dict, own_group: str | None, with_subject: bool) -> str:
-    """Строка одной из пар номера: место, предмет (если предметы разные),
-    преподаватель, группы; номер — строкой выше, время — в заголовке."""
+    """Строка занятия содержит место, предмет при разных названиях, преподавателя и группы.
+
+    Номер пары указан выше, время вынесено в заголовок.
+    """
     head = " — ".join(p for p in (_place(lesson), lesson["s"] if with_subject else None) if p)
     return _sentences([head, (lesson.get("t") or [None])[0], _groups(lesson, own_group)])

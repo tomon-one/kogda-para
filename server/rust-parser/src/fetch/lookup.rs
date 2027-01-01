@@ -101,7 +101,7 @@ impl Search {
         let parse = tokio::task::spawn_blocking(move || {
             let range = match schedule::parse_sheet(&sheet, &mut Set::new()) {
                 Ok(snapshot) => snapshot.probe(day),
-                // Каркас без пар прочитан, но ещё не опубликован.
+                // Лист с разметкой, но без пар ещё не считается опубликованным.
                 Err(e) if e.kind == "SheetTooSmall" => None,
                 Err(_) => return Err(Failure::Invalid),
             };
@@ -139,8 +139,7 @@ impl Search {
             let tab = &self.tabs[i];
             req.gid.clone_from(&tab.gid);
             let keep = self.selected.iter().any(|(_, id)| *id == tab.gid);
-            // За границей уже проверенной недели важны только частично
-            // заполненные строки на сегодня. Снова в сеть за ними не идём.
+            // Уже загруженный лист нужен за пределами его недели только для неполных данных на сегодня.
             if keep
                 && day != self.today
                 && tab
@@ -193,7 +192,7 @@ impl Search {
                 }
             };
             choice.remember(&mut self.known, self.probed);
-            // Поиск следующей недели может пройти через лист, уже нужный окну.
+            // При поиске следующей недели в выборку может снова попасть уже выбранный лист.
             let covered = choice.first <= day && day <= choice.last;
             if covered || keep {
                 exports.retain(&mut choice);
@@ -201,7 +200,7 @@ impl Search {
             if covered {
                 return Ok(Match::Found(choice.sheet));
             }
-            // До полного листа держим только лучший неполный или ближайший CSV.
+            // Пока полного листа нет, достаточно лучшего частичного совпадения или ближайшего по дате CSV.
             if best.as_ref().is_none_or(|old| choice.better_than(old, day)) {
                 best = Some(choice);
             }

@@ -9,10 +9,8 @@ import android.os.PowerManager
 import android.provider.Settings
 
 /**
- * Марки, которые сверх обычного Android не дают приложению просыпаться в фоне: будильники звонка,
- * напоминания и часовое обновление не срабатывают, пока приложение не открыть (особенно после
- * перезагрузки или очистки недавних). Снимается только руками, у каждой марки на своём экране (по
- * dontkillmyapp.com и спискам из открытых приложений).
+ * Некоторые прошивки ограничивают фоновую работу после перезагрузки или удаления приложения из недавних.
+ * Чтобы восстановить напоминания и обновления, пользователю могут понадобиться настройки производителя.
  */
 enum class Vendor(
     private val defaultTitle: String,
@@ -58,8 +56,7 @@ enum class Vendor(
                 names.any { it == "samsung" } -> SAMSUNG
                 // У Transsion производитель — «TECNO MOBILE LIMITED» и т. п.
                 names.any { n -> listOf("tecno", "infinix", "itel").any { n.startsWith(it) } } -> TRANSSION
-                // realme — 13 % продаж в России за 2025 год, вровень с Tecno;
-                // ColorOS и Funtouch гасят приложения в фоне (dontkillmyapp: 3 из 5).
+                // ColorOS и Funtouch OS дополнительно ограничивают фоновую работу приложений.
                 names.any { it in setOf("oppo", "realme", "oneplus") } -> OPPO
                 names.any { it in setOf("vivo", "iqoo") } -> VIVO
                 else -> null
@@ -68,20 +65,14 @@ enum class Vendor(
     }
 }
 
-/**
- * Экран настроек телефона, куда надо сходить: что на нём сделать и как дойти. Прошивки
- * переименовывают экраны от версии к версии — пути пробуются по порядку.
- */
+/** Для разных версий прошивки пробуем открыть подходящий экран настроек по очереди. */
 data class BackgroundStep(
     /** Строка в настройках приложения. */
     val label: String,
     /** Что сделать на открывшемся экране. */
     val hint: String,
     val targets: List<SettingsTarget>,
-    /**
-     * Шаг снимает стандартную экономию батареи, и приложение видит, снята ли она; у фирменных
-     * переключателей состояние не видно.
-     */
+    /** Приложение может проверить статус штатной экономии батареи. Состояние фирменных настроек недоступно. */
     val battery: Boolean = false,
 )
 
@@ -106,7 +97,7 @@ sealed class SettingsTarget {
 
 object Background {
 
-    /** Свойства приложения — если нужный экран не открылся: оттуда до него шаг-два. */
+    /** Если нужный раздел недоступен, открываем общие настройки приложения. */
     private val APP_DETAILS = SettingsTarget.Action(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, withPackage = true)
 
     /**
@@ -273,13 +264,13 @@ object Background {
         )
     }
 
-    /** Система не экономит на приложении батарею: будильники и работа в фоне идут без отсрочки. */
+    /** Проверяем исключение из системной оптимизации расхода батареи. */
     fun unrestricted(context: Context): Boolean = runCatching {
         context.getSystemService(PowerManager::class.java)
             ?.isIgnoringBatteryOptimizations(context.packageName) == true
     }.getOrDefault(false)
 
-    /** Открыть экран шага. false — открылись только свойства приложения: человеку надо сказать, где искать дальше. */
+    /** Возвращает false при переходе к общим настройкам приложения, чтобы показать дальнейшие шаги. */
     fun open(context: Context, step: BackgroundStep): Boolean {
         for (target in step.targets) {
             if (start(context, intent(context, target))) return target != APP_DETAILS
@@ -302,9 +293,8 @@ object Background {
     }
 
     /**
-     * Не проверяем через resolveActivity: без объявленных <queries> на Android 11+ он не видит
-     * чужие экраны. Пробуем открыть: нет экрана — ActivityNotFoundException, закрытый —
-     * SecurityException.
+     * Без <queries> на Android 11+ resolveActivity может не найти доступный экран.
+     * Открываем напрямую и обрабатываем ActivityNotFoundException и SecurityException.
      */
     internal fun start(context: Context, intent: Intent): Boolean = try {
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

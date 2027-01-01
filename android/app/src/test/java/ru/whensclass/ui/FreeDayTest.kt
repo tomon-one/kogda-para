@@ -9,7 +9,7 @@ import org.junit.Test
 import ru.whensclass.data.DayDto
 import ru.whensclass.data.LessonDto
 
-/** Что пишет день без пар: преподавателю — только прежние фразы. */
+/** Студенческие подписи свободного дня у преподавателя не показываются. */
 class FreeDayTest {
 
     private val tuesday = "2026-09-29"

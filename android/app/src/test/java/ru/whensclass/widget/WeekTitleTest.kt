@@ -5,10 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import ru.whensclass.data.DayDto
 
-/**
- * Заголовок недельного виджета называет те дни, что и правда показаны, — а не
- * «Неделя 7–12» над списком, который начинается со вторника.
- */
+/** Границы недели в заголовке определяют первая и последняя видимые даты. */
 class WeekTitleTest {
 
     private val today = LocalDate.now()
@@ -18,8 +15,7 @@ class WeekTitleTest {
 
     @Test
     fun `один оставшийся день не превращается в диапазон`() {
-        // «12–12 сент.» читается как опечатка. В субботу и в последний день
-        // листа виден ровно один день.
+        // Если виден только один день, его дату достаточно указать один раз.
         val title = weekTitle(weekDays(days(0), today))
 
         assertEquals(formatWeekRange(today, today), title)
@@ -28,7 +24,7 @@ class WeekTitleTest {
 
     @Test
     fun `прожитые дни в заголовок не попадают`() {
-        // Виджет прожитое не показывает, значит и считать по нему нельзя.
+        // Прошедшие дни в расчёт заголовка не входят.
         val title = weekTitle(weekDays(days(-3, -1, 0, 2), today))
 
         assertEquals(formatWeekRange(today, today.plusDays(2)), title)
@@ -63,8 +59,7 @@ class WeekTitleTest {
 
     @Test
     fun `на телефоне две недели, а в заголовке — неделя вперёд`() {
-        // Окно — 14 дней; виджет показывает сегодня и шесть дней
-        // вперёд, заголовок — по ним же.
+        // Из 14 загруженных дней виджет и заголовок охватывают сегодня и шесть следующих дней.
         assertEquals(weekTitle(weekDays(days(0, 6), today)), weekTitle(weekDays(days(0, 3, 6, 7, 10, 13), today)))
     }
 }

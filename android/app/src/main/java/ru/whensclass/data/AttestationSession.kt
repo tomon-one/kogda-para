@@ -36,7 +36,7 @@ internal class AttestationBackoff {
 
         fun delayMillis(fromScreenTick: Boolean): Long = when {
             this == START -> Random.nextLong(1_000L, 20_000L)
-            // На открытом экране время уже выбрано. После паузы все могут вернуться к звонку.
+            // На открытом экране повтор уже запланирован. После паузы распределяем запросы по времени, чтобы избежать пика к звонку.
             fromScreenTick -> 0L
             else -> Random.nextLong(1_000L, 120_000L)
         }

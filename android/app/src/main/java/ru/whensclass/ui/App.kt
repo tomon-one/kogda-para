@@ -101,14 +101,14 @@ internal fun App(
     val serverStatus = state.serverStatus
     val glass = state.glass
 
-    // Тема применяется сразу, не ожидая круга через хранилище: его задерживает перерисовка виджетов.
+    // Сразу применяем тему на экране. Перерисовка виджетов может задержать обновление хранилища.
     var chosenTheme by remember { mutableStateOf<ThemeChoice?>(null) }
     val theme = chosenTheme ?: ThemeChoice.from(main.theme)
 
     // Экран, выбор и загрузка — через rememberSaveable: поворот, разделение
     // экрана и смена темы пересоздают Activity.
     var screen by rememberSaveable { mutableStateOf(if (openUpdate) Screen.SETTINGS else Screen.TODAY) }
-    // Откуда пришли к выбору группы: туда и «назад» — и стрелкой, и жестом.
+    // И кнопка, и жест «Назад» должны вернуть на экран, с которого открыли выбор группы.
     var groupsFrom by rememberSaveable { mutableStateOf(Screen.SETTINGS) }
     val upd = rememberUpdateUi(container, scope, context, lifecycle, openUpdate, openSeq)
     var refreshing by remember { mutableStateOf(false) }
@@ -116,7 +116,7 @@ internal fun App(
     var refreshError by remember { mutableStateOf<String?>(null) }
     // Последнее ручное обновление не удалось: кнопка покажет крестик, а не галочку.
     var refreshFailed by remember { mutableStateOf(false) }
-    // Добавить другие группы — и сказать, если их пары не пришли: значок без пар читается как «пар нет».
+    // При сбое загрузки дополнительной группы предупреждаем, что её расписание может быть неполным.
     suspend fun addGroups(groups: List<GroupDto>) {
         val result = container.repository.addExtraGroups(groups)
         if (result is RefreshResult.Partial) refreshError = partialText(result.missed, result.fresh)
@@ -133,7 +133,7 @@ internal fun App(
     // Тот же экран, но выбирают не свою группу, а ещё одну к ней.
     var pickExtra by rememberSaveable { mutableStateOf(false) }
 
-    // Новое нажатие по живому экрану: к дню из виджета или к обновлению; уведомление без дня — к расписанию.
+    // Повторное открытие Activity из виджета или уведомления может сменить дату или открыть обновление.
     LaunchedEffect(openSeq) {
         if (openSeq == 0) return@LaunchedEffect
         if (openUpdate) {
@@ -150,7 +150,7 @@ internal fun App(
     val chosenName = main.groupName
     val current = when {
         !state.welcomeSeen -> Screen.WELCOME
-        // К обновлению и без выбора: сборка, которую сервер не обслуживает, списка групп не получит.
+        // При неподдерживаемой версии список групп недоступен. Обновление должно открываться и без выбора.
         chosenName == null && screen != Screen.SETTINGS -> Screen.GROUPS
         else -> screen
     }
@@ -174,10 +174,10 @@ internal fun App(
         screen = back
     }
 
-    // «Повторить» у списков — заново и сеть, даже если свежие уже приходили.
+    // «Повторить» загружает списки заново независимо от возраста кэша.
     val retryLists: () -> Unit = lists::retryNow
 
-    // Сервер эту сборку не обслуживает (426): списки не придут — к обновлению, а не «проверьте интернет».
+    // При HTTP 426 списки станут доступны только после обновления приложения.
     val toUpdate: (() -> Unit)? = if (serverStatus == ru.whensclass.data.STATUS_UNSUPPORTED) {
         {
             upd.focus = true
@@ -187,15 +187,15 @@ internal fun App(
         null
     }
 
-    // Выбрали группу или себя: сразу на экран расписания, ⟳ крутится, пока идёт сеть.
+    // После выбора сразу открываем расписание с индикатором загрузки.
     val afterPick: (suspend () -> RefreshResult) -> Unit = { select ->
         scope.launch {
             refreshing = true
             screen = Screen.TODAY
-            // Значок ⟳ — по этой загрузке: без сети не «обновлено», а после прежней неудачи удачный выбор — не крестик.
+            // Индикатор должен отражать результат текущего запроса, даже если предыдущая загрузка завершилась ошибкой.
             val result = select()
             refreshFailed = result is RefreshResult.Failed || result is RefreshResult.Partial
-            // После записи выбора: на первом запуске до неё сброс роли мелькнул бы списком групп.
+            // Сбрасываем роль после записи выбора, чтобы при первом запуске не мелькнул список групп.
             pickTeacher = null
             refreshing = false
         }
@@ -204,19 +204,19 @@ internal fun App(
     val refreshNow: () -> Unit = {
         scope.launch {
             refreshing = true
-            // Списки на ⟳ не перезапрашиваются: они — раз в 12 часов.
+            // Ручное обновление расписания сохраняет срок действия кэша списков.
             lists.reload()
-            // Пересдачи и кабинеты, что не загрузились, — заново вместе с расписанием.
+            // Повторяем неудачные запросы пересдач и аудиторий вместе с обновлением расписания.
             if (rt.body == null) rt.retry()
             roomsMemory.nudge++
-            // Напрямую, без WorkManager: он может отложить задачу на минуты, а человек ждёт ответа.
+            // Ручной запрос запускаем сразу, поскольку WorkManager может отложить его на несколько минут.
             val result = container.repository.refresh(force = true)
             refreshFailed = result is RefreshResult.Failed || result is RefreshResult.Partial
             when (result) {
                 is RefreshResult.Failed -> refreshError = refreshFailure(result.error, teacherMode)
-                // Своё обновилось, другие группы не все: без галочки, с именами тех, чьи прежние пары на экране.
+                // При частичном обновлении перечисляем группы, для которых нет свежих данных.
                 is RefreshResult.Partial -> refreshError = partialText(result.missed, result.fresh)
-                // Сервер здоров, группы нет: сказать об этом, а не гасить ⟳ крестиком.
+                // При отсутствии группы объясняем причину вместо общего индикатора ошибки.
                 RefreshResult.Gone -> refreshError =
                     if (teacherMode) "Вас больше нет в таблице — выберите себя заново"
                     else "Группы больше нет в таблице — выберите заново"
@@ -254,7 +254,7 @@ internal fun App(
 
                 Screen.GROUPS -> if (pickExtra) {
                     PickerScreen(
-                        // Своя и уже выбранные — не в списке: дважды одну не показываем.
+                        // Исключаем основную и уже выбранные группы из списка добавления.
                         items = lists.groups?.filter { group ->
                             group.id != groupId && extraGroups.none { it.id == group.id }
                         },
@@ -385,7 +385,7 @@ internal fun App(
                     onShortSubjects = { on ->
                         scope.launch {
                             container.store.setShortSubjects(on)
-                            // Виджеты и висящее напоминание берут имена из хранилища — сразу и перерисовываем.
+                            // После записи названий предметов обновляем виджеты и активное напоминание.
                             container.repository.redrawWidgets()
                             LessonAlarms.reschedule(context)
                         }
@@ -483,7 +483,7 @@ internal fun App(
                     serverSince = state.serverSince,
                     serverChecked = state.serverChecked,
                     serverNotice = state.serverNotice,
-                    // Показать нечего, сервер говорит «нет такой группы» — сразу «выбрать заново», как на сайте.
+                    // Если сервер подтвердил отсутствие группы и сохранённых данных нет, предлагаем выбрать группу заново.
                     gone = main.gone || (state.notFoundPending && schedule == null),
                     onRepick = {
                         pickTeacher = teacherMode

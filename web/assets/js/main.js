@@ -1,7 +1,4 @@
-// Сайт «Когда пара?»: запуск, действия экранов, уведомления и часы.
-//
-// Состояние — state.js, отрисовка — render.js, переходы — route.js, списки и
-// обновление — data.js, тема и сервис-воркер — site.js.
+// Запуск сайта, обработчики действий, синхронизация уведомлений и обновление по времени.
 
 import * as repo from './repo.js';
 import * as store from './store.js';
@@ -19,8 +16,7 @@ import { applyCompact, applyTheme, changeTheme, closeReminders, closeStaleChange
 var installEvent = null;
 var reportPending = false;
 
-// Объект app — из state.js: его берут и модули, которые main.js импортирует,
-// поэтому здесь он только получает методы.
+// Модули уже ссылаются на app из state.js, поэтому методы добавляются в существующий объект.
 Object.assign(app, {
   state: state,
   route: parseRoute(),
@@ -32,7 +28,7 @@ Object.assign(app, {
   chosen: repo.chosen,
   extras: repo.extras,
   saved: repo.saved,
-  /** Своё расписание вместе с парами остальных выбранных групп — для экрана. */
+  /** Объединённое расписание нужно только для отображения. */
   shown: repo.shown,
   fetchedAt: repo.fetchedAt,
   server: repo.serverState,
@@ -44,13 +40,13 @@ Object.assign(app, {
   scrollTarget: repo.openingDate,
   togglePin: repo.togglePin,
   theme: function () { return store.get('theme') || 'system'; },
-  /** Короткие названия предметов; по умолчанию полные. */
+  /** По умолчанию используются полные названия предметов. */
   shortSubjects: function () { return store.get('shortSubjects') === true; },
   setShortSubjects: function (on) {
     store.set('shortSubjects', on);
     render();
   },
-  /** Свои короткие названия: полное → как человек хочет видеть. */
+  /** Ключом пользовательского сокращения служит полное название предмета. */
   subjectShorts: function () { return store.get('subjectShorts') || {}; },
   subjectCatalog: repo.subjectCatalog,
   setSubjectShorts: function (changes) {
@@ -66,7 +62,7 @@ Object.assign(app, {
     store.set('theme', theme);
     changeTheme();
   },
-  /** Тесные карточки: время одной строкой. Сам — на узком экране. */
+  /** На узких экранах компактный вид включён по умолчанию. */
   compact: compactView,
   setCompact: function (on) {
     store.set('compact', on);
@@ -113,9 +109,9 @@ Object.assign(app, {
     store.set('welcome', true);
     go('pick', true);
   },
-  /** «Вернуться к своему расписанию» — шагом назад, как и «К списку». */
+  /** Возврат к своему расписанию использует историю переходов. */
   toOwn: back,
-  /** «К списку» — шагом назад, если пришли из списка, иначе заменой адреса. */
+  /** Если список уже есть в истории, кнопка «К списку» возвращает к нему без новой записи. */
   toList: function (kind) {
     if (stepsNow() > 0) back();
     else go(kind, true);
@@ -126,13 +122,12 @@ Object.assign(app, {
   loadRooms: loadRooms,
   refresh: refresh,
   pick: pick,
-  /** Подгруппа своей группы из строки «Добавить» — остаёмся в настройках. */
+  /** Добавление своей подгруппы не закрывает настройки. */
   addExtras: function (groups) {
     repo.addExtras(groups);
     syncPush(true);
     render();
-    // Фокус — на «Убрать» той же группы: кнопка «Добавить» исчезла, и фокус
-    // упал бы на body.
+    // После добавления группы кнопка исчезает. Фокус переходит на «Убрать» той же группы.
     if (groups.length) focusKey('remove:' + groups[0].id);
     refresh(true, false);
   },
@@ -143,7 +138,7 @@ Object.assign(app, {
     repo.removeExtra(id);
     syncPush(true);
     render();
-    // На соседнюю «Убрать» или на «Добавить другую группу».
+    // После удаления фокус остаётся на соседней кнопке «Убрать» или переходит на «Добавить другую группу».
     focusKey(next ? 'remove:' + next.id : 'add-group');
   },
   tally: function () { return store.get('tally') || { opens: 0, since: 0 }; },
@@ -156,7 +151,7 @@ Object.assign(app, {
   pushChoice: push.choice,
   pushIntended: push.intended,
   pushEnabled: push.enabled,
-  /** Включить, поменять или выключить уведомления; ответ — снаружи, строкой внизу. */
+  /** Результат изменения подписки показывается внизу экрана. */
   setPush: function (next) {
     var who = pushSubject();
     if (!who) return;
@@ -186,9 +181,8 @@ var pushTries = 0;
 var pushSyncRun = 0;
 
 /**
- * Служба должна знать нынешнюю подписку и группу. Не вышло — повторить через
- * минуту, до пяти раз, а не ждать перезагрузки: всё это время приходило бы о
- * прежней группе.
+ * До синхронизации могут приходить уведомления о прежней группе.
+ * При сбое возможны пять повторов с интервалом в минуту.
  */
 function syncPush(again) {
   clearTimeout(pushRetry);
@@ -198,7 +192,7 @@ function syncPush(again) {
     if (run !== pushSyncRun) return;
     if (result !== 'failed') {
       pushTries = 0;
-      // Строка «сервер ещё не знает» в настройках — убрать.
+      // После подтверждения подписки предупреждение в настройках больше не нужно.
       if (result === true && app.route.screen === 'settings') render();
       return;
     }
@@ -207,7 +201,7 @@ function syncPush(again) {
   });
 }
 
-/** Своя группа или преподаватель и группы, для которых отслеживается пропажа. */
+/** Подписка относится к своей группе или преподавателю. У других групп отслеживается исчезновение из таблицы. */
 function pushSubject() {
   var own = repo.chosen();
   if (!own) return null;
@@ -223,8 +217,7 @@ function pick(mode, row) {
   if (mode === 'extra') {
     repo.addExtras([row]);
     syncPush(true);
-    // В настройки — шагом назад, а не новой записью: иначе «назад» оттуда
-    // снова открыл бы настройки.
+    // Повторная запись настроек в истории заставила бы дважды нажать «Назад».
     if (app.route.screen === 'pick' && stepsNow() > 0) back();
     else if (app.route.screen !== 'settings') go('settings', true);
     else render();
@@ -236,7 +229,7 @@ function pick(mode, row) {
       closeReminders((wasTeacher ? 'teacher:' : 'group:') + before.id);
     }
     state.wanted = OPENING;
-    // Уведомления — о новой своей группе, а не о прежней.
+    // Уведомления должны учитывать смену группы или преподавателя.
     syncPush(true);
     home();
   }
@@ -247,9 +240,8 @@ function pick(mode, row) {
 // ——— часы ———
 
 /**
- * Что на экране меняется со временем: дата колледжа, звонок, а при сбое —
- * минуты «уже N минут». Сверяемся каждые 10 секунд: таймер к звонку браузер
- * в фоне всё равно придержит.
+ * Дата, звонки и длительность сбоя меняют содержимое экрана.
+ * Проверка раз в 10 секунд учитывает задержки таймеров в фоновой вкладке.
  */
 function clockKey() {
   try {
@@ -294,7 +286,7 @@ function tick() {
   var date = collegeNow().date;
   var newDay = date !== lastDate;
   if (newDay) {
-    // Новые сутки — снова к сегодняшнему дню и за свежим окном.
+    // Со сменой даты обновляются диапазон расписания и выбранный день.
     lastDate = date;
     state.wanted = date;
     // «Vice» истекает по часам колледжа.
@@ -327,35 +319,33 @@ setInterval(function () {
 document.addEventListener('visibilitychange', function () {
   if (document.visibilityState === 'hidden') return;
   countReturn();
-  // Сайт обновился, пока вкладка была открыта, — показать новый, пока человек
-  // ничего не делает на странице.
+  // При возврате на вкладку можно применить обновление сайта, если нет открытого диалога.
   if (workerUpdated && !document.querySelector('.overlay')) {
     location.reload();
     return;
   }
-  // Значок и вкладка из памяти сами за новой сборкой не ходят — спросить.
+  // Возврат к открытой странице не всегда запускает проверку обновлений воркера.
   checkWorkerUpdate();
   tick();
   if (navigator.onLine) refreshOpenSection(false);
-  // Вернулись на страницу — сверить, не прошло ли и минуты.
+  // После минуты без обновлений при возврате на вкладку нужна новая проверка.
   if (Date.now() - state.lastRefresh > 60000) refresh(false, false);
   if (push.behind(pushSubject())) syncPush(true);
 });
 
-// Другая вкладка сменила выбор или обновила пары. Обычная проверка при
-// том же gen меняет только строку времени и оставила бы прежние занятия.
+// При прежнем gen обычная проверка обновляет только время.
+// Изменения выбора или расписания в другой вкладке требуют перерисовки.
 window.addEventListener('storage', function (event) {
   if (store.scheduleChanged(event)) renderSoon();
 });
 
-// Сеть пропала или вернулась — плашка сразу, а с сетью и свежее расписание.
+// Смена состояния сети сразу обновляет предупреждение. При восстановлении связи обновляются и данные.
 window.addEventListener('offline', tick);
 window.addEventListener('online', tick);
 
-// Поворот, увеличение текста в браузере — надписи кнопок подгоняются заново.
+// После поворота экрана или изменения масштаба подписи кнопок нужно измерить заново.
 var fitPending = false;
-// Компактность решает и ширину окна: в компактном виде уезжают ряды разделов,
-// поэтому смена вида — это перестройка экрана, а не только класс на html.
+// Ширина окна влияет на компактный режим. При его смене меняется и расположение разделов.
 var wasCompact = compactView();
 window.addEventListener('resize', function () {
   if (fitPending) return;
@@ -377,15 +367,15 @@ window.addEventListener('resize', function () {
 window.addEventListener('beforeinstallprompt', function (e) {
   e.preventDefault();
   installEvent = e;
-  // Кнопка внизу своего расписания — сразу: событие приходит уже после первой отрисовки.
+  // Событие установки может прийти уже после первой отрисовки кнопок.
   render();
 });
 
 // ——— запуск ———
 
 window.__whensclassStarted = true;
-// Страница и скрипты разных сборок — один раз перезагрузить: новый воркер
-// отдаст целую новую. Один раз на сборку, чтобы не крутиться при поломке.
+// При несовпадении версий страницы и скриптов перезагрузка запрашивает файлы одной сборки.
+// Ограничение до одной попытки на сборку предотвращает цикл.
 var mixed = mixedBuild();
 if (mixed) {
   try {
@@ -401,14 +391,12 @@ if (noticeQuery.get('gone') === '1') {
   repo.expectGone(noticeQuery.get('who'));
   history.replaceState(history.state, '', location.pathname + location.hash);
 }
-// Снимок до веб-0.2.0 склеен с парами соседней подгруппы — до первого показа.
+// До первого показа нужно отделить соседнюю подгруппу в снимках до веб-0.2.0.
 repo.migrateGroups();
 applyTheme();
 applyCompact();
 countOpen();
-// К сегодняшнему дню и на первом заходе, а не только при смене экрана, иначе
-// наверху стоял бы понедельник.
-// «?day=2026-11-19» — адрес из нажатой сводки: открываем тот день, о котором она.
+// При открытии из сводки параметр day задаёт дату. В остальных случаях её определяет расписание.
 var askedDay = noticeQuery.get('day');
 state.wanted = /^\d{4}-\d{2}-\d{2}$/.test(askedDay || '') ? askedDay : repo.openingDate();
 if (repo.chosen()) refresh(false, false);
@@ -416,10 +404,9 @@ onRoute();
 testNotice();
 registerWorker();
 closeStaleChanges(collegeNow().date);
-// Служба должна знать нынешнюю подписку: браузер мог сменить её сам.
+// Браузер мог сменить подписку между открытиями сайта.
 syncPush();
-// Нажатие на уведомление по открытой странице — к своему расписанию, а не к
-// открытому чужому (sw.js).
+// Уведомление из sw.js открывает личное расписание, даже если на экране была другая группа.
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', function (event) {
     if (event.data && event.data.t === 'exams') {
@@ -428,7 +415,7 @@ if ('serviceWorker' in navigator) {
       return;
     }
     if (event.data && event.data.t === 'own' && repo.chosen()) {
-      // Из сводки приходит день, о котором она; из остальных уведомлений — день открытия.
+      // Только сводка задаёт свою дату. Для других уведомлений действует обычное правило открытия.
       var asked = /^\d{4}-\d{2}-\d{2}$/.test((event.data && event.data.day) || '') ? event.data.day : null;
       state.wanted = asked || repo.openingDate();
       home();

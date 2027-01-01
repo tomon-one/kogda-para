@@ -19,23 +19,19 @@ import ru.whensclass.ui.notificationIcon
 import ru.whensclass.ui.ScheduleActivity
 import ru.whensclass.widget.millisOf
 
-/**
- * Уведомления приложения — каждый вид в своём канале: любое можно отключить в системных настройках,
- * не трогая остальные.
- */
+/** Отдельные каналы позволяют отключать каждый вид уведомлений в настройках Android. */
 object Notifications {
 
     const val CHANNEL_LESSON = "lesson_soon"
     const val CHANNEL_CHANGES = "schedule_changes"
     const val CHANNEL_UPDATE = "app_update"
     const val CHANNEL_NOTICES = "announcements"
-    // Id канала пропажи — от «соседней подгруппы» сборок до 0.1.4: новый id оставил бы у людей
-    // прежний канал висеть в настройках.
+    // Сохраняем id канала «Соседняя подгруппа» из версий до 0.1.4, чтобы не создавать дубликат.
     const val CHANNEL_SERVER = "server_down"
     const val CHANNEL_SUBGROUP = "subgroup_gone"
     const val CHANNEL_DIGEST = "evening_digest"
 
-    /** Названия каналов, как их показывает телефон: ими же говорят настройки и отчёт. */
+    /** Одинаковые названия каналов в Android, настройках приложения и отчёте. */
     private val NAMES = mapOf(
         CHANNEL_LESSON to "Скоро пара",
         CHANNEL_CHANGES to "Изменения в расписании",
@@ -151,17 +147,11 @@ object Notifications {
     fun subgroupGone(context: Context, title: String, text: String): Boolean =
         show(context, CHANNEL_SUBGROUP, ID_SUBGROUP, title, text, day = null) && !channelOff(context, CHANNEL_SUBGROUP)
 
-    /**
-     * Сервер лежит дольше двух часов. true — показано: только тогда сбой засчитывается объявленным,
-     * иначе после выдачи разрешения посреди сбоя уведомление не пришло бы.
-     */
+    /** При запрете уведомлений сбой не отмечаем как объявленный. После выдачи разрешения показ повторится. */
     fun serverDown(context: Context, title: String, text: String): Boolean =
         show(context, CHANNEL_SERVER, ID_SERVER, title, text, day = null) && !channelOff(context, CHANNEL_SERVER)
 
-    /**
-     * Вечерняя сводка: куда идти завтра. Живёт до начала описанного дня — в полночь «завтра»
-     * становится «сегодня», и строка начинала бы врать.
-     */
+    /** Убираем вечернюю сводку в полночь, когда слово «завтра» перестаёт соответствовать дате занятия. */
     @Synchronized
     fun digest(context: Context, title: String, text: String, day: LocalDate) {
         val date = day.toString()
@@ -220,7 +210,7 @@ object Notifications {
         return show(context, CHANNEL_NOTICES, ID_NOTICE, "Объявление", text, day = null, until = until)
     }
 
-    /** Сервер починился — снять «не обновляется» из шторки. */
+    /** Снимаем уведомление о сбое после восстановления сервера. */
     fun serverBack(context: Context) = cancel(context, ID_SERVER)
 
     private const val EXTRA_LESSON_KEY = "ru.whensclass.lesson"
@@ -230,7 +220,7 @@ object Notifications {
             ?.firstOrNull { it.id == id }?.notification
     }.getOrNull()
 
-    /** Какую пару называет висящее напоминание. */
+    /** Пара, для которой сейчас отображается напоминание. */
     fun shownLessonKey(context: Context): String? =
         active(context, ID_LESSON)?.extras?.getString(EXTRA_LESSON_KEY)
 
@@ -241,7 +231,7 @@ object Notifications {
         cancel(context, ID_LESSON)
     }
 
-    /** Висит ли непрочитанное «Расписание изменилось». */
+    /** Есть ли активное уведомление «Расписание изменилось». */
     fun changesShown(context: Context): Boolean = shown(context, ID_CHANGES)
 
     private fun shown(context: Context, id: Int): Boolean = runCatching {
@@ -249,7 +239,7 @@ object Notifications {
             ?.activeNotifications?.any { it.id == id } == true
     }.getOrDefault(false)
 
-    /** Канал выключен в настройках телефона: notify() туда система молча отбрасывает. */
+    /** Android не показывает уведомления отключённого канала. */
     fun channelOff(context: Context, channel: String): Boolean = runCatching {
         context.getSystemService(NotificationManager::class.java)
             ?.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE
@@ -260,12 +250,11 @@ object Notifications {
      * уведомления запрещены.
      */
     fun newVersion(context: Context, title: String, text: String): Boolean =
-        // Канал выключен — система уведомление молча выбросит, и сборка не должна считаться объявленной, как и у сбоя.
+        // При выключенном канале не отмечаем сборку как объявленную.
         show(context, CHANNEL_UPDATE, ID_UPDATE, title, text, day = null, update = true) &&
             !channelOff(context, CHANNEL_UPDATE)
 
-    // Разрешение проверяет allowed() в первой строке, а SecurityException при отзыве между
-    // проверкой и показом ловит runCatching: lint видит только вызов notify.
+    // Разрешение проверяет allowed(). Если его отзовут перед notify(), runCatching перехватит SecurityException.
     @android.annotation.SuppressLint("MissingPermission")
     private fun show(
         context: Context,
@@ -283,7 +272,7 @@ object Notifications {
         if (!allowed(context)) return false
 
         val intent = Intent(context, ScheduleActivity::class.java)
-            // SINGLE_TOP — живой экран получает onNewIntent, а не пересоздаётся.
+            // Благодаря SINGLE_TOP открытый экран получает новый запрос через onNewIntent.
             .addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP,

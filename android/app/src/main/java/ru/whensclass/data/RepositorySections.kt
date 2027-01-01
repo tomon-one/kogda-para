@@ -6,7 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
-// ScheduleRepository: разделы рядом с расписанием — кабинеты, пересдачи, чужое и 426.
+// Дополнительные разделы расписания и обработка неподдерживаемой версии приложения (HTTP 426).
 
 internal suspend fun ScheduleRepository.markUnsupported(sourceUrl: String? = null) {
     val first = store.serverStatus.first() != STATUS_UNSUPPORTED
@@ -29,7 +29,7 @@ internal suspend fun <T> ScheduleRepository.loadList(load: () -> T): T? {
     return answer.getOrNull()
 }
 
-/** Кабинеты дня: ответ, или «дня в таблице нет» (404), или сбой — оба пусты. */
+/** Для дня без расписания (HTTP 404) в пустом ответе установлен флаг missing. */
 internal suspend fun ScheduleRepository.rooms(date: String?): RoomsAnswer = withContext(Dispatchers.IO) {
     val answer = runCatching { api.rooms(date) }
     val code = (answer.exceptionOrNull() as? HttpFailure)?.code
@@ -75,7 +75,7 @@ internal suspend fun ScheduleRepository.exams(): ExamsDto? = withContext(Dispatc
     }
 }
 
-/** Лист пересдач; body null — не пришёл: `answered` — сервер ответил ошибкой, иначе нет связи. */
+/** При пустом ответе `answered` отличает ошибку HTTP от отсутствия ответа. */
 internal suspend fun ScheduleRepository.retakes(): RetakesAnswer = withContext(Dispatchers.IO) {
     val answer = runCatching { api.retakes() }
     val code = (answer.exceptionOrNull() as? HttpFailure)?.code
@@ -88,7 +88,7 @@ internal suspend fun ScheduleRepository.teacherSchedule(teacherId: String): Sche
     loadOpened { api.teacher(teacherId, from = weekStart(), days = DAYS) }
 }
 
-/** Открытое расписание и код ошибки, если сервер ответил ею: «проверьте интернет» — только без ответа. */
+/** Код HTTP нужен, чтобы не предлагать проверку сети при ошибке сервера. */
 internal suspend fun ScheduleRepository.loadOpened(load: () -> ScheduleDto): ScheduleAnswer {
     val answer = runCatching(load)
     val code = (answer.exceptionOrNull() as? HttpFailure)?.code

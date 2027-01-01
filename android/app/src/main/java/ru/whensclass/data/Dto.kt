@@ -3,10 +3,7 @@ package ru.whensclass.data
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/**
- * Ответы сервера. Ключи короткие — их читает виджет при каждом обновлении. Контракт — docs/api.md;
- * отсутствующее поле — «нет значения», поэтому почти всё nullable.
- */
+/** Формат ответов описан в docs/api.md. Отсутствующие необязательные поля получают значения по умолчанию. */
 @Serializable
 data class ScheduleDto(
     @SerialName("g") val groupId: String,
@@ -22,19 +19,13 @@ data class ScheduleDto(
     @SerialName("col") val column: String? = null,
     /** «teacher» у расписания преподавателя: там подпись группы у каждой пары. */
     @SerialName("kind") val kind: String? = null,
-    /**
-     * Только для экрана: имена выбранных групп по порядку, первая — своя ([combineGroups]). Номер
-     * значка у пары — место в списке плюс один; пусто — группа одна.
-     */
+    /** При объединении [combineGroups] ставит основную группу первой. Номер метки на единицу больше индекса. */
     @kotlinx.serialization.Transient val groupNames: List<String> = emptyList(),
     @kotlinx.serialization.Transient val groupIds: List<String?> = emptyList(),
 ) {
     val isTeacher: Boolean get() = kind == "teacher"
 
-    /**
-     * Звонки дня: свои, если колледж записал их этому дню (сокращённые пары), иначе обычные; свои
-     * заменяют обычные целиком.
-     */
+    /** Особое расписание звонков на день целиком заменяет обычное. */
     fun bellsOf(day: DayDto?): Map<String, List<String>> = day?.ownBells?.takeIf { it.isNotEmpty() } ?: bells
 
     /** Звонки дня по дате: дня в расписании нет — обычные. */
@@ -42,27 +33,20 @@ data class ScheduleDto(
         bellsOf(date.toString().let { iso -> days.firstOrNull { it.date == iso } })
 
     /**
-     * Пара пришла из соседней подгруппы — в снимке сборок до 0.1.4, где склейка хранилась вместе со
-     * своими парами. Склейка подписывала своим именем и свою пару, поэтому «есть подпись» не значит
-     * «чужая»; у преподавателя подпись у каждой пары.
+     * В снимках до 0.1.4 встречаются пары соседней подгруппы.
+     * Подпись есть и у своих пар, поэтому сверяем её с названием группы. У преподавателя это правило не действует.
      */
     fun isNeighbours(lesson: LessonDto): Boolean =
         !isTeacher && lesson.groups != null && lesson.groups != groupName
 
-    /** Своя пара: не отменена и не у соседней подгруппы — о такой напоминаем и её зовём ближайшей. */
+    /** При выборе ближайшей пары и расчёте напоминаний пропускаем отменённые занятия и пары соседней подгруппы. */
     fun isMine(lesson: LessonDto): Boolean = !lesson.isCancelled && !isNeighbours(lesson)
 
-    /**
-     * Отменённые половинки пары того же номера: её подгруппе пора идти на чужую, и напоминание
-     * говорит об этом строкой «Отменена» ([LessonDto.isCancelled]).
-     */
+    /** Для напоминания нужны и отменённые занятия своей подгруппы с тем же номером ([LessonDto.isCancelled]). */
     fun cancelledHalf(day: DayDto, number: Int): List<LessonDto> =
         day.lessons.filter { it.number == number && it.isCancelled && !isNeighbours(it) }
 
-    /**
-     * Свои пары: без пришедших из соседней подгруппы и без своей подписи. Для перевода снимка
-     * сборок до 0.1.4 ([ScheduleStore.migrateGroups]).
-     */
+    /** При миграции снимков до 0.1.4 убираем чужие пары и подписи своей группы ([ScheduleStore.migrateGroups]). */
     fun ownOnly(): ScheduleDto = copy(
         days = days.map { day ->
             day.copy(
@@ -83,18 +67,15 @@ data class DayDto(
     @SerialName("col") val column: String? = null,
     /** Свои звонки дня: номер пары → начало и конец. Пусто — обычные ([ScheduleDto.bellsOf]). */
     @SerialName("bl") val ownBells: Map<String, List<String>> = emptyMap(),
-    /**
-     * Дня нет в ответе, а по листу он есть — воскресенье или будень без строки
-     * ([ru.whensclass.ui.daysWithGaps]): «выходной», а не «выложен пустым».
-     */
+    /** Выходной, добавленный в [ru.whensclass.ui.daysWithGaps]. В ответе сервера этого дня нет. */
     @kotlinx.serialization.Transient val absent: Boolean = false,
     /** Сервер не прочитал этот день в таблице: «kept» или «missing» ([unread]). */
     @SerialName("un") val unreadMark: String? = null,
-    /** У преподавателя — группы, из-за которых пометка. */
+    /** У преподавателя здесь перечислены группы с непрочитанным расписанием за день. */
     @SerialName("ug") val unreadGroups: List<String> = emptyList(),
     /** У преподавателя при «missing» — группы, чьи пары этого дня прежние. */
     @SerialName("uk") val unreadKept: List<String> = emptyList(),
-    /** Только для экрана: другие выбранные группы, чей этот день не прочитан ([combineGroups]). */
+    /** Только для экрана. Дополнительные группы с непрочитанным расписанием за день ([combineGroups]). */
     @kotlinx.serialization.Transient val unreadOthers: List<UnreadOther> = emptyList(),
     /** Календарный график колледжа: «session», «holidays» или «practice» ([DayState]). */
     @SerialName("st") val stateMark: String? = null,
@@ -126,7 +107,7 @@ enum class UnreadDay {
     /** Пары дня — прежние, из последнего прочитанного снимка. */
     KEPT,
 
-    /** Прежних нет: день пустой, но это не «пар нет». */
+    /** Без прежнего снимка пустой день не означает, что пар нет. */
     MISSING,
 }
 
@@ -153,24 +134,15 @@ data class LessonDto(
      * прочитанных по повторному заголовку.
      */
     @SerialName("col") val column: String? = null,
-    /**
-     * Только для экрана: у каких из выбранных групп есть эта пара — места в
-     * [ScheduleDto.groupNames], 0 — своя; пусто — группа одна.
-     */
+    /** Индексы групп в [ScheduleDto.groupNames] для экрана. Ноль обозначает свою группу, пустой список — одну группу. */
     @kotlinx.serialization.Transient val slots: List<Int> = emptyList(),
 ) {
     val isCancelled: Boolean get() = cancelled != 0
 
-    /**
-     * Ссылка без признака и без аудитории — снимок до появления поля. Ссылка при аудитории — очная
-     * пара: «преподаватель на онлайн, студенты в кабинете 269».
-     */
+    /** В старых снимках онлайн определяем по ссылке без аудитории. У очной пары тоже может быть ссылка. */
     val isOnline: Boolean get() = online != 0 || (url != null && room == null)
 
-    /**
-     * Какую пару эта заменила — из примечания «вместо: X»; null — не замена. Сервер дописывает его
-     * через «; » к причине или к тексту у ссылки.
-     */
+    /** Исходный предмет из примечания «вместо: X». Сервер разделяет примечания точкой с запятой. */
     val replaces: String?
         get() = note?.split(";")?.map { it.trim() }?.firstOrNull { it.startsWith(INSTEAD) }
             ?.removePrefix(INSTEAD)?.trim()?.ifEmpty { null }
@@ -210,7 +182,7 @@ data class RoomsDto(
     @SerialName("clashes") val clashes: List<ClashDto> = emptyList(),
     /** Группы, у которых день не прочитан: их кабинеты не учтены. */
     @SerialName("unread") val unread: List<String> = emptyList(),
-    /** Скольким группам колледж этот день ещё не выложил: их кабинеты не учтены. */
+    /** Число групп без опубликованного расписания на день. Их аудитории не учтены. */
     @SerialName("unpublished") val unpublished: Int = 0,
 )
 
@@ -282,9 +254,9 @@ data class RetakeSlotDto(
 data class RetakeRedirectDto(
     @SerialName("to") val to: String,
     @SerialName("teachers") val teachers: List<String> = emptyList(),
-    /** Тот же человек в списке преподавателей; null — не нашёлся или это кабинет. */
+    /** Идентификатор принимающего преподавателя. null, если указан кабинет или преподаватель не найден. */
     @SerialName("to_id") val toId: String? = null,
-    /** id к [teachers] по порядку. */
+    /** Идентификаторы преподавателей в порядке их перечисления в [teachers]. */
     @SerialName("teacher_ids") val teacherIds: List<String?> = emptyList(),
 )
 
@@ -303,7 +275,7 @@ data class NoticeDto(
 data class MetaDto(
     @SerialName("gen") val generatedAt: String,
     @SerialName("status") val status: String = "ok",
-    /** Адрес таблицы колледжа: куда идти, когда расписание застряло. */
+    /** Ссылка на таблицу колледжа на случай сбоя обновления. */
     @SerialName("src_url") val sourceUrl: String? = null,
     /** С какого момента сервер не обновляется — только при `status` не `ok`. */
     @SerialName("since") val since: String? = null,
@@ -318,7 +290,7 @@ data class MetaDto(
     /** Самая старая сборка, которой сервер ещё отвечает; нет — отвечает всем. */
     @SerialName("min") val minBuild: Int? = null,
     val notice: NoticeDto? = null,
-    // `err` (почему — словами разборщика) приложение не читает: человеку «формат таблицы изменился» ничего не даёт.
+    // Для пользователя приложение формулирует ошибку само. Поле `err` содержит техническое описание.
 ) {
     /** Обновляется ли сервер: непрочитанные дни — не общий сбой. */
     val health: String get() = refresh ?: status

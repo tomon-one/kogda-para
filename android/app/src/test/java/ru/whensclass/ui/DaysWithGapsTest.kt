@@ -8,10 +8,7 @@ import ru.whensclass.data.ScheduleDto
 import ru.whensclass.data.UnreadDay
 import ru.whensclass.data.combineGroups
 
-/**
- * Дни, которых в ответе нет, а по листу колледжа они есть: воскресений в листе
- * не бывает вовсе, и так же молча пропал бы любой другой день без строки.
- */
+/** Пропущенные даты внутри периода листа восстанавливаются, включая воскресенья. */
 class DaysWithGapsTest {
     private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
@@ -46,8 +43,7 @@ class DaysWithGapsTest {
 
         assertEquals(listOf("2026-09-05", "2026-09-06", "2026-09-07"), dates(filled))
         assertEquals(emptyList<LessonDto>(), filled[1].lessons)
-        // Вставленный день помечен: экран пишет «Выходной», а не «Пар нет. Это
-        // не ошибка» — дня в листе нет вовсе.
+        // День без строки в листе отмечается как выходной. У дня без пар своя подпись.
         assertEquals(listOf(false, true, false), filled.map { it.absent })
     }
 
@@ -66,8 +62,7 @@ class DaysWithGapsTest {
 
     @Test
     fun `за краем листа дни не выдумываем`() {
-        // Лист кончился 12-го, а окно просило до 14-го. За краем листа
-        // расписания может не быть вовсе.
+        // За последней датой листа дни не добавляются, даже если запрос охватывает больший период.
         val week = schedule(
             listOf("2026-09-02", "2026-09-06"),
             "2026-09-05", "2026-09-09",
@@ -78,7 +73,7 @@ class DaysWithGapsTest {
 
     @Test
     fun `без покрытия ничего не достраиваем`() {
-        // Снимок со старого сервера или битый ответ: сверять не с чем.
+        // В старом ответе без границ листа нельзя определить пропущенные дни.
         val week = schedule(emptyList(), "2026-09-05", "2026-09-07")
 
         assertEquals(dates(week.days), dates(daysWithGaps(week)))
@@ -116,16 +111,16 @@ class DaysWithGapsTest {
         assertEquals(listOf("Сервер не смог прочитать этот день в таблице: пары — какими были до этого."),
             unreadNotes(days[1]))
         assertEquals(listOf("Сервер не смог прочитать этот день в таблице."), unreadNotes(days[2]))
-        // Непрочитанный будний — не «повезло дважды» накануне.
+        // День с ошибкой чтения нельзя считать свободным.
         assertEquals(false, freeOwnDay(days[2], emptyList()))
-        // Преподавателю — по группам, из-за которых пометка (тексты — как у сайта).
+        // Для преподавателя сообщение перечисляет затронутые группы.
         assertEquals(listOf("Сервер не смог прочитать этот день у ПХД-923/1: пар с ней может не хватать."),
             unreadNotes(DayDto(date = "2026-09-09", unreadMark = "missing", unreadGroups = listOf("ПХД-923/1"))))
         assertEquals(listOf("Сервер не смог прочитать этот день у А-1, Б-1 и В-1: пары с ними — какими были до этого."),
             unreadNotes(DayDto(date = "2026-09-08", unreadMark = "kept", unreadGroups = listOf("А-1", "Б-1", "В-1"))))
         assertEquals(listOf("Сервер не смог прочитать этот день у 26 групп: пар с ними может не хватать."),
             unreadNotes(DayDto(date = "2026-09-09", unreadMark = "missing", unreadGroups = List(26) { "Г-$it" })))
-        // Не прочитан у одной группы, у других пары прежние — обе строки.
+        // Пропущенные и сохранённые пары у разных групп требуют отдельных пояснений.
         assertEquals(
             listOf(
                 "Сервер не смог прочитать этот день у Э-1125: пар с ней может не хватать.",
@@ -134,8 +129,7 @@ class DaysWithGapsTest {
             unreadNotes(DayDto(date = "2026-09-21", unreadMark = "missing", unreadGroups = listOf("Э-1125"),
                 unreadKept = listOf("МФ-926/1", "СКД-926"))),
         )
-        // Другая выбранная группа: свой день без пометки, её — с её именем; за
-        // краем своего окна её дни не добавляются.
+        // Пометка другой группы содержит её имя и видна только в пределах основного расписания.
         val other = ScheduleDto(
             groupId = "isp-924-2", groupName = "ИСП-924/2", generatedAt = "G",
             days = listOf(DayDto(date = "2026-09-07", unreadMark = "missing"), DayDto(date = "2026-09-12", unreadMark = "missing")),

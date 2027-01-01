@@ -1,15 +1,10 @@
-"""Скачивает лист расписания в файл.
-
-Зачем: разрабатывать и чинить разборщик по живой таблице, не дёргая Google на
-каждом тесте.
+"""Сохраняет CSV для локальных проверок без повторных запросов к Google.
 
     python3 tools/dump_sheet.py --out /tmp/sheet.csv
     python3 tools/dump_sheet.py --gid 656498718 --out /tmp/sheet.csv
 
-Тем же путём, что и служба: сырой экспорт `export?format=csv&gid=`. По имени
-листа не скачать — экспорт знает только gid; имя ↔ gid даёт Sheets API
-(`sources/gsheets.py`) или адресная строка таблицы (`#gid=`). Не gviz: он
-теряет текст в «числовых» колонках (`docs/source-format.md`).
+Для экспорта нужен gid из URL таблицы или Sheets API. Формат CSV сохраняет
+текст в числовых колонках (см. docs/source-format.md).
 """
 
 from __future__ import annotations

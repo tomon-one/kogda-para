@@ -25,16 +25,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-/**
- * Ссылка на онлайн-занятие: хост с хвостом адреса и две кнопки. Полный адрес не показывается — не
- * влезает и раздувает строку. «Открыть» первой: нужна чаще; «Копировать» — чтобы переслать.
- */
+/** Для экономии места показываем только домен и окончание ссылки. Обе кнопки используют полный адрес. */
 @Composable
 internal fun OnlineLink(url: String, muted: Boolean = false, narrow: Boolean = false, compact: Boolean = false) {
     val context = LocalContext.current
     Column(modifier = Modifier.fillMaxWidth()) {
-        // Куда ведёт кнопка: ссылку вписывает руками любой, кто правит таблицу. Хост не с площадки
-        // вебинаров колледжа — предупреждаем прямо.
+        // Ссылку заполняют вручную. Для неизвестных площадок показываем предупреждение.
         val known = remember(url) { ru.whensclass.data.isKnownWebinar(url) }
         val color = MaterialTheme.colorScheme.error
         // В узкой колонке хвост ссылки не должен вытеснять предупреждение и хост.
@@ -61,18 +57,14 @@ internal fun OnlineLink(url: String, muted: Boolean = false, narrow: Boolean = f
                 LinkButton("Копировать", copyColor, compact) { copyLink(context, url) }
             }
         } else Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
-            // Прошедшая пара: ссылка ещё работает, но не зовёт.
+            // Ссылки на прошедшие занятия остаются доступны.
             LinkButton("Открыть", openColor, compact) { openLink(context, url) }
             LinkButton("Копировать", copyColor, compact) { copyLink(context, url) }
         }
     }
 }
 
-/**
- * «https://my.mts-link.ru/j/100000004/20000000626» -> «20000000626»: хвост к хосту, «my.mts-link.ru
- * · …/20000000626». По хвосту отличают три пары подряд в одной комнате от трёх разных, по хосту —
- * фишинговую ссылку от настоящей.
- */
+/** Последний сегмент пути помогает отличить комнаты на одной площадке. Домен остаётся виден отдельно. */
 private fun linkEnd(url: String): String? =
     runCatching { url.toUri().pathSegments }
         .getOrNull()
@@ -87,8 +79,7 @@ private fun host(url: String): String =
 private fun LinkButton(label: String, color: Color, compact: Boolean, onClick: () -> Unit) {
     TextButton(
         onClick = onClick,
-        // Поля и высота меньше обычных, чтобы пара с вебинаром не распухала; область нажатия
-        // Compose держит не меньше 48 dp.
+        // Компактные кнопки уменьшают высоту строки. Compose сохраняет область нажатия не менее 48 dp.
         modifier = Modifier.height(if (compact) 26.dp else 28.dp),
         contentPadding = PaddingValues(horizontal = if (compact) 5.dp else 10.dp, vertical = 0.dp),
         // Залитая плашка своего цвета: кнопку видно и без рамки.

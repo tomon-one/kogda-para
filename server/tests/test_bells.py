@@ -43,11 +43,7 @@ def with_times(text: str, day: dt.date, times: list[str | None]) -> str:
 
 
 def test_the_grid_we_ship_is_the_college_one():
-    """Шесть пар по полтора часа, перемены 10 и 20 минут.
-
-    Проверка не на «а вдруг кто-то опечатается»: по этой сетке считаются и
-    подсветка идущей пары, и то, о каких парах напоминать.
-    """
+    """В исходной сетке шесть пар по 90 минут. Длина перемен влияет на подсветку и напоминания."""
     assert list(BELLS) == ["1", "2", "3", "4", "5", "6"]
     assert BELLS["1"] == ["09:00", "10:30"]
     assert BELLS["6"] == ["17:40", "19:10"]
@@ -117,7 +113,7 @@ def test_own_times_go_with_the_day_and_only_with_it(fixture_csv):
 
 
 def test_times_that_cannot_be_trusted_leave_the_usual_grid(fixture_csv):
-    """Половине сетки не верим: время без пары, пара раньше конца прошлой, не время суток."""
+    """Неполные, пересекающиеся и некорректные интервалы делают всю сетку недействительной."""
     for times in (
         [SHORT[0], None],
         [SHORT[0], "9.30-10.30"],
@@ -149,9 +145,7 @@ def test_neighbour_sheet_brings_its_own_times(fixture_csv):
 
 
 def test_empty_date_frame_in_the_first_sheet_does_not_cover_the_second(fixture_csv):
-    """Во втором листе — пары дня, в первом на ту же дату пустой каркас.
-    День целиком второго: его звонки, место в книге и пометки «не прочитан»,
-    а не каркаса первого."""
+    """Если первый лист содержит только дату, второй определяет пары, звонки, координаты и отметки об ошибках чтения."""
     from whensclass.domain.models import SheetPlace
 
     first = parse_csv(fixture_csv, "первый", FIXTURE)

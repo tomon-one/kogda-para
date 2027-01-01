@@ -1,8 +1,4 @@
-"""Уведомления сайта: подписки, служба целиком, API.
-
-Шифрование — test_webpush.py, правила изменений и напоминаний —
-test_push_changes.py, рассылка — test_push_delivery.py.
-"""
+"""Подписки и интеграция Web Push с API. Шифрование, сравнение расписаний и доставка проверяются отдельно."""
 
 import copy
 import dataclasses
@@ -173,7 +169,7 @@ def test_evening_digest_goes_once_at_its_minute(tmp_path, snapshots):
     assert note["title"].startswith("Завтра к ")
     assert note["data"]["day"] == "2026-09-08"
     assert digests[0].sub["endpoint"] == "https://web.push.apple.com/abc"
-    # Та же минута и следующие — молча: отметка за завтрашний день.
+    # Отметка за завтра исключает повторную отправку в эту и последующие минуты.
     push.sent.clear()
     push.remind(after, at, now=dt.datetime(2026, 9, 7, 20, 1))
     assert not [j for j in push.sent if j.message["notification"]["data"]["t"] == "digest"]
@@ -285,8 +281,7 @@ def test_changes_at_night_wait_for_the_morning(tmp_path, snapshots):
 
 
 def test_held_changes_go_out_by_day(tmp_path, snapshots):
-    """Ночью правки нескольких заходов копятся по приходу; утром сегодня — первым:
-    сервис-воркер оставляет первые восемь строк."""
+    """Утром изменения на сегодня идут первыми. Сервис-воркер показывает только первые восемь строк."""
     _, _, after, at, day, _ = snapshots
     push = Recorder(tmp_path, _vapid())
     push.subscribe(subscription.parse_subscription(_body(id="isp-924-2")), day)
@@ -305,8 +300,7 @@ def test_held_changes_go_out_by_day(tmp_path, snapshots):
 
 
 def test_day_change_after_missed_morning_goes_after_the_night(tmp_path, snapshots):
-    """Служба лежала в 7:00: первый заход днём шлёт ночное и свежее одним
-    сообщением, свежее — последним."""
+    """Если в 7:00 служба не работала, при первом запуске она объединяет ночные и новые изменения."""
     before, bt, after, at, day, first = snapshots
     push = Recorder(tmp_path, _vapid())
     push.subscribe(subscription.parse_subscription(_body(id="isp-924-2")), day)
@@ -364,8 +358,7 @@ def _reminded(tmp_path, before, bt, day, changes_on=False):
 
 
 def test_reminder_of_cancelled_lesson_is_replaced_for_those_without_changes(tmp_path, snapshots):
-    """Пару отменили после напоминания: у кого «изменения» выключены, на месте
-    напоминания — «Пару отменили» (приложение своё тоже снимает)."""
+    """При отключённых уведомлениях об изменениях отмена пары заменяет уже показанное напоминание."""
     before, bt, after, at, day, _ = snapshots
     push, first = _reminded(tmp_path, before, bt, day)
     push.after_refresh(before, bt, after, at, day)
@@ -445,8 +438,7 @@ def test_without_key_nothing_is_sent(tmp_path, snapshots):
 
 
 def test_missed_reminder_minute_is_caught_up_once(tmp_path, snapshots):
-    """Выкладка в минуту напоминания его не теряет; догонялка после
-    перезапуска не повторяет ушедшее — отметки на диске."""
+    """Сохранённые отметки позволяют после перезапуска отправить пропущенные напоминания без повторов."""
     _, _, after, at, day, _ = snapshots
     push = Recorder(tmp_path, _vapid())
     push.subscribe(subscription.parse_subscription(_body(id="isp-924-2", changes=False, remind=20)), day)
@@ -478,7 +470,7 @@ def test_freeze_stops_reminders_and_changes(tmp_path, snapshots, monkeypatch):
 
 
 def test_one_failing_subject_does_not_silence_the_rest(tmp_path, snapshots, monkeypatch):
-    """Сбой подсчёта у одной группы не роняет сводку остальным."""
+    """Ошибка расчёта для одной группы не мешает остальным получить сводку."""
     before, bt, after, at, day, _first = snapshots
     push = Recorder(tmp_path, _vapid())
     push.subscribe(subscription.parse_subscription(_body(id="isp-924-2")), day)
@@ -498,8 +490,7 @@ def test_one_failing_subject_does_not_silence_the_rest(tmp_path, snapshots, monk
 
 
 def test_gone_group_gets_one_notice_then_is_dropped(tmp_path, snapshots, monkeypatch):
-    """Группу переименовали: через час — «выберите заново», через две недели —
-    запись стёрта; вернулась группа — всё как было."""
+    """Если группа пропала, через час приходит просьба повторить выбор. Через две недели запись удаляется."""
     _, _, after, at, day, _ = snapshots
     push = Recorder(tmp_path, _vapid())
     push.subscribe(subscription.parse_subscription(_body(id="isp-924-9", remind=20)), day)
@@ -519,8 +510,7 @@ def test_gone_group_gets_one_notice_then_is_dropped(tmp_path, snapshots, monkeyp
     clock[0] += service.CHECK_EVERY
     push._check(after, at, day, fresh=True)
     assert len(push.sent) == 1, "одно уведомление, не каждые десять минут"
-    # Страница пересылает подписку раз в сутки — отметка о пропаже остаётся,
-    # и «выберите заново» не приходит снова.
+    # Ежедневное продление подписки сохраняет отметку о пропаже группы, чтобы не повторять уведомление.
     push.subscribe(subscription.parse_subscription(_body(id="isp-924-9", remind=20)), day)
     clock[0] += service.CHECK_EVERY
     push._check(after, at, day, fresh=True)
@@ -555,8 +545,7 @@ def test_missing_extras_are_reported_together_and_again_only_after_return(tmp_pa
     assert note["navigate"].endswith("/tested/")
     assert all(name in note["title"] for name in extras.values())
 
-    # Перезапуск и обновление подписки сохраняют отметку. Даже через две
-    # недели пропажа дополнительных групп не отключает подписку на свою.
+    # Пропажа дополнительных групп не отключает подписку на основную даже после перезапуска и продления.
     push = Recorder(tmp_path, _vapid())
     push.subscribe(sub, day)
     push._check_gone(missing, teachers, day)
@@ -585,8 +574,7 @@ def test_existing_subscription_accepts_extra_edits_when_primary_is_missing(tmp_p
 
 
 def test_teacher_without_lessons_now_still_gets_changes(tmp_path, snapshots):
-    """У почасовика пару отдали замене — в новом снимке его нет, но он был в
-    прежних: и приложение, и сайт говорят «убрали»."""
+    """По прежнему снимку можно уведомить преподавателя об удалении его последней пары."""
     _before, bt, after, _at, day, _ = snapshots
     tid = next(iter(bt.names))
     known = {tid: bt.names[tid]}
@@ -604,9 +592,7 @@ def test_teacher_without_lessons_now_still_gets_changes(tmp_path, snapshots):
 
 
 def test_teacher_subscription_follows_a_corrected_spelling(tmp_path, snapshots):
-    """Колледж исправил опечатку в имени в том же обновлении, где отменил
-    пару: подписка по прежнему id получает отмену, хотя ответ пришёл под
-    другим id."""
+    """После исправления имени подписчик со старым ID должен получить отмену из того же обновления."""
     before, bt, after, _at, day, first = snapshots
     name = first.teachers[0]
     fixed = name[:-1] + ("а" if name[-1] != "а" else "о")
@@ -627,9 +613,8 @@ def test_teacher_subscription_follows_a_corrected_spelling(tmp_path, snapshots):
 
 
 def test_shift_of_two_neighbours_is_not_sent_to_them(tmp_path, snapshots, monkeypatch):
-    """Сдвиг у двух соседних групп отказом не ловится (порог — три): им —
-    ничего, а не уведомление с парами соседа, владельцу — тревога; остальным
-    — как обычно."""
+    """Сдвиг двух колонок ниже порога отказа блокирует рассылку только для затронутых групп.
+    Владелец получает предупреждение."""
     before, bt, _after, _at, day, _first = snapshots
     import copy
 
@@ -682,8 +667,7 @@ def test_future_neighbour_shift_outside_push_window_is_silent(tmp_path, snapshot
 
 
 def test_vertical_shift_of_a_column_is_not_sent_to_it(tmp_path, snapshots, monkeypatch):
-    """Пары колонки съехали по вертикали (номера под вопросом), а лист принят:
-    её подписчикам — ничего, владельцу — тревога (vertical_groups в _suspects)."""
+    """Вертикальный сдвиг вызывает предупреждение владельцу и приостанавливает рассылку затронутой группе."""
     before, bt, _after, _at, day, _first = snapshots
     import copy
 

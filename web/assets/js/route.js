@@ -1,4 +1,4 @@
-// Переходы: адрес после «#», история вкладки и направление въезда экрана.
+// Маршруты после «#», история вкладки и направление анимации переходов.
 
 import * as repo from './repo.js';
 import * as store from './store.js';
@@ -9,24 +9,17 @@ import { render, scrollAnchor } from './render.js';
 import { topDay } from './ui/week.js';
 import { loadLists, loadOther } from './data.js';
 
-/** Адрес, присланный человеку без своего выбора: открыть его после выбора. */
+/** Ссылка, которую нужно открыть после первого выбора группы или преподавателя. */
 var pendingRoute = null;
 var returningHome = false;
 var ownScroll = null;
 
-/**
- * Сколько шагов сайта над первым в истории вкладки — в history.state, а не в
- * памяти: переживает перезагрузку, и «назад» из одного места не считается
- * дважды.
- */
+/** Глубина переходов сохраняется в history.state для восстановления после перезагрузки и возврата назад. */
 export function stepsNow() {
   return (history.state && history.state.steps) || 0;
 }
 
-/**
- * Адрес — после «#»: «settings», «teachers/<id>», «pick/self». Кнопка «назад»
- * браузера и жест назад на телефоне работают без своего кода.
- */
+/** Маршруты вида #settings и #teachers/<id> поддерживают кнопку и жест «Назад» браузера. */
 export function parseRoute() {
   var hash = decodeURIComponentSafe(location.hash.replace(/^#\/?/, ''));
   var parts = hash.split('/');
@@ -38,8 +31,8 @@ export function parseRoute() {
   }
   if (isSection(head)) return { screen: 'main', kind: head, id: null };
   if (head === 'teachers' || head === 'groups') {
-    // Id строит служба из названия: латиница, цифры, дефис. Прочее из адреса
-    // в запрос не пускать: «..%2F» nginx раскодирует в чужой путь.
+    // Служба использует в id только латиницу, цифры и дефис.
+    // Проверка исключает разделители пути после декодирования адреса.
     var id = parts.slice(1).join('/');
     return { screen: 'main', kind: head, id: /^[a-z0-9-]+$/.test(id) ? id : null };
   }
@@ -53,8 +46,7 @@ function decodeURIComponentSafe(text) {
 function setPath(path, replace) {
   var hash = path ? '#' + path : '';
   var url = location.pathname + location.search + hash;
-  // Присланный адрес едет вместе с экраном выбора (приветствие → выбор, свой
-  // → чужой режим), и только с ним: после выбора он уже открыт.
+  // Исходная ссылка нужна в истории только до завершения выбора.
   var pending = /^pick/.test(path || '') && history.state ? history.state.pending : undefined;
   if (replace) history.replaceState({ steps: stepsNow(), pending: pending }, '', url);
   else history.pushState({ steps: stepsNow() + 1 }, '', url);
@@ -72,18 +64,15 @@ export function openTab(path) {
   go(path);
 }
 
-/** Шаг назад по истории сайта; дальше первого — на своё расписание. */
+/** В начале истории сайта кнопка «Назад» открывает своё расписание. */
 export function back() {
   if (stepsNow() > 0) history.back();
   else go('', true);
 }
 
-/**
- * На главный экран, свернув пройденное: «назад» оттуда — вон с сайта. Был
- * присланный адрес — к нему.
- */
+/** Возврат к первой записи сайта в истории. После выбора вместо главного экрана может открыться исходная ссылка. */
 export function home() {
-  // Присланный адрес лежит в записи истории экрана выбора — и после перезагрузки.
+  // Запись истории хранит исходную ссылку и после перезагрузки.
   pendingRoute = (history.state && history.state.pending) || pendingRoute;
   var steps = stepsNow();
   if (steps > 0) {
@@ -99,17 +88,16 @@ export function home() {
 export function onRoute() {
   var route = parseRoute();
   var chosen = repo.chosen();
-  // Приветствие — один раз; без выбора — сразу к выбору.
+  // При первом открытии нужно указать группу или преподавателя.
   if (!chosen && route.screen !== 'pick') {
-    // Ссылку на чужое расписание или вкладку из чата не терять: откроется после выбора.
+    // Переход по ссылке из чата откладывается до выбора.
     var pending = route.kind && route.id ? route.kind + '/' + route.id
       : isSection(route.kind) ? route.kind
         : (history.state && history.state.pending) || null;
     route = { screen: 'pick', mode: 'group' };
     history.replaceState({ steps: stepsNow(), pending: pending }, '', location.pathname + location.search + '#pick');
   }
-  // Больше шести групп не выбрать: иначе жест «вперёд» открыл бы «7-я
-  // группа», где нажатие молча ничего не добавит.
+  // Действие «Вперёд» может вернуть к выбору дополнительной группы, когда лимит уже исчерпан.
   if (route.screen === 'pick' && route.mode === 'extra' &&
       (repo.isTeacher() || repo.extras().length >= MAX_GROUPS - 1)) {
     route = { screen: 'settings' };
@@ -128,9 +116,7 @@ export function onRoute() {
     state.openedTop[oldRoute.kind + '/' + oldRoute.id] = topDay();
   }
   app.route = route;
-  // Глубже — справа, назад — слева. Внутри главного экрана шапка и вкладки
-  // стоят на месте, едет только содержимое: иначе смена вкладки выглядела бы
-  // как перезагрузка страницы.
+  // На главном экране перемещается только содержимое. Направление задаёт порядок вкладок или глубина перехода.
   var depth = depthOf(route);
   var oldTab = nav.depth == null ? null : tabOf(oldRoute);
   var newTab = tabOf(route);
@@ -142,7 +128,7 @@ export function onRoute() {
     nav.cls = nav.depth == null || depth === nav.depth ? 'enter-fade'
       : depth > nav.depth ? 'enter-forward' : 'enter-back';
   }
-  // Дни всплывают после выбора группы; при переходах внутри экрана хватает сдвига.
+  // Анимация появления дней нужна при первом переходе к расписанию.
   nav.appear = nav.depth != null && nav.depth < 2 && depth >= 2;
   nav.depth = depth;
   if (isOwn && !wasOwn && !state.wanted) {
@@ -151,19 +137,19 @@ export function onRoute() {
   } else if (route.id && enteredList) {
     state.wanted = OPENING;
   }
-  // Возврат на вкладку — к пролистанному дню открытого на ней.
+  // При возврате на вкладку восстанавливается ранее видимый день.
   if (route.id && enteredList && state.restoreTop) state.wanted = state.restoreTop;
   if (route.id) {
     state.restoreTop = null;
     loadOther(route.kind, route.id);
   }
-  // Приветствие уже запросило списки. При перевыборе нужен свежий список.
+  // После первого выбора повторное открытие списка требует свежих данных.
   if (routeNeedsLists(route)) loadLists(route.screen === 'pick' && !!chosen);
   closeDialog();
   render(true);
 }
 
-/** Вкладка главного экрана, где этот адрес; null — не главный экран. */
+/** Активная вкладка главного экрана или null для остальных экранов. */
 function tabOf(route) {
   if (route.screen !== 'main') return null;
   if (repo.isTeacher()) return route.kind === 'groups' ? 'students' : 'teachers';

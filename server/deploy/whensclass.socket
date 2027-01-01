@@ -1,11 +1,10 @@
-# Сокет держит systemd. На перезапуске службы запросы ждут в очереди.
+# systemd сохраняет очередь запросов на время перезапуска службы.
 [Unit]
 Description=WhensClass API socket
 
 [Socket]
 ListenStream=/run/whensclass/api.sock
-# Подключиться может только группа whensclass — в ней пользователь nginx.
-# Каталог при этом открыт (0755): закрыт сам сокет, а не путь к нему.
+# Пользователь nginx входит в группу whensclass. Права доступа заданы на самом сокете.
 SocketUser=whensclass
 SocketGroup=whensclass
 SocketMode=0660

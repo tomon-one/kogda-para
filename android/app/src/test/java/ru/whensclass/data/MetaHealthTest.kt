@@ -4,7 +4,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Непрочитанные дни одной-двух групп — не общий сбой: в ответе `refresh`. */
+/** Поле `refresh` отличает общий сбой от ошибки чтения отдельных дней. */
 class MetaHealthTest {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -16,7 +16,7 @@ class MetaHealthTest {
         assertEquals("ok", unread.health)
         val down = json.decodeFromString<MetaDto>("""{"gen":"G","status":"stale","refresh":"stale"}""")
         assertEquals("stale", down.health)
-        // Сервер до этих полей.
+        // В старых ответах без `refresh` используется `status`.
         assertEquals("stale", json.decodeFromString<MetaDto>("""{"gen":"G","status":"stale"}""").health)
     }
 

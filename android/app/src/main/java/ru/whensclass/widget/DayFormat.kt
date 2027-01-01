@@ -20,9 +20,8 @@ private val DAY_FORMAT = DateTimeFormatter.ofPattern("d MMMM, EEEE", RU)
 private val SHORT_DAY = DateTimeFormatter.ofPattern("d MMMM", RU)
 
 /**
- * Пояс колледжа. Сетка звонков и дни листа — по Новосибирску, сравнивать их надо с тамошним
- * «сейчас», а не с часами телефона (у студента онлайн-пары в другом поясе). Моменты вроде
- * «проверено в 17:00» — по часам телефона.
+ * Даты занятий и звонки рассчитываем по времени Новосибирска независимо от часового пояса телефона.
+ * Время последней проверки показываем по местным часам.
  */
 val COLLEGE_ZONE: ZoneId = ZoneId.of("Asia/Novosibirsk")
 
@@ -53,10 +52,7 @@ internal fun refreshDue(
         ms - last >= 5 * 60_000L
 }
 
-/**
- * Ближайший момент, когда содержимое меняется само: звонок сегодня позже `now` или полночь с минутой.
- * Полночь — ближайшие 00:01, а не завтрашние: иначе будильник из первой минуты суток перешагнул бы их.
- */
+/** Следующий звонок или ближайшие 00:01. В первую минуту суток это ещё сегодняшние 00:01. */
 fun nextTick(bells: Map<String, List<String>>, now: LocalDateTime): LocalDateTime {
     val midnight = now.toLocalDate().atTime(LocalTime.of(0, 1))
         .let { if (it.isAfter(now)) it else it.plusDays(1) }
@@ -68,10 +64,7 @@ fun nextTick(bells: Map<String, List<String>>, now: LocalDateTime): LocalDateTim
     return listOfNotNull(bell, midnight).min()
 }
 
-/**
- * «сегодня», «завтра» или «вчера»; иначе null. Одно правило на заголовок дня, виджет и чипы
- * кабинетов: считавшие сами расходились с подсветкой в первые минуты после полуночи.
- */
+/** Общее правило для дат на экране и в виджетах, чтобы подписи совпадали сразу после полуночи. */
 fun dayPrefix(day: LocalDate, today: LocalDate = collegeToday()): String? = when (day) {
     today -> "сегодня"
     today.plusDays(1) -> "завтра"
@@ -93,7 +86,7 @@ fun formatWeekDay(day: LocalDate): String =
 /** Заголовок недельного виджета: «Неделя 7–12 сент.». Месяц пишем один раз, если неделя его не пересекает. */
 fun formatWeekRange(from: LocalDate, to: LocalDate): String {
     val month = DateTimeFormatter.ofPattern("MMM", RU)
-    // В субботу и в последний день листа виден один день: «12–12 сент.» читается как опечатка.
+    // Если остался один день, не повторяем дату в заголовке.
     if (from == to) return "Неделя, ${from.dayOfMonth} ${from.format(month)}"
     return if (from.month == to.month) {
         "Неделя ${from.dayOfMonth}–${to.dayOfMonth} ${to.format(month)}"
@@ -116,10 +109,7 @@ fun formatDayTitle(day: LocalDate, today: LocalDate = collegeToday()): String {
     return if (prefix != null) "$prefix, $date" else date
 }
 
-/**
- * «Проверено», а не «обновлено»: время ставится при каждой удачной проверке, а «обновлено» над
- * плашкой сбоя обманывало бы.
- */
+/** Время проверки меняется и без правок расписания, поэтому используем подпись «Проверено». */
 fun formatFetchedAt(millis: Long): String =
     if (millis <= 0) "ещё не проверялось" else "проверено " + checkedAt(millis)
 
@@ -138,9 +128,8 @@ private fun checkedAt(millis: Long, bare: Boolean = false): String {
 }
 
 /**
- * Строка о службе под названием группы: читает ли она таблицу и когда читала. null — сказать
- * нечего (сервер не отвечает телефону или сборка не та), и тогда остаётся время проверки телефона.
- * Путать их нельзя: `checked` — часы службы, `fetchedAt` — телефона.
+ * `checked` показывает время чтения таблицы сервером. Если статус неизвестен,
+ * возвращаем null, чтобы экран показал время проверки с телефона (`fetchedAt`).
  */
 fun serviceLine(
     status: String,
@@ -172,8 +161,8 @@ fun sinceShort(iso: String, today: LocalDate = LocalDate.now()): String? {
 fun formatDayDate(day: LocalDate): String = day.format(DAY_DATE)
 
 /**
- * То же время, но коротко — для шапки виджета: «19:12», «вчера 21:40», «5 сен».
- * [nowMillis] виджеты передают из корня: вложенную шапку, читающую часы сама, Compose пропускает, и время замирает.
+ * Краткое время для шапки виджета. Передаём [nowMillis] из корня,
+ * иначе Compose может пропустить обновление шапки при неизменных параметрах.
  */
 fun formatFetchedShort(millis: Long, nowMillis: Long = System.currentTimeMillis()): String {
     if (millis <= 0) return "—"
@@ -195,8 +184,8 @@ fun parseTime(value: String?): LocalTime? =
     value?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
 
 /**
- * Номер пары, которая идёт в момент `now`, — по сетке звонков с сервера; пока сетка неизвестна, подсвечивать нечего.
- * Момент передаётся снаружи: Compose пропускает функции без изменившихся параметров, и внутренние часы стояли бы.
+ * Номер текущей пары по расписанию звонков. Передаём `now` явно, чтобы Compose
+ * обновлял подсветку даже при неизменном расписании.
  */
 fun currentLessonNumber(
     bells: Map<String, List<String>>,
@@ -234,10 +223,7 @@ fun distinctSubjects(
 ): List<String> =
     lessons.map { names.text(it).trim(' ', '.') }.distinctBy { it.lowercase() }
 
-/**
- * Тихая пометка календарного графика у дня с парами: «сессия», «каникулы», «практика».
- * У дня без пар её не надо: там график говорит сама строка дня, и метка повторила бы её.
- */
+/** В день с занятиями показываем отдельную календарную отметку. В пустом дне она уже есть в подписи. */
 internal fun stateNote(state: ru.whensclass.data.DayState?, hasLessons: Boolean): String? =
     if (hasLessons) state?.let { ru.whensclass.ui.stateWord(it) } else null
 
@@ -271,7 +257,7 @@ fun kindName(kind: String?): String? = when (kind?.trim()?.lowercase()) {
 fun onlineLabel(lesson: LessonDto): String =
     lesson.room?.trim()?.takeIf { it.isNotEmpty() }?.let { "онлайн · $it" } ?: "онлайн"
 
-/** Подпись аудитории: к голому номеру дописываем «каб.»; названия вроде «Спортзал Б.Хмельницкого 2» — как есть. */
+/** Добавляем «каб.» только к номеру. Названия вроде «Спортзал Б.Хмельницкого 2» оставляем как есть. */
 fun roomLabel(room: String?): String? {
     val text = room?.trim().orEmpty()
     if (text.isEmpty()) return null
@@ -279,11 +265,11 @@ fun roomLabel(room: String?): String? {
     return if (looksLikeNumber) "каб. $text" else text
 }
 
-/** «Нечаев Сергей Алексеевич» -> «Нечаев»: для строки, где место на исходе. Однофамильцев в колледже нет. */
+/** Для коротких строк оставляем только фамилию. */
 fun surnameOnly(fullName: String): String =
     fullName.trim().split(" ").firstOrNull()?.takeIf { it.isNotEmpty() } ?: fullName
 
-/** «Нечаев Сергей Алексеевич» -> «Нечаев С. А.»: иначе не влезает в строку. */
+/** Сокращаем имя и отчество до инициалов, чтобы ФИО поместилось в строку. */
 fun shortenName(fullName: String): String {
     val parts = fullName.trim().split(" ").filter { it.isNotEmpty() }
     if (parts.size < 2) return fullName
@@ -291,14 +277,14 @@ fun shortenName(fullName: String): String {
     return "${parts.first()} $initials"
 }
 
-/** «3 ч 5 мин» — там, где место дорого: подписи кнопок и виджеты. */
+/** Краткая длительность для кнопок и виджетов, например «3 ч 5 мин». */
 fun formatDurationShort(minutes: Int): String = when {
     minutes < 60 -> "$minutes мин"
     minutes % 60 == 0 -> "${minutes / 60} ч"
     else -> "${minutes / 60} ч ${minutes % 60} мин"
 }
 
-/** «20 минут», «час», «3 часа 5 минут» — там, где место есть: уведомления. */
+/** Длительность для уведомлений, например «20 минут», «час» или «3 часа 5 минут». */
 fun formatDurationLong(minutes: Int): String {
     val hours = minutes / 60
     val rest = minutes % 60
@@ -323,7 +309,7 @@ fun plural(n: Int, one: String, few: String, many: String): String {
     return "$n $word"
 }
 
-/** «11 сентября, 11:00 — уже 2 дня»: с какого момента сервер лежит. Время приходит в UTC, показываем по телефону. */
+/** Начало и длительность сбоя. Время из UTC переводим в часовой пояс телефона. */
 fun formatSince(iso: String, now: Instant = Instant.now()): String {
     val since = runCatching { Instant.parse(iso) }.getOrNull() ?: return iso
     val local = LocalDateTime.ofInstant(since, ZoneId.systemDefault())
@@ -337,7 +323,7 @@ fun formatSince(iso: String, now: Instant = Instant.now()): String {
     return "$when_ — уже $ago"
 }
 
-/** Начало сбоя без «уже N часов» — для уведомления: оно висит сутками. */
+/** Для уведомления используем только время начала сбоя, поскольку длительность быстро устаревает. */
 fun formatSinceMoment(iso: String): String {
     val since = runCatching { Instant.parse(iso) }.getOrNull() ?: return iso
     return LocalDateTime.ofInstant(since, ZoneId.systemDefault())
@@ -353,10 +339,7 @@ fun pairsCount(count: Int): String = plural(count, "пара", "пары", "па
 /** «ещё 2 пары» — о том, что не поместилось ниже списка, то есть впереди. */
 fun morePairs(count: Int): String = "ещё " + plural(count, "пара", "пары", "пар")
 
-/**
- * «Прошла 1 пара», «прошли 2 пары» — о том, что не поместилось выше списка; не «ещё», иначе обещало
- * бы пары впереди.
- */
+/** Для скрытых сверху занятий используем прошедшее время, чтобы отличить их от предстоящих. */
 fun passedPairs(count: Int): String {
     val verb = when {
         count % 100 in 11..14 -> "прошло"

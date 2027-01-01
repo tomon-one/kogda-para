@@ -1,5 +1,4 @@
-// Сервис-воркер сайта: что он показывает по пришедшему уведомлению. Запуск:
-// node --test web/tests
+// Проверки кэша воркера, показа уведомлений и переходов по ним.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -62,7 +61,7 @@ test('после отката открытая вкладка остаётся �
   }
 });
 
-/** Воркер с поддельным браузером: уведомления — в списке, окна — в другом. */
+/** Заглушка браузера хранит уведомления и окна в отдельных списках. */
 function worker(fetch, scope = SCOPE) {
   const shown = [];
   const opened = [];
@@ -98,7 +97,7 @@ function worker(fetch, scope = SCOPE) {
     handlers.notificationclick({ notification: n, waitUntil(p) { done = p; } });
     return done;
   }
-  /** Прошёл ли запрос через воркер: false — он ушёл в сеть мимо кэша. */
+  /** При false запрос уходит в сеть мимо кэша воркера. */
   function passesThrough(url) {
     let intercepted = false;
     handlers.fetch({
@@ -333,8 +332,8 @@ test('пропажа добавленной группы открывает ра
   assert.deepEqual(w.opened, [SCOPE]);
 });
 
-// Картинка дня — ответ службы со своим кэшем и ETag: воркер её не держит,
-// иначе день висел бы картинкой прежней сборки.
+// Изображение дня обновляется по ETag независимо от сборки сайта.
+// Кэш воркера помешал бы получить свежую версию.
 test('картинка дня идёт в сеть мимо кэша и не попадает в precache', () => {
   const files = JSON.parse(SOURCE.match(/var FILES = (\[[\s\S]*?\]);/)[1].replace(/'/g, '"').replace(/,\s*\]/, ']'));
   assert.ok(files.every((f) => f.indexOf('day-image') < 0), 'в FILES только файлы сайта');

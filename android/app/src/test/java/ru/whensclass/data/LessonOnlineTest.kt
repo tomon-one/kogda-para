@@ -4,11 +4,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Онлайн ли пара — по признаку `o`, а без него по ссылке без аудитории.
- * «Преподаватель на онлайн, студенты в кабинете 269»: у пары и ссылка, и
- * кабинет, а студентам — в кабинет.
- */
+/** При отсутствии `o` ссылка указывает на онлайн-пару только при пустой аудитории. */
 class LessonOnlineTest {
 
     private fun lesson(online: Int = 0, url: String? = null, room: String? = null) =

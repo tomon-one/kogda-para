@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Сайт на этой машине — для разработки.
+"""Локальный сервер для разработки сайта.
 
-Отдаёт web/ на / и на /tested/ (как nginx на сервере), а /v2/ пересылает
-службе: по умолчанию боевой, --api http://127.0.0.1:8081 — локальной.
-Из web/ сервис-воркер не ставится: страница видит «__BUILD__» и не
-регистрирует его, чтобы правки были видны сразу; из сборки с номером (--root)
-— ставится, как на сервере.
+Отдаёт web/ по адресам / и /tested/. Запросы к API по умолчанию идут на
+рабочий сервер. Для локальной службы укажите --api http://127.0.0.1:8081.
+В исходниках с меткой __BUILD__ сервис-воркер отключён, чтобы изменения были
+видны сразу. Для его проверки передайте каталог готовой сборки через --root.
 
     python3 tools/web_dev.py [--port 8090] [--api https://api.kogda-para-nsk.ru]
 """
@@ -30,8 +29,7 @@ TYPES = {
     ".json": "application/json",
 }
 PASS_HEADERS = ("ETag", "Cache-Control", "Content-Type")
-# Та же политика, что ставит nginx (server/deploy/whensclass.conf): нарушение
-# видно здесь, а не на боевом.
+# Локальный прокси позволяет проверять ограничения CSP без обращений браузера к другому домену.
 CSP = ("default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; "
        "frame-ancestors 'none'")
 
@@ -46,7 +44,7 @@ def make_handler(api: str, web: pathlib.Path):
                 self.proxy()
                 return
             if path.startswith("/download/"):
-                # Сборки здесь нет — за ней на сервер.
+                # APK доступен на сервере сайта.
                 self.send_response(302)
                 self.send_header("Location", site + path)
                 self.end_headers()
@@ -105,7 +103,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--port", type=int, default=8090)
     parser.add_argument("--api", default=API)
-    # Каталог со сборкой, как её собирает выкладка, — проверить сервис-воркер.
+    # Готовая сборка с номером версии нужна для проверки сервис-воркера.
     parser.add_argument("--root", type=pathlib.Path, default=WEB)
     args = parser.parse_args()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(args.api.rstrip("/"), args.root.resolve()))

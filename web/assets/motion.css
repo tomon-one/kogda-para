@@ -1,13 +1,5 @@
-/*
-  Движение. Переходы и появления — внутри no-preference: у кого в системе
-  «уменьшить движение», экраны просто сменяются; крутилки загрузки остаются —
-  они не украшение, а знак «идёт работа». Экран перестраивается целиком,
-  поэтому въезд, начатый до перестройки, продолжается с того же места: сдвиг
-  --shift ставит страница (render.js).
-
-  Файл подключается последним, после screens.css; в конце — страница 404 и
-  код в «Поделиться».
-*/
+/* При ограничении движения отключены переходы между экранами, но остаётся индикатор загрузки.
+   После перерисовки render.js восстанавливает фазу перехода через --shift. */
 @media (prefers-reduced-motion: no-preference) {
   ::view-transition-old(root) {
     animation: none;
@@ -18,8 +10,7 @@
     mix-blend-mode: normal;
   }
   .theme-check { transition: opacity 0.18s; }
-  /* Аудитории: выбранная кнопка дня и пары перекрашивается плавно, а кабинеты
-     выбранной пары въезжают — видно, что список сменился. */
+  /* В «Аудиториях» анимация показывает, что после выбора дня или пары список изменился. */
   .chip-enter {
     animation: chip-enter 0.22s ease-out both;
     animation-delay: var(--shift, 0ms);
@@ -31,11 +22,9 @@
 
   .switch { transition: background 0.15s; }
 
-  /* Полоска дней: выделение перетекает с дня на день. Цвет подписи меняется
-     сразу, как в приложении: под плашкой это не видно, а переход цвета считался
-     на основном потоке и вдвое резал частоту кадров при листании на телефоне. */
+  /* Цвет подписи меняется сразу. Его анимация нагружает основной поток при прокрутке. */
   .week-pill { transition: transform 0.36s var(--ease), opacity 0.2s; }
-  /* Смена недели: ряд дней уезжает в сторону листания (--dir ставит week.js). */
+  /* Направление смены недели задаёт week.js через --dir. */
   .week-enter { animation: week-enter 0.3s var(--ease) both; }
   .week-leave { animation: week-leave 0.3s var(--ease) both; }
   .switch::after { transition: transform 0.15s; }
@@ -67,8 +56,7 @@
     animation-delay: var(--shift, 0ms);
   }
 
-  /* Внутри главного экрана: шапка стоит, содержимое едет, полоска вкладки
-     переезжает от прежней к новой. */
+  /* При смене вкладки движутся содержимое и подчёркивание. Шапка остаётся на месте. */
   .screen.tab-right > .content,
   .screen.content-forward > .content {
     animation: enter-forward 0.26s var(--ease) both;
@@ -99,7 +87,7 @@
     animation-delay: var(--shift, 0ms);
   }
 
-  /* Дни всплывают по очереди — когда расписание только появилось. */
+  /* При первом показе расписания дни появляются по очереди. */
   .days.appear > * {
     animation: rise 0.34s var(--ease) both;
     animation-delay: calc(var(--i, 0) * 45ms + var(--shift, 0ms));
@@ -129,10 +117,8 @@
     animation-delay: var(--shift, 0ms);
   }
 
-  /* Дышит медленно и мягко у краёв (NowDot в приложении): резкое
-     мигание отвлекает. Только прозрачностью: сжатие шестипиксельной точки
-     дёргается по пикселям. Свой слой — мигание идёт мимо основного потока
-     страницы. Фаза — от часов страницы (--pulse-shift, ui/days.js). */
+  /* У точки размером 6 px при масштабировании заметны скачки на целый пиксель.
+     Плавно меняется только прозрачность. Фазу задаёт ui/days.js через --pulse-shift. */
   .now-label::before {
     animation: pulse 2.4s cubic-bezier(0.37, 0, 0.63, 1) infinite;
     animation-delay: var(--pulse-shift, 0ms);
@@ -146,7 +132,7 @@
   .overlay.closing { animation: fade-out 0.14s ease-in both; }
   .dialog { animation: dialog-in 0.24s var(--ease) both; }
 
-  /* Нажатие: кнопка чуть проседает, строка — только подсветкой. */
+  /* При нажатии кнопки уменьшаются, а строки только подсвечиваются. */
   .action, .text-button, .icon-button, .primary-button, .link-button, .segment, .pin-star, .tile,
   .list-row, .role-row, .pin-open, .tab, .text-link {
     transition: background-color 0.15s, opacity 0.15s, transform 0.12s;

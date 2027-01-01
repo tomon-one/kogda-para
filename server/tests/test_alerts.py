@@ -1,4 +1,4 @@
-"""Тревога владельцу: уходит в ntfy, не повторяется, знает, когда починилось."""
+"""Отправка уведомлений в ntfy, подавление повторов и сообщения о восстановлении."""
 
 import datetime as dt
 import json
@@ -68,9 +68,7 @@ def test_same_kind_is_quiet_for_six_hours(sent):
 
 
 def test_event_alert_that_did_not_go_is_sent_again(monkeypatch, sent):
-    """Тревогу о событии считают разностью снимков, следующий заход её сам не
-    повторит: не принял ntfy — `resend` шлёт снова, пока не уйдёт; устаревшую
-    за шесть часов бросает."""
+    """Событие видно только при сравнении двух снимков. При сбое ntfy повторная отправка возможна в течение шести часов."""
     down = {"on": True}
 
     class Flaky(alerts.httpx.Client):
@@ -159,7 +157,7 @@ def test_network_blip_is_silent_until_half_an_hour(tmp_path, sent, fixture_csv):
     refresher._fail("таблица не прочиталась: ReadTimeout", kind="fetch",
                     public="таблица не прочиталась: ReadTimeout")
     assert len(sent.bodies) == 1
-    # Починилось без тревоги — и «починилось» не шлём; с тревогой — шлём.
+    # Об успешном восстановлении сообщаем, только если отправляли предупреждение.
     refresher._recovered()
     assert len(sent.bodies) == 2
 

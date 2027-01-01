@@ -42,16 +42,14 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
-// То, что приложение делает с телефоном помимо экранов: разрешение на уведомления и значки
-// системной полосы.
+// Системные настройки окна и разрешение на уведомления.
 
 /** Разрешение на уведомления спрашиваем сами: с Android 13 оно не выдаётся по умолчанию. */
 @Composable
 internal fun AskNotificationPermission(granted: Boolean) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    // Один раз, а не на каждое пересоздание экрана (поворот). Отказ ничего не ломает — в настройках
-    // останется подсказка.
+    // Не повторяем запрос при повороте экрана. После отказа в настройках остаётся подсказка.
     var asked by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (asked) return@LaunchedEffect
@@ -62,10 +60,7 @@ internal fun AskNotificationPermission(granted: Boolean) {
     }
 }
 
-/**
- * Тема внутри приложения, а значки системной полосы снаружи: без связки светлая тема при тёмной
- * системе даёт белые значки на белом.
- */
+/** Цвет системных значков должен контрастировать с темой приложения, даже если тема системы другая. */
 @Composable
 internal fun ApplyDarkTheme(dark: Boolean, scheme: androidx.compose.material3.ColorScheme) {
     val view = LocalView.current
@@ -122,8 +117,7 @@ internal fun AppTheme(theme: ThemeChoice, glass: Boolean, content: @Composable (
                 modifier = Modifier.fillMaxSize().drawWithCache {
                     val level = glassAmount.value
                     if (level == 1f && backdrop == glassBase(dark) && size.minDimension >= 6f) {
-                        // Свет неподвижен. Для плавных градиентов достаточно одной точки на шесть
-                        // пикселей по каждой оси. Текст и карточки остаются в полном разрешении.
+                        // Разрешение градиента уменьшаем в шесть раз по каждой оси. Текст и карточки рисуем в полном размере.
                         val small = (size / 6f).roundToIntSize()
                         val light = ImageBitmap(small.width, small.height, hasAlpha = false)
                         CanvasDrawScope().draw(this, layoutDirection, Canvas(light), small.toSize()) { glowBackdrop(dark) }
@@ -149,8 +143,7 @@ internal fun AppTheme(theme: ThemeChoice, glass: Boolean, content: @Composable (
 internal fun ScreenTransition(current: Screen, content: @Composable (Screen) -> Unit) {
     val screenStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
-    // Экраны сменяются со сдвигом (вглубь — справа налево, назад — наоборот): резкая
-    // подмена читается как подвисание.
+    // Направление сдвига различает переход вперёд и возврат.
     AnimatedContent(
         targetState = current,
         transitionSpec = {

@@ -71,23 +71,16 @@ internal fun AnthemMark(lesson: LessonDto, start: String?) {
     }
 }
 
-/**
- * Ширина колонки времени: номер и начало пары; одна и со значками групп под ними: три номера в ряд
- * и «/1» влезают, длинное чужое название ужимается многоточием — название пары начинается в одном
- * месте.
- */
+/** Постоянная ширина колонки времени выравнивает названия пар независимо от меток групп. */
 private val TIME_COLUMN = 72.dp
 
-/** Уже этого (ширина экрана в dp, делённая на шрифт) — время над названием, а не сбоку. */
+/** При меньшей ширине с учётом масштаба шрифта время переносится над названием. */
 private const val STACK_BELOW_DP = 340
 
-/** Уже этого (ширина экрана в dp) компактный вид включается сам, без настройки. */
+/** Порог автоматического включения компактного вида в dp с учётом масштаба шрифта. */
 private const val COMPACT_BELOW_DP = 360f
 
-/**
- * Компактный вид: выбор человека сильнее ширины, а пока выбора нет, решает она — экран уже
- * [COMPACT_BELOW_DP] теснее всегда (как на сайте: `compactOn`).
- */
+/** Явный выбор имеет приоритет над автоматическим режимом по [COMPACT_BELOW_DP] (на сайте `compactOn`). */
 internal fun compactView(choice: Boolean?, widthDp: Float): Boolean =
     choice ?: (widthDp < COMPACT_BELOW_DP)
 
@@ -99,10 +92,7 @@ internal fun scaledWidth(): Float = with(LocalDensity.current) {
 @Composable
 internal fun compactView(choice: Boolean?): Boolean = compactView(choice, scaledWidth())
 
-/**
- * Строка пары. Колонка времени одной ширины на все строки, чтобы взгляд находил начало следующей; в
- * тесноте время уходит строкой над названием.
- */
+/** На узком экране время переносится над названием предмета. */
 @Composable
 internal fun LessonRow(
     lesson: LessonDto,
@@ -122,15 +112,13 @@ internal fun LessonRow(
     // Колонка растёт со шрифтом: время в sp, колонка в dp.
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val timeColumn = TIME_COLUMN * scale
-    // Тесно (крупный шрифт или масштаб) — время строкой над названием: сбоку названию остаётся
-    // мало, и длинные слова рвутся.
+    // При крупном шрифте оставляем названию предмета всю ширину строки.
     val stacked = scaledWidth() < STACK_BELOW_DP
     // Пара — плитка внутри карточки дня: видно, где кончается одна и начинается другая.
     val background = Modifier
         .padding(start = 6.dp, end = 6.dp, bottom = if (compact) 3.dp else 4.dp)
         .fillMaxWidth()
-        // Скруглённый фон без обрезки: обрезка по форме на каждом кадре утяжеляла листание, а
-        // содержимое за край плитки не выходит.
+        // Содержимое помещается внутри фона, поэтому при прокрутке можно обойтись без обрезки по контуру.
         .background(
             when {
                 isNow -> MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
@@ -170,20 +158,20 @@ internal fun LessonRow(
             )
 
             Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
-            // Тип занятия и аудитория — то, ради чего сюда заглядывают: сразу под названием.
+            // Тип занятия и аудитория сразу под названием предмета.
             val place: @Composable (Modifier) -> Unit = { placeModifier ->
                 if (lesson.isOnline) {
                     Place(onlineLabel(lesson).replaceFirstChar { it.uppercase() }, muted = past || foreign, modifier = placeModifier)
                 } else {
-                    // Ни кабинета, ни ссылки — так и говорим: пустая строка читается как «не загрузилось».
+                    // Если места и ссылки нет, поясняем это, чтобы строка не выглядела недогруженной.
                     val room = roomLabel(lesson.room)
                     Place(room ?: "Не указано", muted = room == null || past || foreign, modifier = placeModifier)
                 }
             }
 
-            // Подпись группы — вместо преподавателя: в своём расписании преподавателю важно, кому читается пара.
+            // В своём расписании преподаватель видит группы вместо своего имени.
             val who = lesson.groups?.let(::listOf) ?: lesson.teachers.map(::shortenName)
-            // Тип занятия — через точку после последней подписи: рядом с длинным местом он висел бы посреди его строк.
+            // Тип занятия ставим после последней подписи, чтобы не разрывать длинное название места.
             val kind = if (hasCredit) "Зачёт" else kindName(lesson.kind)
             val kindColor = MaterialTheme.colorScheme.error
             val line = (who.ifEmpty { if (kind == null) emptyList() else listOf("") }).mapIndexed { index, name ->
@@ -347,8 +335,7 @@ private fun Place(text: String, modifier: Modifier = Modifier, muted: Boolean = 
         color = if (muted) MaterialTheme.colorScheme.onSurfaceVariant
         else MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.SemiBold,
-        // Три строки: аудитория бывает и текстом — «Спортзал Б.Хмельницкого 2», «выездная, с
-        // 15.00». Многоточие — чтобы обрыв не читался самостоятельным названием.
+        // Текстовое описание места может занять три строки. Многоточие показывает, что название обрезано.
         maxLines = 3,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier,
@@ -357,7 +344,7 @@ private fun Place(text: String, modifier: Modifier = Modifier, muted: Boolean = 
 
 
 
-/** Вдох и выдох точки «идёт сейчас», как на сайте (motion.css, pulse). */
+/** Период пульсации индикатора текущей пары совпадает с pulse в motion.css. */
 private const val BREATH_MILLIS = 2400L
 
 @Composable
@@ -371,8 +358,8 @@ private fun NowDot() {
         Box(Modifier.size(6.dp).background(color, CircleShape))
         return
     }
-    // Около 15 кадров в секунду, а не 60: для дыхания хватает и бережёт батарею. Ждём кадра:
-    // приложение свёрнуто — точка стоит.
+    // Для экономии батареи ограничиваем частоту примерно до 15 кадров в секунду.
+    // Ожидание кадра приостанавливает анимацию в фоне.
     val breath = remember { mutableFloatStateOf(1f) }
     LaunchedEffect(Unit) {
         val start = withFrameMillis { it }
@@ -385,7 +372,7 @@ private fun NowDot() {
     Box(
         Modifier
             .size(6.dp)
-            // Значение читается при отрисовке слоя: дыхание не пересобирает строку.
+            // Читаем прозрачность при отрисовке слоя, чтобы анимация не вызывала рекомпозицию строки.
             .graphicsLayer { alpha = 0.35f + 0.65f * breath.floatValue }
             .background(color, CircleShape),
     )

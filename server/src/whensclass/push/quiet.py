@@ -1,6 +1,6 @@
-"""Тихие часы: ночью изменения не шлются, а копятся до утра.
+"""Ночные изменения расписания накапливаются до утра.
 
-Часть `Push`: `_held`, `_held_path` и `_lock` заводит его __init__.
+`Push.__init__` создаёт `_held`, `_held_path` и `_lock`.
 """
 
 from __future__ import annotations
@@ -18,22 +18,22 @@ log = logging.getLogger(__name__)
 
 
 def quiet_hours(now: dt.datetime) -> bool:
-    """С 22:00 до 7:00 по времени колледжа об изменениях не сообщаем — копим и
-    шлём утром одним (quietHours в Refresh.kt приложения)."""
+    """Тихие часы с 22:00 до 7:00 по времени колледжа (`quietHours` в Refresh.kt)."""
     return now.hour >= 22 or now.hour < 7
 
 
 def _by_day(lines: list[list[str]]) -> list[list[str]]:
-    """Строки ночи — по дням, как днём у change_lines: получатель оставляет
-    первые MAX_LINES, и сегодняшнее должно быть в начале. Внутри дня — порядок
-    прихода; лишнее уходит с дальних дней, а в дне — старое: «вернули» после
-    «отменили» важнее самой отмены."""
+    """Сортирует накопленные изменения по дням и времени поступления.
+
+    В пределах MAX_LINES приоритет у ближайших дней и последних изменений за день.
+    Восстановление пары важнее прежней отмены.
+    """
     order = sorted(range(len(lines)), key=lambda i: (lines[i][0], -i))[:changes.MAX_LINES]
     return [lines[i] for i in sorted(order, key=lambda i: (lines[i][0], i))]
 
 
 class Quiet:
-    """Придержанные на ночь изменения; методы `Push`."""
+    """Отложенные до утра изменения расписания."""
 
     def _load_held(self) -> dict[tuple[str, str], list[list[str]]]:
         try:
@@ -49,8 +49,7 @@ class Quiet:
             log.warning("придержанные изменения не записались: %s", exc)
 
     def _hold(self, lines_for: dict[tuple[str, str], list[list[str]]]) -> None:
-        """Ночь: строки — к придержанным. Повтор встаёт на последнее место, как в
-        приложении (mergeChanges)."""
+        """Повтор изменения переносится в конец очереди, как в `mergeChanges` приложения."""
         with self._lock:
             for key, lines in lines_for.items():
                 fresh = [list(x) for x in lines]
@@ -60,7 +59,7 @@ class Quiet:
         log.info("тихие часы: изменения придержаны до утра у %d субъектов", len(lines_for))
 
     def _release(self, today: dt.date) -> None:
-        """Утро: придержанное — одним уведомлением, без прошедших дней."""
+        """Утром отправляется одна сводка без изменений за прошедшие дни."""
         with self._lock:
             held, self._held = self._held, {}
             self._save_held()

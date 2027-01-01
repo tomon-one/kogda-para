@@ -57,10 +57,7 @@ import ru.whensclass.widget.formatDurationShort
 /** Быстрый выбор напоминания — две строки по пять. */
 internal val REMIND_QUICK = listOf(10, 15, 20, 30, 45, 60, 90, 120, 180, 240)
 
-/**
- * Границы своего времени: меньше десяти минут предупреждать поздно, дольше четырёх часов — уже не
- * про эту пару. Те же, что у службы для сайта.
- */
+/** Ограничения интервала напоминания совпадают с настройками сайта. */
 internal const val REMIND_MIN = 10
 internal const val REMIND_MAX = 240
 
@@ -73,10 +70,7 @@ internal fun tileLabel(minutes: Int): Pair<String, String> = when {
     else -> formatDurationShort(minutes) to ""
 }
 
-/**
- * Окно выбора: сверху крестик, ниже быстрый выбор плитками (нажатие сразу сохраняет и закрывает),
- * внизу своё время. Выбранная плитка залита красным; своё время — рамкой вокруг поля.
- */
+/** Готовый интервал сохраняется сразу после нажатия. Для своего значения есть отдельное поле. */
 @Composable
 internal fun ReminderDialog(current: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
     val quick = current in REMIND_QUICK
@@ -95,7 +89,7 @@ internal fun ReminderDialog(current: Int, onDismiss: () -> Unit, onPick: (Int) -
                 .widthIn(max = 420.dp)
                 .fillMaxWidth(),
         ) {
-            // Прокрутка — на низком экране (телефон боком) окно выше экрана.
+            // На низком экране содержимое диалога может не поместиться по высоте.
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
@@ -142,7 +136,7 @@ internal fun ReminderDialog(current: Int, onDismiss: () -> Unit, onPick: (Int) -
                             label = "Готово",
                             onClick = submit,
                             enabled = valid,
-                            // Уже строки настроек: полю нужно место под «Например, 47».
+                            // Ширина кнопки ограничена, чтобы в поле помещалась подсказка «Например, 47».
                             modifier = Modifier.width(96.dp),
                             top = 0.dp,
                             side = 8.dp,

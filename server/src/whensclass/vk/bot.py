@@ -1,12 +1,8 @@
-"""Бот ВКонтакте: Long Poll в отдельном потоке службы.
+"""Бот ВКонтакте с Long Poll в отдельном потоке.
 
-Отвечает на сообщения сообщества расписанием. Для уточнений временно
-хранит только список вариантов под ключом, вычисленным из id и случайного
-секрета процесса. Исходный id ВК не сохраняется.
-
-Токен сообщества лежит только в настройках (`settings.vk_token`): он уходит в
-параметры запросов VK, поэтому ни один URL и ни одно исключение не попадают в
-журнал целиком — только имя метода и код ошибки.
+Для уточнения выбора варианты временно хранятся по ключу из id и случайного
+секрета процесса. Исходный id не сохраняется. В журнал не должны попадать полные
+адреса запросов и тексты исключений, поскольку они могут содержать токен.
 """
 
 from __future__ import annotations
@@ -49,7 +45,7 @@ log = logging.getLogger(__name__)
 API_VERSION = "5.199"
 # Пауза ожидания событий в Long Poll, секунд.
 WAIT = 25
-# Пауза между обходами после сетевого сбоя: растёт, но не бесконечно.
+# После сетевого сбоя задержка между запросами растёт до BACKOFF_MAX.
 BACKOFF_START = 5.0
 BACKOFF_MAX = 30.0
 # «Слишком много запросов» — подождать секунду и повторить один раз.
@@ -68,11 +64,9 @@ def _valid_ts(value: object) -> bool:
 
 
 class VkError(Exception):
-    """Ошибка обращения к VK без адреса и токена в тексте.
+    """Ошибка VK без адреса запроса и токена.
 
-    `method` — имя метода («groups.getLongPollServer», «longPoll»,
-    «messages.send»), `code` — error_code VK (None у сетевых сбоев),
-    `message` — краткая причина без токена.
+    `method` содержит имя метода, `code` — error_code VK или None при сетевой ошибке.
     """
 
     def __init__(self, method: str, code: int | None, message: str, *, retryable: bool = False):
@@ -88,7 +82,7 @@ class VkError(Exception):
 
 
 class VkBot:
-    """Один Long Poll-обход за другим, пока не поставлен `stop`."""
+    """Выполняет запросы Long Poll до сигнала `stop`."""
 
     def __init__(
         self, store, stop: threading.Event | None = None, *,
@@ -136,12 +130,12 @@ class VkBot:
             except VkError as exc:
                 log.warning("бот ВК: %s", exc)
                 self._pause()
-            except Exception as exc:  # обход не должен уронить службу
+            except Exception as exc:  # Ошибка запроса не должна останавливать службу.
                 log.error("бот ВК: обход упал (%s)", type(exc).__name__)
                 self._pause()
 
     def _pause(self) -> None:
-        """Ждёт с растущей паузой; `stop` будит сразу."""
+        """Ждёт с увеличивающимся интервалом до следующего запроса или сигнала `stop`."""
         self.stop.wait(self._backoff)
         self._backoff = min(self._backoff * 2, BACKOFF_MAX)
 
@@ -186,7 +180,7 @@ class VkBot:
             response.raise_for_status()
             data = response.json()
         except (httpx.HTTPError, ValueError) as exc:
-            # Сеть или не-JSON: текст исключения может держать адрес — не в журнал.
+            # При ошибке сети или JSON текст исключения может содержать адрес запроса.
             raise VkError("longPoll", None, type(exc).__name__) from None
         if not isinstance(data, dict):
             raise VkError("longPoll", None, f"не-JSON ответ, статус {response.status_code}")
@@ -431,17 +425,15 @@ class VkBot:
 
     def _random_id(self) -> int:
         self._counter += 1
-        # VK ждёт random_id в пределах 32-битного знакового: больше — отказ.
+        # VK принимает random_id в диапазоне знакового 32-битного числа.
         return (int(time.time() * 1000) + self._counter) % (2**31)
 
     # --- HTTP -----------------------------------------------------------------
 
     def _call(self, method: str, params: dict) -> dict:
-        """Обращение к методу VK; ошибка — без адреса и токена.
+        """Вызывает метод VK и возвращает ошибку без адреса запроса и токена.
 
-        Токен добавляется сюда, а не в строку вызова: он не нужен вызывающему
-        и не должен мелькнуть в его коде. Тело, а не строка адреса — так токен
-        не попадает в адрес запроса.
+        Токен добавляется к телу POST только в момент отправки, чтобы он не попал в URL.
         """
         params = {**params, "access_token": self._token}
         try:

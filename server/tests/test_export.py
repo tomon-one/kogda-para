@@ -5,12 +5,8 @@ from whensclass.parser.export import collapse_export, parse_csv, read_csv
 
 
 def test_export_header_is_collapsed_like_gviz_did(fixture_csv):
-    """Сырой экспорт: шапка столбиком в три строки, выше — пустые строки с рамками.
-
-    Разбор построен на форме gviz — «Дисциплина Преподаватель БП-1126» одной
-    строкой. Адаптер собирает её сам и выбрасывает пустые строки; повторные
-    заголовки внутри листа не трогает: разбор читает их столбиком.
-    """
+    """Адаптер объединяет три строки основного заголовка CSV и убирает пустые строки над ним.
+    Повторные заголовки внутри листа парсер читает в исходном виде."""
     raw = read_csv(fixture_csv)
     assert raw[2][2] == "Дисциплина" and raw[3][2] == "Преподаватель"
     rows = collapse_export(raw, FIXTURE.min_groups)
@@ -50,8 +46,7 @@ def test_export_remembers_sheet_rows_of_days(fixture_csv):
 
 
 def test_link_leads_to_the_retyped_copy_of_a_week(fixture_csv):
-    """Неделя набрана заново внизу листа и читается оттуда — ссылка «открыть
-    таблицу» ведёт туда же, а не к прежней копии сверху."""
+    """Если выбрана нижняя копия недели, ссылка на ячейку должна вести именно к ней."""
     import csv
     import io
 

@@ -1,8 +1,4 @@
-"""Подписка на уведомления сайта: что прислал браузер и можно ли этому верить.
-
-Адрес подписки приходит от браузера, то есть от кого угодно, — здесь его
-проверяют, прежде чем служба пошлёт на него POST.
-"""
+"""Проверка адреса и параметров подписки браузера перед отправкой Web Push."""
 
 from __future__ import annotations
 
@@ -11,8 +7,8 @@ import urllib.parse
 from . import webpush
 from .digest import DIGEST_MAX, DIGEST_MIN
 
-# Службы рассылки браузеров: без списка служба слала бы POST на любой адрес,
-# который ей назовут, — в том числе во внутреннюю сеть машины.
+# Отправлять POST разрешено только службам рассылки из списка.
+# Иначе браузер мог бы указать произвольный адрес, включая адрес во внутренней сети.
 PUSH_HOSTS = (
     "fcm.googleapis.com",                   # Chrome, Яндекс Браузер, Samsung
     "updates.push.services.mozilla.com",    # Firefox
@@ -29,8 +25,8 @@ REMIND_MIN, REMIND_MAX = 10, 240
 def endpoint_allowed(endpoint: str) -> bool:
     if not isinstance(endpoint, str) or len(endpoint) > MAX_ENDPOINT:
         return False
-    # Только печатный ASCII без пробелов: urlsplit молча выкидывает \t и \n, а
-    # httpx на таком адресе бросает InvalidURL мимо журнала.
+    # Допустим только печатный ASCII без пробелов. urlsplit удаляет табуляцию
+    # и перевод строки, а httpx отклоняет тот же адрес с InvalidURL.
     if any(not 32 < ord(c) < 127 for c in endpoint):
         return False
     try:
@@ -49,7 +45,7 @@ class BadSubscription(ValueError):
 
 
 def parse_subscription(body: object) -> dict:
-    """Проверить тело POST /v1/push/subscribe и вернуть запись для хранения."""
+    """Проверяет данные подписки из POST-запроса и возвращает запись для хранения."""
     if not isinstance(body, dict):
         raise BadSubscription("ждали объект JSON")
     endpoint = body.get("endpoint")
@@ -108,7 +104,7 @@ def parse_subscription(body: object) -> dict:
 
 
 def parse_keys(body: object) -> dict:
-    """Новый адрес и ключи — для переноса подписки (POST /v1/push/move)."""
+    """Новый адрес и ключи браузера для переноса настроек подписки."""
     if not isinstance(body, dict) or not isinstance(body.get("old"), str):
         raise BadSubscription("нужны old, endpoint и keys")
     full = parse_subscription({**body, "kind": "group", "id": "-"})

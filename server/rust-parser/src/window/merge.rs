@@ -45,7 +45,7 @@ pub(super) fn merge(
     let theirs: Set<_> = next.dates.iter().copied().collect();
     let filled = busy(first);
     let additional = busy(&next);
-    // В пустой каркас переезжает весь день вместе со звонками и ссылкой на лист.
+    // Для пустого дня копируем и пары, и расписание звонков, и ссылку на исходный лист.
     let mut second: Set<_> = theirs
         .union(&additional)
         .copied()

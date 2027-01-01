@@ -1,10 +1,5 @@
-"""Ворота обновления: лист, похожий на поломку, не выходит наружу.
-
-Прочерк вместо имени преподавателя не должен замораживать снимок при status
-ok, а прочерк вместо имени группы — выглядеть сетевым сбоем. Сверка с прежним
-снимком — сдвиг, пропавшие группы, опустевший день — держит прежний снимок;
-рычаг accept-next пропускает законную правку один раз.
-"""
+"""Проверка нового листа перед публикацией. При сдвиге или потере данных сохраняется прежний снимок.
+Флаг accept-next разрешает разовый приём подтверждённого изменения."""
 
 import datetime as dt
 
@@ -48,8 +43,7 @@ def test_punctuation_teacher_does_not_freeze_snapshot(tmp_path, sheet, sent, fix
     r = Refresher(store, tmp_path)
     assert r.refresh(today=TODAY) is True
     name = a_teacher(fixture_csv)
-    # Через csv.writer, с кавычками: без них запятая режет ячейку, и «.» уезжает
-    # в соседнюю колонку, которую разбор не читает.
+    # csv.writer экранирует запятые, чтобы значение осталось в нужной ячейке.
     rows = read_csv(fixture_csv)
     i, j = next(
         (i, j) for i, row in enumerate(rows) for j, cell in enumerate(row) if name in cell
@@ -70,8 +64,7 @@ def test_dash_instead_of_group_name_is_format_not_network(tmp_path, sheet, sent,
     """Колонка без имени — пропуск блока с предупреждением, а не ValueError."""
     rows = read_csv(fixture_csv)
     names = next(i for i, r in enumerate(rows) if sum(c.strip() == "Преподаватель" for c in r) >= 3) + 1
-    # Колонка имени — та, где выше стоит «Преподаватель», а не первая непустая:
-    # первая непустая — «№», и тест прошёл бы впустую.
+    # Нужна колонка «Преподаватель». Первая непустая ячейка содержит «№».
     col = next(c for c, v in enumerate(rows[names - 1]) if v.strip() == "Преподаватель")
     known = {g.name for g in parse_csv(fixture_csv, "ф", FIXTURE).groups}
     assert rows[names][col].strip() in known, "портим именно имя группы"
@@ -95,8 +88,7 @@ def test_far_from_is_422_not_500(fixture_csv, monkeypatch):
     from whensclass.api import routes
     from whensclass.api.routes import router
 
-    # «Сегодня» — своё: с 09.09.2027 настоящее сделало бы from=2026-09-07
-    # далёким, и красный тест остановил бы выкладку.
+    # Фиксированная дата не даёт запросу выйти за допустимый диапазон с течением времени.
     monkeypatch.setattr(routes, "_today", lambda: dt.date(2026, 9, 8))
 
     class Store:
@@ -143,8 +135,7 @@ def _shift_one_day(text: str, column: int) -> str:
 def test_refresher_gates_keep_the_previous_snapshot(
     tmp_path, sheet, sent, fixture_csv, monkeypatch, gate
 ):
-    """Ворота — через заход, а не отдельными функциями: отказ, stale, тревога и
-    прежний снимок на месте."""
+    """При отказе проверяются сразу статус stale, уведомление и сохранность прежнего снимка."""
     store = SnapshotStore(tmp_path)
     r = Refresher(store, tmp_path)
     assert r.refresh(today=TODAY) is True
@@ -185,10 +176,8 @@ def _drop_two_groups(fixture_csv: str) -> str:
 def test_accept_next_lever_passes_a_sheet_rejected_against_previous(
     tmp_path, sheet, sent, fixture_csv
 ):
-    """Отказ по сверке с прежним снимком залипает, пока колледж держит правку.
-    Убрать snapshot.json не поможет: поднимется snapshot.prev.json. Рычаг
-    accept-next пропускает один лист без сверки и снимается; в тревоге сказано
-    о нём, в открытом err — нет."""
+    """Отказ действует и при восстановлении из snapshot.prev.json. Флаг accept-next снимается после одного приёма.
+    Инструкция по подтверждению доступна только в уведомлении владельца."""
     store = SnapshotStore(tmp_path)
     r = Refresher(store, tmp_path)
     assert r.refresh(today=TODAY) is True
@@ -207,9 +196,8 @@ def test_accept_next_lever_passes_a_sheet_rejected_against_previous(
 def test_college_editing_lever_says_wait_and_goes_away_with_the_fix(
     tmp_path, sheet, sent, fixture_csv
 ):
-    """Рычаг college-editing: пока лист отвергается, новым версиям — `editing`
-    вместо сбоя; прежним — `stale`. Лист снова принят — рычаг снят сам;
-    забытый (старше EDITING_TTL) стирается."""
+    """При college-editing новые клиенты получают editing, старые — stale.
+    Режим снимается после успешного обновления или истечения EDITING_TTL."""
     import os
 
     from whensclass.api.payloads import meta_payload
@@ -239,9 +227,7 @@ def test_college_editing_lever_says_wait_and_goes_away_with_the_fix(
 
 
 def test_group_drop_is_checked_on_the_next_week_sheet_too():
-    """Новый лист, впервые увиденный сразу первым, с прежним дат не делит, но
-    сверяется: соседняя неделя без трети групп — отказ; после каникул —
-    подозрение для тревоги."""
+    """Потеря трети групп на соседней неделе вызывает отказ даже без общих дат. После каникул достаточно предупреждения."""
     from whensclass.domain.models import ChangedAgainstPrevious, GroupRef, Snapshot
 
     groups = [GroupRef(name=f"Г-{i}", id=f"g-{i}", column=4 * i) for i in range(9)]
@@ -256,8 +242,7 @@ def test_group_drop_is_checked_on_the_next_week_sheet_too():
 
 
 def test_published_day_emptied_for_many_groups_is_rejected():
-    """Вырезанный или очищенный день проходит все пороги объёма — отказ, а не
-    «убрали N пару» всем подписчикам. Прошедшие дни не в счёт."""
+    """Удаление предстоящего дня должно остановить публикацию, даже если общий объём листа достаточен."""
     from whensclass.domain.models import ChangedAgainstPrevious, GroupRef, Lesson, Snapshot
 
     day, past = dt.date(2026, 9, 29), dt.date(2026, 9, 28)
@@ -275,8 +260,7 @@ def test_published_day_emptied_for_many_groups_is_rejected():
     gates._check_days_emptied(before, sheet(0, empty_past=30), day)
     with pytest.raises(ChangedAgainstPrevious, match="у 12 групп из 30 пропали все пары"):
         gates._check_days_emptied(before, sheet(12), day)
-    # День, который прежний снимок не прочитал, держался на парах до него:
-    # прочитался пустым — не «вырезан».
+    # Если раньше день не удалось прочитать, его сохранённые пары не подтверждают удаление.
     before.unread = {g.id: {day: True} for g in groups[:12]}
     gates._check_days_emptied(before, sheet(12), day)
     # Так же, когда такой день вырезан из листа вместе с датой.
@@ -292,9 +276,7 @@ def test_published_day_emptied_for_many_groups_is_rejected():
 
 
 def test_holiday_and_day_cleared_everywhere_are_not_a_cut_day():
-    """Праздник, опустевший даже у части групп, — колледж убирает пары, не
-    отказ. День, пустой у всех групп, — отказ, пока служба не скажет, что он
-    держится (`cleared_ok`); частичная очистка — отказ и с ним."""
+    """В праздник допускается частичная отмена. В учебный день cleared_ok разрешает только полную очистку."""
     from whensclass.domain.models import ChangedAgainstPrevious, GroupRef, Lesson, Snapshot
 
     holiday, workday = dt.date(2026, 11, 4), dt.date(2026, 11, 5)
@@ -390,8 +372,7 @@ def test_published_retyped_day_needs_independent_positive_matches(case):
 
 
 def test_cleared_today_is_refused_and_a_week_of_days_waits_one_hour():
-    """Сегодняшний день `cleared_ok` не спрашивают: ошибка здесь — пустой день
-    без плашки. Будущие спрашивают все разом, отказ — по первому."""
+    """Для сегодняшнего дня cleared_ok не применяется. Будущие даты проверяются вместе до сообщения о первой ошибке."""
     from whensclass.domain.models import ChangedAgainstPrevious, GroupRef, Lesson, Snapshot
 
     today = dt.date(2026, 11, 5)
@@ -451,9 +432,7 @@ def test_day_cleared_everywhere_is_accepted_after_an_hour_and_the_count_restarts
 
 
 def test_day_cut_out_with_its_date_is_rejected_but_a_cut_tail_is_not():
-    """Строки дня вырезаны вместе с датой: дня нет в листе, и пересечение
-    дат его не видит. Внутри листа — отказ; хвост, перенесённый в новый
-    лист, — законно."""
+    """Удаление даты внутри листа вызывает отказ. Перенос последних дат на другой лист допустим."""
     from whensclass.domain.models import ChangedAgainstPrevious, GroupRef, Lesson, Snapshot
 
     days = [dt.date(2026, 9, 28) + dt.timedelta(days=i) for i in range(3)]
@@ -473,9 +452,7 @@ def test_day_cut_out_with_its_date_is_rejected_but_a_cut_tail_is_not():
 
 
 def test_dropped_next_sheet_over_an_empty_date_frame_is_not_a_cut_day():
-    """Текущий лист несёт пустой каркас дат следующего, пары этих дней — из
-    следующего. Следующий выпал из окна (недописан или с ошибкой) — его дни
-    не «вырезаны», и заход не отвергается."""
+    """Если второй лист недоступен, пустые даты в первом не означают, что занятия удалены."""
     from whensclass.domain.models import ChangedAgainstPrevious, GroupRef, Lesson, Snapshot
 
     today, later = dt.date(2026, 10, 2), dt.date(2026, 10, 5)
@@ -520,9 +497,7 @@ def test_forgotten_accept_next_lever_is_not_taken(tmp_path, sheet, sent, fixture
 
 
 def test_group_that_lost_all_future_lessons_is_reported_not_rejected():
-    """Одну группу стёрли до конца листа (так 15.10 с 01-26.РКИ.ОФ.9): лист
-    принимается, а владельцу — какая группа и с какого дня. Конец недели, уже
-    прошедшие дни и непрочитанные — не в счёт."""
+    """Если у одной группы пропали все будущие занятия, лист принимается с предупреждением о группе и дате."""
     from whensclass.domain.models import GroupRef, Lesson, Snapshot
 
     today = dt.date(2026, 10, 15)

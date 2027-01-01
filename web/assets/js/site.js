@@ -1,4 +1,4 @@
-// Вокруг расписания: тема, окно тестового режима, счёт открытий, сервис-воркер.
+// Тема сайта, предупреждение о тестовом режиме, счётчик открытий и сервис-воркер.
 
 import * as store from './store.js';
 import { collegeNow, viceActive } from './time.js';
@@ -23,8 +23,7 @@ export function applyTheme() {
   var glassSwitch = document.querySelector('[data-key="theme-glass"]');
   if (viceSwitch) viceSwitch.checked = vice;
   if (glassSwitch) glassSwitch.checked = glass;
-  // Полоса браузера и строка состояния — в цвет выбранной темы, а не системной:
-  // у двух тегов свои media, при ручной теме оба — её.
+  // При ручном выборе темы оба тега theme-color должны задавать один цвет независимо от системной темы.
   var metas = document.querySelectorAll('meta[name="theme-color"]');
   for (var i = 0; i < metas.length; i++) {
     var own = /dark/.test(metas[i].getAttribute('media') || '') ? 'dark' : 'light';
@@ -47,13 +46,13 @@ export function changeTheme() {
   transition.finished.then(finish, finish);
 }
 
-/** Компактный вид: включает сам на экране уже 360 px, выбор человека — сильнее. */
+/** На экранах уже 360 px компактный вид включён по умолчанию. Настройка пользователя имеет приоритет. */
 export function compactView() {
   var narrow = window.matchMedia ? window.matchMedia('(max-width: 359px)').matches : false;
   return compactOn(store.get('compact'), narrow);
 }
 
-/** Класс на html — его читают правила days.css. */
+/** Правила days.css определяют компактный режим по классу на html. */
 export function applyCompact() {
   document.documentElement.classList.toggle('compact', compactView());
 }
@@ -75,9 +74,8 @@ export function testNotice() {
 }
 
 /**
- * Счёт — только настоящее открытие: переход на страницу, а не перезагрузка и
- * не возврат «назад». Считается по виду перехода, а не раз за сеанс: вкладку
- * держат открытой месяцами — возвращение к ней считает countReturn.
+ * Перезагрузка и переход по истории не увеличивают счётчик открытий.
+ * Возврат к уже открытой вкладке учитывается отдельно через countReturn.
  */
 export function countOpen() {
   var type = 'navigate';
@@ -85,12 +83,12 @@ export function countOpen() {
     var entry = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
     if (entry) type = entry.type;
     else if (performance.navigation) type = ['navigate', 'reload', 'back_forward'][performance.navigation.type] || 'navigate';
-  } catch (e) { /* старый браузер — считать */ }
+  } catch (e) { /* без типа перехода считаем открытием */ }
   if (type !== 'navigate') return;
   countReturn();
 }
 
-/** Вкладка снова на экране — тоже ответ вместо таблицы. */
+/** Возврат на вкладку тоже учитывается как открытие. */
 export function countReturn() {
   var tally = app.tally();
   store.set('tally', { opens: tally.opens + 1, since: tally.since || Date.now() });
@@ -103,29 +101,24 @@ export function checkWorkerUpdate() {
   if (!('serviceWorker' in navigator) || Date.now() - workerCheckedAt < 30 * 60 * 1000) return;
   workerCheckedAt = Date.now();
   ownRegistration().then(function (registration) {
-    if (registration) registration.update().then(null, function () { /* без сети — в другой раз */ });
-  }, function () { /* нет — и не надо */ });
+    if (registration) registration.update().then(null, function () { /* повтор при следующей проверке */ });
+  }, function () { /* пропускаем проверку обновления */ });
 }
 
 export function registerWorker() {
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
-  // В разработке кэш мешает: воркер, оставшийся от проверки сборки на том же
-  // адресе, снять.
+  // При разработке воркер предыдущей сборки может подменить локальные файлы кэшированными.
   if (build() === 'разработка') {
     ownRegistration().then(function (registration) {
       if (registration) return registration.unregister();
-    }).catch(function () { /* нет — и не надо */ });
+    }).catch(function () { /* локальный запуск возможен и без отмены регистрации */ });
     return;
   }
-  // Сменился воркер при уже работавшем — вышла новая сборка; первый — нет.
-  // Только свой: /tested/ до установки своего воркера обслуживает воркер
-  // основного сайта, и его смена на свой — первый воркер, а не новая сборка.
+  // На /tested/ первый собственный воркер может заменить корневой. Обновлением считается смена воркера того же канала.
   var controller = navigator.serviceWorker.controller;
   var hadController = !!controller && controller.scriptURL === new URL('sw.js', location.href).href;
-  // Первое открытие после выкладки отдаёт прежняя сборка из кэша, а новая
-  // встаёт за ним через секунды. Пока страницу не трогали — показать новую
-  // сразу: иначе она дойдёт только при следующем открытии, а при быстрой
-  // перезагрузке — и не при нём.
+  // При первом открытии после публикации в кэше может быть предыдущая сборка.
+  // Автоперезагрузка допустима только до взаимодействия со страницей и при отсутствии диалогов.
   var touched = false;
   ['pointerdown', 'keydown', 'wheel'].forEach(function (type) {
     window.addEventListener(type, function () { touched = true; }, { capture: true, passive: true });
@@ -140,10 +133,10 @@ export function registerWorker() {
     }
     hadController = true;
   });
-  // После первого показа: файлы воркера не спорят за сеть с расписанием.
+  // Отложенная регистрация отдаёт приоритет загрузке расписания.
   var start = function () {
     setTimeout(function () {
-      navigator.serviceWorker.register('sw.js').then(null, function () { /* без него работает, только без сети — нет */ });
+      navigator.serviceWorker.register('sw.js').then(null, function () { /* без воркера сайт работает только с сетью */ });
     }, 3000);
   };
   if (document.readyState === 'complete') start();
@@ -157,7 +150,7 @@ function closeNotifications(tag, matches) {
     return registration.getNotifications({ tag: tag }).then(function (open) {
       open.forEach(function (n) { if (!matches || matches(n)) n.close(); });
     });
-  }).catch(function () { /* нечего закрывать */ });
+  }).catch(function () { /* очистка уведомлений не должна прерывать работу страницы */ });
 }
 
 export function closeStaleChanges(today) {

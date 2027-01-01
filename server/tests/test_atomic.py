@@ -98,9 +98,7 @@ def test_file_is_private_and_whole(tmp_path):
 
 
 def test_each_write_has_its_own_temporary_file(tmp_path, monkeypatch):
-    """Служба и канарейка пишут одни файлы: с общим «*.tmp» одна усекала бы
-    то, что другая переименовывает. Две записи, вклинившиеся друг в друга,
-    обе доходят целыми."""
+    """У параллельных записей должны быть разные временные файлы, иначе одна запись может обрезать другую."""
     path = tmp_path / "snapshot.json"
     real = atomic.os.replace
     first_ready, second_done = threading.Event(), threading.Event()

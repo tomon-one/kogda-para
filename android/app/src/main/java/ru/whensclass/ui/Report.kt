@@ -29,10 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 
-/**
- * Как приложение рассказывает о себе, когда что-то сломалось: в «О приложении» и на обоих экранах
- * выбора, где человек застревает до настроек. Строка нарочно неприметная: нужна раз в жизни.
- */
+/** Ссылка на диагностику доступна и на экранах выбора, пока пользователь ещё не может открыть настройки. */
 @Composable
 fun ReportLink(
     load: suspend () -> String,
@@ -56,18 +53,15 @@ fun ReportLink(
     )
 }
 
-/**
- * Отчёт об ошибке готовым текстом ([collectDiagnostics]): то, чего не видно на скриншоте, — сборка
- * и что она получила от сервера.
- */
+/** Отчёт [collectDiagnostics] дополняет снимок экрана номером сборки и сведениями о последнем ответе сервера. */
 @Composable
 private fun ReportDialog(load: suspend () -> String, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var report by remember { mutableStateOf<String?>(null) }
-    // Сведения нужны, когда что-то не так: сбор не должен ронять приложение.
+    // Ошибку сбора диагностики обрабатываем отдельно, чтобы отчёт оставался доступным.
     LaunchedEffect(Unit) {
         report = runCatching { load() }
-            // Не имя класса: в release-сборке R8 его переименует; текст ошибки переживает обфускацию.
+            // Показываем сообщение ошибки, поскольку R8 может переименовать класс исключения.
             .getOrElse { "Собрать не вышло: " + (it.message ?: "без объяснения") }
     }
     val text = report
@@ -80,9 +74,7 @@ private fun ReportDialog(load: suspend () -> String, onDismiss: () -> Unit) {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 val link = MaterialTheme.colorScheme.primary
                 Text(
-                    // Что уходит — видно ниже целиком, без обещаний «личного нет»: в отчёте модель
-                    // телефона, пояс и у преподавателя — ФИО. Имя автора — ссылкой: отсюда и идут
-                    // писать.
+                    // До отправки показываем весь текст, включая модель телефона, часовой пояс и имя выбранного преподавателя.
                     buildAnnotatedString {
                         append("Пришлите это автору в Telegram: ")
                         withLink(
@@ -104,7 +96,7 @@ private fun ReportDialog(load: suspend () -> String, onDismiss: () -> Unit) {
                     Text(
                         text ?: "Сбор сведений…",
                         style = MaterialTheme.typography.bodySmall,
-                        // Ровными столбцами: видно, что это выписка, и её надо переслать целиком.
+                        // Моноширинный шрифт отделяет текст отчёта от пояснений.
                         fontFamily = FontFamily.Monospace,
                         modifier = Modifier.padding(10.dp),
                     )

@@ -1,5 +1,4 @@
-"""Запасной путь к Google через exit: когда идёт, что отдаёт наверх и что
-уходит на exit."""
+"""Условия резервной загрузки таблицы через exit и обработка ответов Google."""
 
 from __future__ import annotations
 
@@ -215,7 +214,7 @@ def test_api_key_goes_to_exit_on_stdin_not_in_arguments(exit_on):
 
 
 def test_google_error_through_exit_keeps_its_code(exit_on):
-    """curl -f на exit: Google ответил 400 — это мёртвый gid, а не сеть."""
+    """При коде выхода curl 22 сохраняется исходный HTTP-статус 400."""
     exit_on.reply(code=22, stderr="curl: (22) The requested URL returned error: 400")
     with pytest.raises(httpx.HTTPStatusError) as caught:
         gsheets.fetch_sheet_csv("1")
@@ -273,7 +272,7 @@ def test_broken_pause_does_not_stop_downloads(google, tmp_path, data):
 
 
 def test_google_busy_through_exit_quiets_the_optional_requests(monkeypatch, exit_on):
-    """429 от Google через exit — так же «полчаса тишины» для пересдач и сверки."""
+    """После 429 через exit пересдачи и сверка тоже приостанавливаются на полчаса."""
     exit_on.reply(code=22, stderr="curl: (22) The requested URL returned error: 429")
     with pytest.raises(httpx.HTTPStatusError):
         gsheets.fetch_sheet_csv(gid="1")

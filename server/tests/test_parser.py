@@ -40,8 +40,7 @@ def test_split_group_names():
 
 
 def test_long_list_of_names_in_one_header_cell_is_not_groups():
-    """Сотня имён через «и» в одной ячейке не размножает пары колонки:
-    колонка безымянная, как с прочерком вместо имени."""
+    """Слишком длинный список имён в заголовке не должен создавать копии расписания у сотни групп."""
     assert split_group_names(" и ".join(f"Ж{i}-1124" for i in range(100))) == []
 
 
@@ -67,10 +66,7 @@ def test_lessons_are_sorted_by_number(snapshot):
 
 
 def test_repeated_header_inside_the_sheet_is_skipped(fixture_csv):
-    """Внутри листа встречается второй заголовок, набранный столбиком.
-
-    Если его не пропустить, «Дисциплина» попадёт в расписание как предмет.
-    """
+    """Повторный заголовок из нескольких строк нужно пропустить, иначе «Дисциплина» станет предметом."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     groups = build_column_map(rows, min_groups=FIXTURE.min_groups)
     skip = find_header_rows(rows, groups, min_groups=FIXTURE.min_groups)
@@ -129,7 +125,7 @@ def test_column_step_must_be_four():
 
 
 def test_merged_snapshot_keeps_both_weeks(fixture_csv):
-    """Соседние листы склеиваются: неделя вперёд часто их перешагивает."""
+    """Запрошенная неделя может захватывать даты с двух листов."""
     first = parse_csv(fixture_csv, "лист А", FIXTURE)
     second = parse_csv(fixture_csv, "лист Б", FIXTURE)
 
@@ -150,7 +146,7 @@ def test_merged_snapshot_keeps_both_weeks(fixture_csv):
 
 
 def test_merge_prefers_the_current_sheet(fixture_csv):
-    """Если день есть в обоих листах, верим текущему: его правят свежее."""
+    """При совпадении дат приоритет у текущего листа."""
     current = parse_csv(fixture_csv, "текущий", FIXTURE)
     other = parse_csv(fixture_csv, "соседний", FIXTURE)
     group = next(g for g in current.groups if g.name == "ИСП-924/2")
@@ -162,12 +158,11 @@ def test_merge_prefers_the_current_sheet(fixture_csv):
     assert merged.schedule[group.id][day] == current.schedule[group.id][day]
 
 
-# --- Два молчаливых искажения ----------------------------------------------
+# Ошибки в датах и повторных заголовках
 
 
 def test_broken_date_stops_the_parse(fixture_csv):
-    """Сломанная дата — отказ: иначе пары нового дня уедут во вчера, с
-    повторяющимися номерами и без единой жалобы."""
+    """Ошибка в дате не должна переносить занятия в предыдущий день."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     for row in rows:
         if row and row[0].strip().startswith("03.09.2026"):
@@ -204,12 +199,7 @@ def _columnar_header(rows):
 
 
 def test_repeated_header_with_shifted_columns_leaves_the_days_below_unread(fixture_csv):
-    """Сдвиг колонок после повторного заголовка — худшее, что может случиться.
-
-    Без сверки каждая группа молча получила бы расписание соседа: ошибки нет,
-    статус «ok», заметить нельзя. Дни ниже такого заголовка у задетых групп не
-    прочитаны; выше него и у остальных групп лист читается.
-    """
+    """При сдвиге повторного заголовка ошибку чтения получают только затронутые группы ниже него."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     groups = build_column_map(rows, min_groups=FIXTURE.min_groups)
     by_column = {g.column: g.name for g in groups}
@@ -231,8 +221,7 @@ def test_repeated_header_with_shifted_columns_leaves_the_days_below_unread(fixtu
 
 
 def _assert_unread_below(snap, honest, rows, header_row, columns):
-    """Группы колонок `columns` ниже заголовка не прочитаны, выше — как были;
-    остальные группы — как были целиком."""
+    """Выше заголовка все данные сохраняются. Ниже пропущены только группы из `columns`."""
     below = {
         d for d in (_parse_date(r[0]) for r in rows[header_row:]) if d is not None
     }
@@ -250,8 +239,7 @@ def _assert_unread_below(snap, honest, rows, header_row, columns):
 
 
 def test_single_neighbour_name_in_repeated_header_is_a_typo(fixture_csv, caplog):
-    """Одно чужое имя — опечатка «ИСП-924/1» вместо «ИСП-924/2», а не сдвиг:
-    сдвиг переставляет все имена."""
+    """Одно чужое имя в заголовке может быть опечаткой. При сдвиге меняются несколько имён."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     groups = build_column_map(rows, min_groups=FIXTURE.min_groups)
     by_column = {g.column: g.name for g in groups}
@@ -267,12 +255,8 @@ def test_single_neighbour_name_in_repeated_header_is_a_typo(fixture_csv, caplog)
 
 
 def test_repeated_header_with_renamed_group_is_tolerated(fixture_csv, caplog):
-    """Имя, которого нет ни в одной колонке главного заголовка, — переименование.
-
-    11 сентября 2026 колледж поправил имя группы в главном заголовке и не
-    тронул его в повторных. Колонка та же, пары те же — падать не из-за чего,
-    но в журнале об этом должно быть сказано.
-    """
+    """Если новое имя не встречается в основном заголовке, это возможное переименование.
+    Пары остаются в своей колонке, а расхождение фиксируется в журнале."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     groups = build_column_map(rows, min_groups=FIXTURE.min_groups)
     by_column = {g.column: g.name for g in groups}
@@ -294,10 +278,8 @@ def test_repeated_header_with_renamed_group_is_tolerated(fixture_csv, caplog):
 
 
 def test_repeated_header_with_unknown_column_is_a_broken_main_header(fixture_csv, caplog):
-    """Колонка, которой нет в главном заголовке, с именем, которого там нет нигде, —
-    опечатка в главном заголовке («Преподаватели», стёртое имя): блок пропущен
-    как безымянный, а весь лист из-за одной ячейки не отвергается. Имя, которое
-    главный заголовок знает в другой колонке, — дело другое: см. сдвиг выше."""
+    """Колонка без имени в основном заголовке не должна приводить к отказу всего листа.
+    Знакомое имя из другой колонки проверяется отдельно как возможный сдвиг."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     groups = build_column_map(rows, min_groups=FIXTURE.min_groups)
     known = {g.column for g in groups}
@@ -306,8 +288,7 @@ def test_repeated_header_with_unknown_column_is_a_broken_main_header(fixture_csv
     if header is None:
         pytest.skip("в фикстуре нет повторного заголовка «столбиком»")
     i, _columns, names_row = header
-    # Приписываем блок справа от последней группы: заголовок его объявляет,
-    # а главный заголовок про него не знает.
+    # Справа добавлен блок, отсутствующий в основном заголовке.
     col = max(known) + 4
     for r in (rows[i], rows[i + 1], names_row):
         r.extend([""] * (col + 1 - len(r)))
@@ -335,9 +316,7 @@ def test_repeated_header_with_unknown_column_is_a_broken_main_header(fixture_csv
     ],
 )
 def test_broken_name_in_main_header_keeps_the_group(fixture_csv, broken):
-    """Опечатка, прочерк или стёртое имя в одной ячейке главного заголовка не
-    убирают группу из снимка молча. Опечатка в слове шапки — та же шапка, а
-    имя берётся из повторного заголовка."""
+    """Если имя пропало из основного заголовка, его можно восстановить по повторному."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     rows[0][10] = broken
     snap = parse_sheet(rows, "фикстура", FIXTURE)
@@ -349,8 +328,7 @@ def test_broken_name_in_main_header_keeps_the_group(fixture_csv, broken):
 
 
 def test_nameless_block_with_lessons_is_reported(fixture_csv):
-    """Имени нет нигде — ни в главном, ни в повторном: блок безымянный, но
-    пары под ним считаются, и служба по ним узнаёт пропавшую группу."""
+    """Если имя отсутствует в обоих заголовках, занятия в блоке указывают на потерю группы."""
     from whensclass.service.gates import _check_lost_names
 
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
@@ -375,8 +353,7 @@ def test_nameless_block_with_lessons_is_reported(fixture_csv):
 
 
 def test_two_neighbour_names_in_repeated_header_are_a_shift(fixture_csv):
-    """Граница — числом: одно чужое имя — опечатка, два — сдвиг. Переставлены
-    ровно две колонки: перестановка во всех пяти держала бы порог только до пяти."""
+    """Чтобы проверить порог сдвига, достаточно переставить ровно две колонки."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     groups = build_column_map(rows, min_groups=FIXTURE.min_groups)
     by_column = {g.column: g.name for g in groups}
@@ -393,8 +370,7 @@ def test_two_neighbour_names_in_repeated_header_are_a_shift(fixture_csv):
 
 
 def test_unknown_name_under_a_shifted_header_is_not_a_rename(fixture_csv):
-    """Сдвиг принёс в колонку прежнее имя соседа («ДП(а)-923»): главному
-    заголовку здесь не верят — колонка не прочитана, а не отдаёт чужие пары."""
+    """Прежнее имя соседней группы в сдвинутой колонке не позволяет считать данные достоверными."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     groups = build_column_map(rows, min_groups=FIXTURE.min_groups)
     by_column = {g.column: g.name for g in groups}
@@ -410,9 +386,7 @@ def test_unknown_name_under_a_shifted_header_is_not_a_rename(fixture_csv):
 
 
 def test_honest_rename_left_of_a_shifted_header_is_still_read(fixture_csv):
-    """Левее сдвинутого заголовка (и в первой колонке листа) незнакомое имя —
-    честное переименование: колонка читается по главному, а не уходит в
-    непрочитанные вместе со сдвигом."""
+    """Переименование левее сдвига не затрагивает разбор этой колонки по основному заголовку."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     groups = build_column_map(rows, min_groups=FIXTURE.min_groups)
     by_column = {g.column: g.name for g in groups}
@@ -428,8 +402,7 @@ def test_honest_rename_left_of_a_shifted_header_is_still_read(fixture_csv):
 
 
 def test_neighbour_name_in_the_main_header_is_resolved_by_the_repeated_one(fixture_csv):
-    """«ИСП-924/1» над ИСП-924/2 в главном заголовке — не отказ у всех: обе
-    колонки безымянны в главном, а имена им даёт повторный заголовок."""
+    """Если в основном заголовке имя дублируется, обе группы можно восстановить по повторному."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     honest = parse_sheet([list(r) for r in rows], "фикстура", FIXTURE)
     rows[0][6] = "Дисциплина Преподаватель БП-1126"
@@ -440,9 +413,7 @@ def test_neighbour_name_in_the_main_header_is_resolved_by_the_repeated_one(fixtu
 
 
 def test_template_placeholder_in_one_cell_is_an_empty_slot(fixture_csv):
-    """«Дисциплина» / «Преподаватель» в клетке одной группы посреди дня —
-    заготовка незаполненной клетки: пары там нет, а строки остальных групп
-    не выкидываются."""
+    """Шаблон «Дисциплина / Преподаватель» внутри дня означает пустую ячейку только у одной группы."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     honest = parse_sheet([list(r) for r in rows], "фикстура", FIXTURE)
     group = next(g for g in honest.groups if g.name == "ИСП-924/2")
@@ -458,8 +429,7 @@ def test_template_placeholder_in_one_cell_is_an_empty_slot(fixture_csv):
 
 
 def test_row_inserted_before_the_bell_row_does_not_steal_the_teachers(fixture_csv):
-    """Строка с припиской между строкой пары и строкой времени — не строка
-    преподавателей: иначе они пропадут у всей строки пары."""
+    """Примечание между парой и её временем не должно подменять строку преподавателей."""
     rows = collapse_export(read_csv(fixture_csv), FIXTURE.min_groups)
     honest = parse_sheet([list(r) for r in rows], "фикстура", FIXTURE)
     group = next(g for g in honest.groups if g.name == "ИСП-924/2")
@@ -477,9 +447,7 @@ def test_row_inserted_before_the_bell_row_does_not_steal_the_teachers(fixture_cs
 
 
 def test_block_with_erased_head_is_still_a_block():
-    """Ячейку «Дисциплина …» стёрли или испортили («Дисц.»), а «Ауд.» блока на
-    месте — это блок без шапки, а не пустое место: иначе группа молча уйдёт
-    в 404 при ok."""
+    """Сохранившийся заголовок «Ауд.» указывает на блок группы даже без ячейки «Дисциплина»."""
     from whensclass.parser.groups import header_blocks
 
     row = ["", "", "Дисциплина Преподаватель А-1", "", "", "Ауд.",

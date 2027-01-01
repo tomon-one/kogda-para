@@ -1,12 +1,5 @@
-"""Поиск листа: чем «колледж не выложил» отличается от «мы не посмотрели».
-
-Снаружи эти два случая выглядят одинаково — расписания на сегодня нет, — но
-говорить о них приложение должно по-разному. Взять в обоих случаях ближайший
-известный лист при `ok` значит сказать «расписание ещё не опубликовано» —
-утверждение о колледже, которое мы в тот момент проверить не могли.
-
-Разница решается одним признаком: добрались ли мы до содержимого кандидатов.
-"""
+"""Отсутствие расписания можно подтвердить, только если удалось прочитать подходящие листы.
+Если их загрузка не удалась, приложение должно сообщить о сбое."""
 
 import datetime as dt
 from urllib.parse import parse_qs, urlsplit
@@ -39,11 +32,7 @@ def serve_csv(google, fetch):
 
 
 def setup_lookup(monkeypatch, google, sheets, behaviour):
-    """Подменяет книгу и чтение листов.
-
-    `behaviour` — что делает каждый лист: пара дат (покрытие), класс исключения
-    или None, если лист не отдаёт содержимого вовсе.
-    """
+    """Для каждого листа behaviour задаёт период, тип исключения или пустой ответ (None)."""
     monkeypatch.setattr(si, "list_sheets", lambda: sheets)
     monkeypatch.setattr(si.settings, "min_groups", 3)
 
@@ -82,11 +71,7 @@ def groups_csv(first, last, filled_to, *, partial=0, groups=3):
 
 
 def test_all_sheets_read_and_none_covers_the_day(tmp_path, monkeypatch, google):
-    """Прочитали всё, ни один лист не покрывает день — колледж не выложил.
-
-    Это не поломка: между листами есть воскресенье, а новую неделю выкладывают
-    когда захотят. Берём ближайший известный и молчим.
-    """
+    """Если все листы прочитаны, но нужной даты нет, берётся ближайший известный лист без уведомления."""
     sheets = visible("расписание групп 01.-05.09")
     setup_lookup(monkeypatch, google, sheets, {"расписание групп 01.-05.09": ("2026-09-02", "2026-09-12")})
 
@@ -128,8 +113,7 @@ def test_unreachable_sheet_breaks_the_lookup(tmp_path, monkeypatch, google):
 
 
 def test_sheet_unread_only_by_network_is_a_network_failure(tmp_path, monkeypatch, google):
-    """Сеть легла в момент поиска: это сетевой сбой с получасом льготы, а не
-    «лист не нашёлся» со stale сразу."""
+    """На сетевые ошибки поиска распространяется та же получасовая задержка, что и при загрузке листа."""
     sheets = visible("расписание групп 01.-05.09", "расписание групп 14.-19.09")
     setup_lookup(
         monkeypatch, google,
@@ -160,11 +144,7 @@ def test_sheet_without_content_counts_as_unreachable(tmp_path, monkeypatch, goog
 
 
 def test_group_sheet_that_stopped_parsing_is_alarming(tmp_path, monkeypatch, google):
-    """Лист групп, переставший разбираться, — тревога, а не честный отказ.
-
-    Либо колледж переделал формат, либо мы разучились его читать. И то и другое
-    значит, что расписания у нас может не быть по нашей вине.
-    """
+    """Ошибка разбора листа групп требует предупреждения, иначе изменение формата можно пропустить."""
     sheets = visible("расписание групп 01.-05.09", "расписание групп 14.-19.09")
     setup_lookup(
         monkeypatch, google,
@@ -180,11 +160,7 @@ def test_group_sheet_that_stopped_parsing_is_alarming(tmp_path, monkeypatch, goo
 
 
 def test_calendar_that_is_not_a_schedule_is_not_alarming(tmp_path, monkeypatch, google):
-    """А календарный график отказом не тревожит: он и не должен разбираться.
-
-    В книге сотня листов, и добрая часть кандидатов по имени — не расписание
-    групп вовсе. Считать каждый такой отказ поломкой значит выть постоянно.
-    """
+    """Календарь может подойти по названию. Отказ парсера групп в этом случае ожидаем."""
     sheets = visible("Календарный график 2026-2027г.", "расписание групп 01.-05.09")
     setup_lookup(
         monkeypatch, google,
@@ -201,10 +177,7 @@ def test_calendar_that_is_not_a_schedule_is_not_alarming(tmp_path, monkeypatch, 
 
 
 def test_covering_sheet_wins_over_earlier_trouble(tmp_path, monkeypatch, google):
-    """Нашли покрывающий лист — тревожиться не о чем, даже если по пути споткнулись.
-
-    Расписание у человека будет правильное, а значит поломки для него нет.
-    """
+    """Если подходящий лист найден, ошибки чтения остальных кандидатов не требуют уведомления."""
     sheets = visible("расписание групп 06.-12.09", "расписание групп 14.-19.09")
     setup_lookup(
         monkeypatch, google,
@@ -221,9 +194,7 @@ def test_covering_sheet_wins_over_earlier_trouble(tmp_path, monkeypatch, google)
 
 
 def test_miss_is_remembered_and_not_rescanned_every_refresh(tmp_path, monkeypatch, google):
-    """За краем покрытия «листа нет» помнится два часа, а не проверяется каждые
-    20 минут заново по всем кандидатам; глубокий поиск (ночью и при новом
-    имени в книге) идёт мимо этой памяти."""
+    """Отрицательный результат поиска сохраняется на два часа. Полный поиск игнорирует эту запись."""
     setup_lookup(monkeypatch, google, visible("расписание групп 01.-05.09"),
                  {"расписание групп 01.-05.09": ("2026-09-01", "2026-09-05")})
     fetched = google.requests
@@ -246,9 +217,7 @@ def test_unreadable_candidate_is_not_remembered_as_a_miss(tmp_path, monkeypatch,
 
 
 def test_unfilled_group_sheet_is_not_published_rather_than_unreachable(tmp_path, monkeypatch, google):
-    """Каркас дат без пар (колледж заводит лист на каникулах) — лист
-    прочитан: это «ещё не выложено», а не «добраться не вышло» со stale у всех.
-    Поиск берёт ближайший известный лист."""
+    """Лист с датами без пар считается ещё не опубликованным. Поиск возвращает ближайший известный лист."""
     sheets = visible("расписание групп 01.-05.09", "расписание групп 14.-19.09")
     setup_lookup(
         monkeypatch, google,
@@ -262,8 +231,7 @@ def test_unfilled_group_sheet_is_not_published_rather_than_unreachable(tmp_path,
 
 
 def test_new_sheet_with_two_dates_is_found(tmp_path, monkeypatch, google, fixture_csv):
-    """Новый лист, где заполнены только понедельник и вторник, — наш лист:
-    поиск узнаёт его по заголовку групп, а не по объёму."""
+    """Заголовок групп позволяет распознать новый лист, даже когда заполнены только два дня."""
     from whensclass.parser.csv_schedule import FIXTURE
     from whensclass.parser.export import collapse_export, read_csv
 
@@ -281,8 +249,7 @@ def test_new_sheet_with_two_dates_is_found(tmp_path, monkeypatch, google, fixtur
 
 
 def test_empty_date_skeleton_does_not_count_as_covered(tmp_path, monkeypatch, google):
-    """Колледж вписал даты на месяц вперёд без пар. Покрытие листа для поиска
-    — до последнего дописанного дня, иначе новую вкладку он не прочтёт вовсе."""
+    """Поиск учитывает последнюю заполненную дату, иначе пустые даты помешают найти новую вкладку."""
     sheets = visible("расписание групп 01.-19.09")
     text = groups_csv(dt.date(2026, 9, 2), dt.date(2026, 11, 2), dt.date(2026, 9, 26))
     monkeypatch.setattr(si.settings, "min_groups", 3)
@@ -400,8 +367,7 @@ def test_closed_table_during_search_is_closed_not_unreachable(tmp_path, monkeypa
 
 
 def test_next_sheet_is_searched_deep_when_the_refresh_is_deep(tmp_path, monkeypatch, google):
-    """Поиск следующего листа — глубокий, как и заход: иначе свежий промах
-    спрячет только что появившийся лист до ночи."""
+    """Полный поиск следующего листа должен игнорировать недавний отрицательный результат."""
     index = sheet_memory.SheetIndex(tmp_path)
     index.remember("лист A", "1", dt.date(2026, 9, 21), dt.date(2026, 9, 26))
     day = dt.date(2026, 9, 27)
@@ -418,16 +384,14 @@ def test_next_sheet_is_searched_deep_when_the_refresh_is_deep(tmp_path, monkeypa
 
 @pytest.mark.parametrize("trouble", [ConnectionError, None])
 def test_calendar_that_did_not_come_is_not_alarming_either(tmp_path, monkeypatch, google, trouble):
-    """«Тревожимся только за листы групп» — и в ветках «не прочитался» и
-    «пустой ответ», а не только в отказе разбора."""
+    """При пустом ответе или ошибке чтения предупреждение нужно только для листов групп."""
     sheets = visible("Календарный график 2026-2027г.", "расписание групп 01.-05.09")
     setup_lookup(
         monkeypatch, google, sheets,
         {"Календарный график 2026-2027г.": trouble,
          "расписание групп 01.-05.09": ("2026-08-24", "2026-08-29")},
     )
-    # День не покрыт никем: решает только то, до чего не добрались. График —
-    # не повод; берётся ближайший лист групп, а не «добраться не вышло».
+    # Ошибка чтения календаря не мешает вернуть ближайший лист групп.
     title, _ = si.resolve_for(DAY, tmp_path)
     assert title == "расписание групп 01.-05.09"
 
@@ -465,8 +429,7 @@ def test_network_blip_on_the_next_sheet_keeps_the_current(tmp_path, monkeypatch,
 
 
 def test_sheets_api_unreachable_is_a_network_failure(monkeypatch):
-    """Обрыв сети у Sheets API — сеть (полчаса льготы), а не «лист не найден»
-    с тревогой сразу; и не отказ ключа."""
+    """Обрыв связи с Sheets API считается сетевой ошибкой с отсрочкой уведомления на полчаса."""
     def unreachable(key):
         raise httpx.ConnectError("нет маршрута")
 
@@ -481,8 +444,7 @@ def test_sheets_api_unreachable_is_a_network_failure(monkeypatch):
 
 @pytest.mark.parametrize("status", [429, 503])
 def test_google_busy_while_looking_for_the_next_sheet_keeps_the_current(tmp_path, monkeypatch, google, status):
-    """429 или 5xx от Google при поиске следующего листа — следующий не
-    главнее текущего: отдаём что есть, а не роняем заход."""
+    """Коды 429 и 5xx при поиске следующего листа не мешают обновить текущий."""
     index = sheet_memory.SheetIndex(tmp_path)
     index.remember("расписание групп 21.-03.10", "111", dt.date(2026, 9, 21), dt.date(2026, 10, 3))
     monkeypatch.setattr(si, "list_sheets", lambda: [

@@ -1,5 +1,4 @@
-"""Канарейка (tools/check_source.py): тем же путём, что служба, и без паники
-на каникулах."""
+"""Проверки таблицы и сертификата в tools/check_source.py."""
 
 import datetime as dt
 import importlib.util
@@ -83,8 +82,7 @@ def test_search_and_final_parse_share_one_budget(canary, monkeypatch, fixture_cs
 
 
 def test_holidays_are_one_quiet_note_not_a_daily_alarm(canary, monkeypatch):
-    """Лист кончился 12.09, а сегодня 01.10 — каникулы: код 0 и тихая
-    тревога, а не звонок каждое утро и failed юнита."""
+    """Если лист закончился больше недели назад, скрипт сообщает о возможных каникулах и возвращает 0."""
     module, sent = canary
     monkeypatch.setattr(module, "_today", lambda: dt.date(2026, 10, 1))
     assert module.main() == 0
@@ -99,8 +97,7 @@ def test_school_day_past_the_sheet_is_still_an_alarm(canary, monkeypatch):
 
 
 def test_limits_come_from_the_service_settings(canary, monkeypatch, tmp_path):
-    """Пороги — те же, что у службы, а не зашитые FULL_SHEET: рычаги настроек
-    должны доходить и до канарейки."""
+    """Для проверки нужны настроенные пороги службы, даже если они отличаются от FULL_SHEET."""
     module, sent = canary
     monkeypatch.setattr(module, "_today", lambda: dt.date(2026, 9, 8))
     assert module.main() == 0 and sent == []
@@ -108,8 +105,7 @@ def test_limits_come_from_the_service_settings(canary, monkeypatch, tmp_path):
 
 
 def test_certificate_close_to_expiry_is_an_alarm(canary, monkeypatch):
-    """Канарейка сверяет срок сертификата, который nginx отдаёт на деле, а не
-    файла: хук перезагрузки после продления может и не сработать."""
+    """После продления nginx может всё ещё отдавать старый сертификат. Проверять нужно ответ сервера."""
     module, sent = canary
     monkeypatch.setattr(module, "_today", lambda: dt.date(2026, 9, 8))
     monkeypatch.setattr(module, "cert_days_left", lambda host: 10)
@@ -118,8 +114,7 @@ def test_certificate_close_to_expiry_is_an_alarm(canary, monkeypatch):
 
 
 def test_wrong_certificate_is_an_alarm_but_network_is_not(canary, monkeypatch):
-    """Чужой или самоподписанный сертификат на домене — тревога, а не только
-    строка в журнале. Таймаут — не беда канарейки."""
+    """Ошибка проверки сертификата требует уведомления. Таймаут обрабатывается отдельно."""
     import ssl
 
     module, sent = canary

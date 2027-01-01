@@ -1,16 +1,9 @@
-"""Урезает лист до нескольких групп, сохраняя структуру.
+"""Оставляет в CSV служебные колонки и несколько групп для тестов парсера.
 
-Зачем: полный лист — 820 КБ, класть такое в git на каждый формат таблицы
-накладно. Скрипт оставляет служебные колонки (дата и номер пары) и блоки
-выбранных групп, поэтому фикстура весит десятки килобайт, но содержит те же
-особенности: повторный заголовок, отмены, вебинары, составные колонки.
+Исходная структура сохраняется, чтобы тесты проверяли и разбор заголовков.
+Для публичных примеров используйте обезличенные данные.
 
-    python tools/make_fixture.py --src /tmp/sheet.csv \
-        --out server/tests/fixtures/2026-09-02.csv.gz
-
-Источник — сырой экспорт (`export?format=csv&gid=`), не gviz: служба читает
-только его. Фикстура остаётся в сырой форме, чтобы тесты проходили через тот
-же адаптер шапки, что и служба.
+    python tools/make_fixture.py --src /tmp/sheet.csv --out /tmp/fixture.csv.gz
 """
 
 from __future__ import annotations
@@ -27,15 +20,14 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "server" / 
 from whensclass.parser.export import collapse_export
 from whensclass.parser.groups import build_column_map
 
-# Группы, ради которых фикстура и существует: своя, составная колонка,
-# и те, где встречаются отмена и вебинар (подбираются автоматически).
+# Постоянный набор включает составную колонку. Группы с отменами и вебинарами подбираются отдельно.
 ALWAYS = ("ИСП-924/2", "ДП-923", "БП-1126")
 KEEP_COLUMNS = (0, 1)
 BLOCK = 4
 
 
 def pick_columns(rows: list[list[str]]) -> list[int]:
-    # Карта колонок — по собранной шапке, а режем сырые строки.
+    # Колонки определяются по объединённому заголовку, а вырезаются из исходных строк.
     groups = build_column_map(collapse_export(rows))
     by_name = {g.name: g for g in groups}
 
@@ -47,7 +39,7 @@ def pick_columns(rows: list[list[str]]) -> list[int]:
         if g.column not in wanted:
             wanted.append(g.column)
 
-    # Ищем колонки, в которых живут спецслучаи, — они и делают фикстуру ценной.
+    # В выборку должны попасть примеры отмен и вебинаров.
     for needle in ("ОТМЕНА", "http"):
         for g in groups:
             if g.column in wanted:

@@ -18,9 +18,8 @@ internal fun weekTitle(days: List<WeekDay>): String {
 internal const val WEEK_AHEAD = 6L
 
 /**
- * Высота строки: поля плюс текст, а со шрифтом растёт только текст — при «всё × масштаб» на шрифте
- * 2,0 виджет прятал дни при пустом месте. Сняты с живого экрана (TECNO, шрифт 1,0 и 2,0): размеров
- * разметки виджет не сообщает.
+ * С масштабом шрифта меняется только высота текста. Отступы остаются постоянными.
+ * Glance не сообщает размеры строк, поэтому используем замеры на TECNO при масштабе 1,0 и 2,0.
  */
 internal class RowSize(private val pad: Float, private val text: Float) {
     fun at(scale: Float): Dp = (pad + text * scale).dp
@@ -38,12 +37,9 @@ internal val SUMMARY_ROW = RowSize(5f, 16f)
 internal data class WeekFit(val open: Int, val shown: Int)
 
 /**
- * Сколько ближайших дней показать парами и сколько дней — вообще. [heights] — высота каждого дня
- * парами. День не пропадает молча: не хватило места на пары — остаётся строка со сводкой, не
- * хватило и на сводки — «и ещё N дней» (у загруженного преподавателя бывает 31 пара за шесть дней).
- * Разворачиваются ближайшие дни: дальние уточняют в приложении. Сегодняшний разворачивается даже
- * ценой хвоста недели, иначе в тяжёлые дни не было бы ни пар, ни подсветки идущей; пустой
- * сегодняшний — нет: сводка скажет то же.
+ * По высотам [heights] определяем, сколько ближайших дней можно показать полностью.
+ * Остальные дни сворачиваем в сводки или строку «и ещё N дней». У первого дня с занятиями
+ * приоритет перед дальними сводками, чтобы была видна текущая пара.
  */
 internal fun fitWeek(
     heights: List<Float>,
@@ -52,8 +48,8 @@ internal fun fitWeek(
     firstHasLessons: Boolean = true,
 ): WeekFit {
     val n = heights.size
-    // Сколько дней всего поместится, если первые [open] развернуть: остальные сводками, не влезли
-    // все — «и ещё N дней». null — не влезают и развёрнутые.
+    // Для [open] развёрнутых дней добавляем сводки и при необходимости строку «и ещё N дней».
+    // Если места не хватает даже на развёрнутые дни, возвращаем null.
     fun shown(open: Int): Int? {
         val used = heights.take(open).sum()
         if (used + (n - open) * summary <= free) return n
@@ -91,9 +87,9 @@ internal class WeekDay(
 internal fun weekDays(days: List<DayDto>, today: LocalDate): List<WeekDay> {
     return days.mapNotNull { day ->
         val date = runCatching { LocalDate.parse(day.date) }.getOrNull() ?: return@mapNotNull null
-        // Прожитые дни в недельном виджете не показываем: места мало.
+        // Для экономии места исключаем прошедшие дни.
         if (date.isBefore(today)) return@mapNotNull null
-        // И не дальше недели вперёд: на телефоне две недели, а виджет — «Неделя».
+        // Из двух недель на телефоне показываем только ближайшие семь дней.
         if (date.isAfter(today.plusDays(WEEK_AHEAD))) return@mapNotNull null
         WeekDay(
             date, formatWeekDay(date), date == today, day.lessons, day.absent,

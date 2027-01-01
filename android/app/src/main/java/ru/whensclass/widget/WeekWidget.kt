@@ -41,10 +41,7 @@ import ru.whensclass.R
 import ru.whensclass.data.sheetLink
 import ru.whensclass.ui.daysWithGaps
 
-/**
- * Виджет на неделю целиком: отвечает на «когда у меня окно» и «что в четверг» без листания, поэтому
- * строка пары короткая — начало, название, кабинет.
- */
+/** Для обзора недели без прокрутки оставляем в строке пары только время начала, название и кабинет. */
 class WeekWidget : GlanceAppWidget() {
 
     override val stateDefinition = PreferencesGlanceStateDefinition
@@ -59,9 +56,7 @@ class WeekWidget : GlanceAppWidget() {
             val state by store.widgetStates.collectAsState(initial = first)
             val schedule = state?.schedule
             val colors = WidgetColors.resolve(context, ThemeChoice.from(state?.theme))
-            // Часы — только здесь и дальше параметром: корень перекомпонуется на каждую
-            // перерисовку, вложенные функции с теми же входами Compose пропускает, и подсветка
-            // застревала бы.
+            // Передаём время из корня, иначе Compose может пропустить обновление подсветки при неизменных параметрах.
             val now = moment(currentState(ScheduleWidget.KEY_TICK))
             val today = now.toLocalDate()
             Column(
@@ -73,8 +68,7 @@ class WeekWidget : GlanceAppWidget() {
                     .cornerRadius(20.dp)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
             ) {
-                // С дырами, как на экране: воскресенье и будень без строки внутри покрытия —
-                // «выходной», а не пропуск без слова.
+                // Как и на экране, показываем выходными даты, пропущенные внутри периода расписания.
                 val days = remember(schedule) { schedule?.let { daysWithGaps(it) }.orEmpty() }
                 val week = remember(days, today) { weekDays(days, today) }
                 Header(
@@ -102,9 +96,7 @@ class WeekWidget : GlanceAppWidget() {
                     )
 
                     schedule == null -> MissingHint(NOT_LOADED_HINT, colors)
-                    // Проверяем то, что рисуется, а не то, что пришло: прожитые дни виджет
-                    // выбрасывает. Пустая неделя объясняется как пустой день у дневного виджета
-                    // ([missingDay]).
+                    // Проверяем список после исключения прошедших дней. Причину отсутствия данных определяет [missingDay].
                     week.isEmpty() -> {
                         val missing = missingDay(
                             schedule, today, state?.serverBroken == true, week = true,

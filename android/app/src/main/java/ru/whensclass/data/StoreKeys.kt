@@ -22,7 +22,7 @@ internal val KEY_UNREACHABLE_SINCE = stringPreferencesKey("unreachable_since")
 internal val KEY_GONE_SINCE = stringPreferencesKey("gone_since")
 internal val KEY_GONE = stringPreferencesKey("gone")
 internal const val GONE_CONFIRM_MILLIS = 60L * 60 * 1000
-/** Сборки до 0.1.4: снимок без пар соседки. Читается только при переводе. */
+/** Снимок без дополнительных подгрупп для миграции с версий до 0.1.4. */
 internal val KEY_PARTIAL = stringPreferencesKey("schedule_partial")
 internal val KEY_EXTRA_GROUPS = stringPreferencesKey("extra_groups")
 internal val KEY_EXTRA_SCHEDULES = stringPreferencesKey("extra_schedules")
@@ -35,8 +35,8 @@ internal val KEY_GROUP2_GONE = stringPreferencesKey("group2_gone")
 internal val KEY_UNREACHABLE_LAST = stringPreferencesKey("unreachable_last")
 internal val KEY_UNREACHABLE_RUN = stringPreferencesKey("unreachable_run")
 /**
- * Неудачи, разделённые таким перерывом, — не одна беда. Три часа, а не час: фоновый заход бывает
- * раз в час с хвостиком, и при часе цепочка рвалась бы каждый раз.
+ * После длительного перерыва начинаем новую серию ошибок.
+ * Порог в три часа допускает задержки фоновых проверок с часовым интервалом.
  */
 internal val UNREACHABLE_STREAK_GAP: java.time.Duration = java.time.Duration.ofHours(3)
 internal val KEY_GROUP_NAME = stringPreferencesKey("group_name")

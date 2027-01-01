@@ -39,8 +39,7 @@ class SyncWorker(context: Context, params: WorkerParameters) :
         if (result != RefreshResult.NoGroup && container.store.notifyChangesEnabled()) container.repository.exams()
         // Заодно смотрим, не вышла ли новая сборка.
         bestEffort("Проверка обновлений") { container.updates.announceIfNew(container.store) }
-        // Повтор с паузой — только у разовой работы: у периодической retry() подменяет час
-        // экспоненциальной паузой до пяти часов.
+        // Повторяем только разовую задачу. Для периодической retry() заменяет часовой интервал растущей задержкой.
         return when {
             result is RefreshResult.Failed && ONE_SHOT_TAG in tags -> Result.retry()
             else -> Result.success()
@@ -80,9 +79,8 @@ class SyncWorker(context: Context, params: WorkerParameters) :
         }
 
         /**
-         * Разовое обновление при открытии, смене группы или смене суток. Без
-         * setExpedited: на Android 8–11 срочная работа требует getForegroundInfo, без него
-         * WorkManager 2.11 валит её до doWork.
+         * Внеплановое обновление при открытии, смене группы или суток. На Android 8–11 setExpedited
+         * требует getForegroundInfo, без него WorkManager может завершить задачу до doWork.
          */
         fun now(context: Context, bell: LocalDateTime? = null, fromWidget: Boolean = false) {
             val widget = fromWidget && bell == null
@@ -95,9 +93,8 @@ class SyncWorker(context: Context, params: WorkerParameters) :
                         setInitialDelay(2, TimeUnit.SECONDS)
                     }
                 }
-                // Повторяет только разовая (periodic всегда success): без своей паузы WorkManager
-                // берёт 30 с с удвоением, и серия отказов за полчаса набрала бы «сервер не
-                // отвечает» сама.
+                // Для разовых задач задаём интервал повторов явно, чтобы серия быстрых повторов WorkManager
+                // не привела к ложному уведомлению о недоступности сервера.
                 .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 10, TimeUnit.MINUTES)
                 .build()
             // Отложенный запрос виджета не должен отменять проверку при смене группы или суток.

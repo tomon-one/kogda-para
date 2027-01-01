@@ -10,9 +10,8 @@ import {
 } from '../format.js';
 
 /**
- * Список карточек. `now` — {date, sec} по часам колледжа; `before` — что
- * вставить перед днём `beforeDay` (плашки сбоя — рядом с сегодняшним днём,
- * куда страница и прокручивается).
+ * now содержит дату и секунды по времени колледжа. Перед beforeDay вставляется блок before,
+ * чтобы предупреждения были видны при переходе к дню.
  */
 export function dayCards(schedule, now, before, beforeDay, comparison) {
   var days = comparison ? comparison.days : daysWithGaps(schedule);
@@ -31,7 +30,7 @@ export function dayCards(schedule, now, before, beforeDay, comparison) {
       list.appendChild(before);
       placed = true;
     }
-    // Новая неделя — тонкой строкой, а не ещё одной карточкой.
+    // Строка между карточками отделяет новую неделю.
     if (startsNextWeek(i > 0 ? days[i - 1].d : null, day.d)) {
       list.appendChild(h('div', { class: 'week-next' }, 'Следующая неделя'));
     }
@@ -109,17 +108,16 @@ function dayCard(day, bells, now, view, freePairStart) {
     return card;
   }
 
-  // Своих пар нет, а у выбранных групп есть: это уже сказала сводка под датой
-  // («Пары только у …»), у самих пар подпись не повторяем. Отменённые сводка
-  // не считает — у них подпись остаётся.
+  // Если занятий своей группы нет, это уже указано в сводке дня.
+  // Отменённые пары в неё не входят, поэтому у них подпись остаётся.
   var own = groups.length ? lessons.filter(function (l) { return !isForeign(l, groups); }) : lessons;
   lessons.forEach(function (lesson, index) {
-    // С порядком: у одного номера бывают две пары — подгруппы в разных кабинетах.
+    // Индекс различает одновременные занятия подгрупп с одним номером пары.
     var key = day.d + ':' + lesson.n + ':' + (lesson.gr || (lesson.slots || []).join('-')) + ':' + index;
     card.appendChild(lessonRow(lesson, bells, current, key, view, !own.length));
   });
   if (own.length && own.every(isCancelled)) {
-    // Преподавателю отмена всех пар — сорванные часы, не удача.
+    // Для преподавателя сообщение об отмене всех пар остаётся нейтральным.
     card.appendChild(h('p', { class: 'day-cancelled' }, teacher ? 'Все пары отменены' : 'Всё отменили. Повезло'));
   }
   return card;
@@ -132,7 +130,7 @@ function timeBlock(time) {
     parts[1] ? h('span', { class: 'time-end' }, parts[1]) : null);
 }
 
-/** Один словарь на весь экран. Точное имя важнее общего для зачётного и обычного вариантов. */
+/** Словарь общий для экрана. Точное совпадение названия приоритетнее варианта без пометки о зачёте. */
 export function subjectFormatter() {
   var custom = store.get('subjectShorts') || {};
   var short = store.get('shortSubjects') === true;
@@ -174,23 +172,20 @@ function lessonRow(lesson, bells, current, key, view, allForeign) {
   if (isOnline(lesson)) {
     place = h('span', { class: 'place' }, capitalize(onlineLabel(lesson)));
   } else {
-    // Ни кабинета, ни ссылки — так и говорим: пустая строка читается как «не загрузилось».
+    // Явная пометка об отсутствии кабинета отличает пробел в таблице от ошибки загрузки.
     var room = roomLabel(lesson.r);
     place = h('span', { class: 'place' + (room ? '' : ' muted') }, room || 'Не указано');
   }
   var kind = hasCredit(lesson) ? h('span', { class: 'lesson-credit' }, 'Зачёт') : kindName(lesson.k);
-  // Кабинет и кто ведёт — в одном блоке: в компактном виде они идут одной
-  // строкой, в обычном — друг под другом.
+  // В компактном режиме кабинет и преподаватель помещаются в одну строку общего блока.
   var body = h('div', { class: 'lesson-body' },
-    // Чья пара — первой строкой: сначала видно, что она не своя.
+    // Для занятия другой группы её название предшествует предмету.
     foreign && (!allForeign || cancelled) ? h('div', { class: 'sub only-at' }, onlyAt(lesson.slots, groups)) : null,
     h('div', { class: 'subject' + (cancelled ? ' cancelled' : '') }, view.subject(lesson)),
     h('div', { class: 'lesson-meta' },
       place,
-      // Подпись группы — вместо преподавателя: у преподавателя важно, кому
-      // читается пара. Чья пара у выбранных групп — видно по значкам.
-      // Тип занятия — через точку после последней подписи: рядом с длинным
-      // местом он висел бы посреди его строк.
+      // В расписании преподавателя указывается группа, в студенческом — преподаватели и значки групп.
+      // Тип занятия дополняет последнюю подпись, чтобы не разрывать длинное название места.
       whoLines(lesson.gr != null ? [lesson.gr] : (lesson.t || []).map(shortenName), kind)
         .map(function (line) { return h('div', { class: 'sub' }, line); })),
     view.anthem ? view.anthem(lesson, bells) : null,
@@ -205,7 +200,7 @@ function lessonRow(lesson, bells, current, key, view, allForeign) {
     body);
 }
 
-/** Подписи под парой; [kind] — тип занятия через точку после последней. */
+/** Тип занятия добавляется к последней подписи через разделитель «·». */
 function whoLines(who, kind) {
   if (!kind) return who;
   if (!who.length) return [kind];
@@ -213,9 +208,8 @@ function whoLines(who, kind) {
 }
 
 /**
- * Значки групп под временем (GroupMarks в GroupMarks.kt) — только тех, у кого
- * пара есть (пустые рамки путают): своя — закрашенным, другие — бледным.
- * Подпись — короткое название группы (shortLabels).
+ * Под временем видны только группы с этой парой (GroupMarks в GroupMarks.kt).
+ * Своя группа выделена заливкой, остальные — светлым фоном. Короткие подписи формирует shortLabels.
  */
 function groupMarks(slots, groups, labels) {
   var whose = groups.filter(function (name, i) { return name && slots.indexOf(i) >= 0; });
@@ -226,16 +220,14 @@ function groupMarks(slots, groups, labels) {
   return box;
 }
 
-/** Один значок. `name` — полное название во всплывающей подсказке: длинное в значке обрезано. */
+/** Полное название группы доступно в подсказке, если в значке оно обрезано. */
 export function groupMark(label, own, name) {
   return h('span', { class: 'mark' + (own ? ' own' : ''), 'aria-hidden': 'true', title: name || null }, String(label));
 }
 
 /**
- * «Поделиться расписанием дня»: служба рисует день PNG. Где браузер отдаёт файлы
- * системным «Поделиться» — туда, с подписью: во сколько пары и ссылки на
- * занятия. Где нет — файл скачивается. Ошибка — словами: код ответа человеку
- * ни о чём не говорит.
+ * Системная кнопка «Поделиться» передаёт PNG с расписанием, временем занятий и ссылками.
+ * Если браузер не поддерживает отправку файлов, изображение скачивается.
  */
 function dayImageButton(group, day, slot, bells, name) {
   var label = name ? 'Поделиться расписанием ' + name : 'Поделиться расписанием дня';
@@ -296,7 +288,7 @@ function sendImage(blob, day, caption) {
     return navigator.share({
       files: [file], title: 'Расписание на ' + day.split('-').reverse().join('.'), text: caption || undefined,
     }).then(null, function (error) {
-      // Передумали в «Поделиться» — это не сбой.
+      // Отмена системного диалога не требует сообщения об ошибке.
       if (error && error.name === 'AbortError') return;
       saveFile(blob, name);
       snackbar('Картинка скачана — её можно отправить');
@@ -306,7 +298,7 @@ function sendImage(blob, day, caption) {
   snackbar('Картинка скачана — её можно отправить');
 }
 
-/** Файл в загрузки — из уже полученных байтов, без второго запроса. */
+/** Для скачивания достаточно уже полученного файла. */
 function saveFile(blob, name) {
   var href = URL.createObjectURL(blob);
   var link = h('a', { href: href, download: name });
@@ -316,9 +308,8 @@ function saveFile(blob, name) {
   setTimeout(function () { URL.revokeObjectURL(href); }, 1000);
 }
 
-// Точка у «идёт сейчас» дышит по часам страницы, а не от отрисовки строки:
-// после перестройки экрана новая точка продолжает с той же фазы. Период — как
-// у pulse в motion.css.
+// Фаза индикатора определяется по времени страницы, чтобы не сбрасываться при перерисовке.
+// Период совпадает с pulse в motion.css.
 var PULSE_MS = 2400;
 
 function nowLabel() {
@@ -332,14 +323,11 @@ function note(lesson) {
   if (isCancelled(lesson)) {
     return h('div', { class: 'cancel-note' }, lesson.c ? 'Отменена — ' + lesson.c : 'Отменена');
   }
-  // У замены — «Вместо: Математика»: без неё новая пара выглядела бы ошибкой таблицы.
+  // При замене подпись указывает исходный предмет.
   return lesson.c ? h('div', { class: 'sub' }, capitalize(lesson.c)) : null;
 }
 
-/**
- * Ссылка на занятие: куда ведёт и две кнопки. Хост не с площадки вебинаров
- * колледжа — красным: ссылку мог вписать кто угодно, кто правит таблицу.
- */
+/** Любой редактор таблицы может изменить ссылку. Для стороннего домена нужно предупреждение до перехода. */
 export function onlineLink(url, key) {
   var known = isKnownWebinar(url);
   var end = linkEnd(url);
@@ -349,12 +337,12 @@ export function onlineLink(url, key) {
       snackbar(ok ? 'Ссылка скопирована' : 'Скопировать не вышло');
     });
   });
-  // Адрес — только чужой, как предупреждение.
+  // Предупреждение с доменом показывается только для неизвестных площадок.
   return h('div', { class: 'online-link' },
     known ? null : h('div', { class: 'link-where foreign' },
       'чужой адрес: ',
       h('span', { class: 'link-host' }, linkHost(url)),
-      // Обычный пробел: перенос — между хостом и хвостом, а не посреди хоста.
+      // Пробел позволяет перенести окончание пути отдельно от домена.
       end ? ' ' : null,
       end ? h('span', { class: 'link-end' }, '· …/' + end) : null),
     h('div', { class: 'link-buttons' },

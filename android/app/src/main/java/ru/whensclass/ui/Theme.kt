@@ -95,10 +95,7 @@ private val translucentColor = TwoWayConverter<Color, AnimationVector4D>(
 internal fun Transition<ColorScheme>.paletteColor(color: (ColorScheme) -> Color) =
     animateValue(translucentColor, transitionSpec = { tween(APPEARANCE_MILLIS) }) { color(it) }
 
-/**
- * Разделитель строк внутри карточки — цветом фона, будто щель. У «Стекла» фон прозрачный, и щель
- * пропала бы: там она тёмная.
- */
+/** Для разделителя используем цвет фона. В «Стекле» он прозрачный, поэтому задаём отдельный оттенок. */
 internal val ColorScheme.divider: Color
     get() = when {
         background.alpha == 1f -> background
@@ -117,8 +114,7 @@ internal val DarkScheme = darkColorScheme(
     primary = BRAND_LIGHT,
     onPrimary = Color(0xFF000000),
     error = BRAND_LIGHT,
-    // Остальное явно: по умолчанию у Material сиреневые выбранные кнопки, окна и дорожки
-    // выключателей — чужой цвет в красно-серой теме.
+    // Задаём все цвета явно, чтобы Material не применял стандартные сиреневые оттенки.
     secondaryContainer = Color(0xFF3D2224),
     onSecondaryContainer = Color(0xFFF5F5F5),
     surfaceContainerLowest = Color(0xFF000000),
@@ -133,10 +129,7 @@ internal val DarkScheme = darkColorScheme(
     inverseOnSurface = Color(0xFFF5F5F5),
 )
 
-/**
- * Светлая схема: серый лист, белые карточки — карточка отделена от фона. Серые нейтральные, без
- * синевы: холодный серый читается как грязь.
- */
+/** В светлой теме белые карточки выделяются на нейтральном сером фоне. */
 internal val LightScheme = lightColorScheme(
     background = Color(0xFFF1F2F4),
     onBackground = Color(0xFF15171A),
@@ -162,13 +155,13 @@ internal val LightScheme = lightColorScheme(
 )
 
 /**
- * «Стекло»: у схемы прозрачный фон — под ним красный свет ([glowBackdrop]), карточки
- * полупрозрачные. Окна (диалоги) остаются непрозрачными: у них свои surfaceContainer*.
+ * Прозрачный фон «Стекла» пропускает подсветку [glowBackdrop]. Карточки полупрозрачны,
+ * для диалогов используются отдельные непрозрачные цвета surfaceContainer*.
  */
 internal val GlassDarkScheme = DarkScheme.copy(
     background = Color.Transparent,
     surface = Color.White.copy(alpha = 0.07f),
-    // Подложки сегментов и дорожки выключателя: сплошной тёмный на подсвеченной карточке выглядел дырой.
+    // Полупрозрачный фон элементов управления сохраняет видимой подсветку карточки.
     surfaceVariant = Color.White.copy(alpha = 0.08f),
 )
 
@@ -192,10 +185,7 @@ internal fun glassBase(dark: Boolean): Color = if (dark) Color.Black else Color(
 
 private const val TOP_LIGHT_RADIUS = 1.05f
 
-/**
- * Верхний свет «Стекла» кистью в координатах элемента с левым верхним углом в [origin] экрана
- * размером [screen]: полоса дней рисует тот же свет, что корень, и не отделяется.
- */
+/** Смещаем градиент на [origin] относительно экрана [screen], чтобы подсветка полоски дней совпала с фоном. */
 internal fun glowTopBrush(
     dark: Boolean,
     screen: androidx.compose.ui.geometry.Size,
@@ -209,8 +199,8 @@ internal fun glowTopBrush(
     )
 
 /**
- * Свет за экраном «Стекла»: красное пятно сверху и слабое снизу слева.
- * За радиусом свет прозрачен. Не считаем оба градиента на весь экран при каждом движении вкладок.
+ * Верхний и нижний градиенты рисуем в пределах их радиусов, чтобы при смене вкладок
+ * не пересчитывать оба градиента на всей площади экрана.
  */
 internal fun androidx.compose.ui.graphics.drawscope.DrawScope.glowBackdrop(
     dark: Boolean, alpha: Float = 1f, drawBase: Boolean = true,
@@ -233,10 +223,7 @@ internal fun androidx.compose.ui.graphics.drawscope.DrawScope.glowBackdrop(
     )
 }
 
-/**
- * Включено ли энергосбережение. Система в нём сама выключает размытие окон; «Стекло» делает так же
- * — размытие пересчитывается на каждом кадре листания.
- */
+/** В режиме энергосбережения отключаем размытие, поскольку оно пересчитывается на каждом кадре прокрутки. */
 @androidx.compose.runtime.Composable
 internal fun rememberPowerSave(): Boolean {
     val context = androidx.compose.ui.platform.LocalContext.current

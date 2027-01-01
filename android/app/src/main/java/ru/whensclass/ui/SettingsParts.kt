@@ -79,10 +79,7 @@ internal fun GroupRow(
     }
 }
 
-/**
- * Виджет на домашний экран одной кнопкой. Лаунчер, который не закрепляет по просьбе приложения,
- * раздела не получает: там виджет добавляют из списка.
- */
+/** Предлагаем добавление виджета из приложения только на лаунчерах с поддержкой закрепления. */
 @Composable
 internal fun PinWidgets() {
     val context = LocalContext.current
@@ -107,8 +104,7 @@ internal fun PinWidgets() {
     }
     Section("Виджеты") {
         Hint("Добавить на домашний экран — лаунчер спросит, куда поставить.")
-        // Три кнопки одним рядом, одной высоты; ширина по надписи, чтобы у всех один размер букв.
-        // «Ближайшая пара» мельчает только на совсем узком.
+        // Для длинной подписи «Ближайшая пара» выделяем больше ширины, чтобы сохранить размер шрифта.
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -127,17 +123,15 @@ internal fun PinWidgets() {
 }
 
 /**
- * Работа в фоне — всё, что упирается в настройки телефона: ограничения фона и пояс, шаги для марок,
- * режущих фон сверх обычного Android, и точное время. Раздела нет, когда показать нечего. Включает
- * это только человек; приложение лишь открывает экран. Галочка у шага — только у стандартной
- * экономии батареи: переключатели прошивки приложению не видны.
+ * Открываем системные настройки фоновой работы, часового пояса и точных будильников.
+ * Для экономии батареи Android показывает текущее состояние. Настройки производителя приложению не видны.
  */
 @Composable
 internal fun BackgroundWork(phone: ru.whensclass.notify.PhoneState, exactAlarms: Boolean, reminders: Boolean) {
     val vendor = remember { Vendor.current() }
     val steps = remember(vendor) { vendor?.let { Background.steps(it) }.orEmpty() }
-    // «Точное время» — там, где его выдаёт человек (Android 12); с 13-го оно выдаётся при установке
-    // (USE_EXACT_ALARM) — строка нужна, только если его нет.
+    // На Android 12 разрешение выдаёт пользователь. С Android 13 оно обычно есть при установке
+    // (USE_EXACT_ALARM), поэтому пункт нужен только при отсутствии разрешения.
     val exact = Build.VERSION.SDK_INT in Build.VERSION_CODES.S..Build.VERSION_CODES.S_V2 ||
         (Build.VERSION.SDK_INT > Build.VERSION_CODES.S_V2 && !exactAlarms)
     if (vendor == null && !exact && phone.backgroundLimits.isEmpty() && phone.zoneWarning == null) return
@@ -175,8 +169,7 @@ internal fun BackgroundWork(phone: ru.whensclass.notify.PhoneState, exactAlarms:
                 )
             }
         }
-        // После шагов марки, а не среди выключателей уведомлений: разрешение нужно не только
-        // напоминаниям, но и подсветке идущей пары на виджетах.
+        // Разрешение на точное время нужно как для напоминаний, так и для подсветки текущей пары на виджетах.
         if (exact) ExactAlarms(exactAlarms, reminders)
         if (vendor != null) {
             Hint(
@@ -188,10 +181,7 @@ internal fun BackgroundWork(phone: ru.whensclass.notify.PhoneState, exactAlarms:
     }
 }
 
-/**
- * Строка, которая уводит в настройки телефона: значок справа говорит, что откроется чужой экран.
- * [checked] — что там сейчас, если видно.
- */
+/** Ссылка на системные настройки. [checked] отражает их состояние, если оно доступно приложению. */
 @Composable
 private fun ExternalRow(label: String, checked: Boolean? = null, hint: String? = null, onClick: () -> Unit) {
     Row(
@@ -248,10 +238,8 @@ internal fun Section(
 }
 
 /**
- * Точное время напоминаний. Обычный будильник спящего телефона система вправе отложить на десятки
- * минут. Разрешение выдаётся в настройках телефона, поэтому строка — ссылка ([ExternalRow]), а не
- * тумблер: галочка говорит, что там сейчас. До Android 12 разрешения не было, с 13-го оно выдаётся
- * при установке (USE_EXACT_ALARM).
+ * Без точных будильников система может задержать напоминание в режиме сна.
+ * На Android 12 разрешение выдаётся в настройках ([ExternalRow]), с Android 13 используется USE_EXACT_ALARM.
  */
 @Composable
 private fun ExactAlarms(allowed: Boolean, reminders: Boolean) {
@@ -273,10 +261,7 @@ private fun ExactAlarms(allowed: Boolean, reminders: Boolean) {
     )
 }
 
-/**
- * Канал выключен в настройках телефона — отдельно от приложения целиком: «Больше не показывать»
- * гасит только его, и выключатель стоял бы «вкл» при молчащих уведомлениях.
- */
+/** Проверяем каждый канал отдельно. Система может отключить его при включённых уведомлениях приложения. */
 @Composable
 internal fun ChannelOff(channel: String) {
     val context = LocalContext.current
@@ -296,10 +281,7 @@ internal fun ChannelOff(channel: String) {
     }
 }
 
-/**
- * Ограничения телефона, которых приложение не выбирало: фон, экономия трафика, пояс. Без них «всё
- * включено» обещало бы то, что не придёт.
- */
+/** Системные ограничения могут помешать уведомлениям даже при включённых настройках приложения. */
 @Composable
 private fun PhoneLimits(phone: ru.whensclass.notify.PhoneState) {
     val context = LocalContext.current
@@ -333,10 +315,7 @@ private fun PhoneLimits(phone: ru.whensclass.notify.PhoneState) {
     }
 }
 
-/**
- * Подсказка, когда уведомления запрещены системой (переключатели ниже выглядят рабочими).
- * Разрешение спрашивается при первом запуске, это — путь назад после отказа.
- */
+/** После отказа от уведомлений при первом запуске разрешение можно выдать в настройках телефона. */
 @Composable
 internal fun NotificationsDenied(allowed: Boolean) {
     if (allowed) return

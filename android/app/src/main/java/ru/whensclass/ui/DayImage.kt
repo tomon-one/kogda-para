@@ -39,10 +39,8 @@ internal fun dayShareSlot(schedule: ScheduleDto, day: DayDto): Int? {
 }
 
 /**
- * Отправить картинку дня в чат: системное «Поделиться» с файлом кадра и подписью дня.
- *
- * Файл лежит в кэше приложения, наружу отдаётся через FileProvider: путь другому приложению не
- * передать (res/xml/file_paths.xml).
+ * Системное меню «Поделиться» передаёт изображение и подпись дня.
+ * Доступ к файлу в кэше выдаёт FileProvider (res/xml/file_paths.xml).
  */
 internal fun shareDayImage(context: Context, file: java.io.File, text: String? = null) {
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
@@ -54,10 +52,7 @@ internal fun shareDayImage(context: Context, file: java.io.File, text: String? =
     context.startActivity(Intent.createChooser(send, "Картинка дня"))
 }
 
-/**
- * Подпись к картинке: первой строкой — во сколько начинаются и кончаются пары по звонкам дня,
- * дальше только пары со ссылкой. Диктор чата читает это, не разглядывая картинку.
- */
+/** В подписи дублируем время начала и окончания занятий, затем перечисляем только пары со ссылками. */
 internal fun dayShareText(day: DayDto, bells: Map<String, List<String>>, slot: Int = 0): String? {
     val own = day.lessons.filter { !it.isCancelled && (slot in it.slots || (slot == 0 && it.slots.isEmpty())) }
     if (own.isEmpty()) return null
@@ -196,7 +191,7 @@ internal suspend fun saveComparisonImage(
     }
 }
 
-/** Почему картинка не пришла — словами, а не кодом ответа. */
+/** Пояснение ошибки загрузки изображения для пользователя. */
 internal fun dayImageError(error: Throwable): String = when {
     error is HttpFailure && error.code == 404 -> "Картинка за этот день недоступна"
     error is HttpFailure -> "Сервер не смог собрать картинку. Попробуйте позже"

@@ -1,13 +1,5 @@
-"""Набор листов на окно дней: сколько их нужно и когда лезть за ними в сеть.
-
-`resolve_window` решает две вещи разом — правильность (попадут ли в ответ дни
-следующей недели) и нагрузку (deep=True это выгрузка книги, без ключа Sheets API
-на два десятка мегабайт).
-
-Главная ловушка: соседний лист нельзя спрашивать как `covering(covered_to + 1)`
-— день сразу после текущего листа всегда воскресенье, которого нет ни в одном
-листе.
-"""
+"""Выбор листов на нужные даты и условия повторной загрузки книги.
+Поиск следующего листа должен учитывать воскресенье между двумя учебными неделями."""
 
 import datetime as dt
 import time
@@ -21,8 +13,7 @@ from whensclass.service import clock
 from whensclass.sources import gsheets, sheet_memory
 from whensclass.sources import sheet_index as si
 
-# Лист колледжа живёт с понедельника по субботу через неделю; воскресенье
-# между листами не покрыто ничем, и это норма, а не поломка.
+# Воскресенье между листами отсутствует в обоих расписаниях.
 CURRENT = ("расписание групп 01.-05.09", "2026-09-02", "2026-09-12")
 NEXT = ("расписание групп 14.-19.09", "2026-09-14", "2026-09-26")
 
@@ -68,11 +59,7 @@ def test_window_across_new_year_keeps_the_first_week_after_break(tmp_path, index
 
 
 def test_window_across_the_edge_takes_the_next_from_memory(tmp_path, index):
-    """Окно перешагивает границу, следующий лист известен — берём оба.
-
-    Без сети: `deep=False`. Между листами воскресенье, и `covering` на нём
-    ответил бы «не знаю».
-    """
+    """Если известны оба листа, расписание на стыке недель собирается без сетевых запросов."""
     index(CURRENT, NEXT)
 
     window = si.resolve_window(MONDAY, 8, tmp_path)
@@ -97,11 +84,7 @@ def test_deep_window_uses_overlapping_sheet_without_requesting_book(tmp_path, in
 
 
 def test_unknown_next_sheet_is_not_searched_without_deep(tmp_path, index):
-    """Следующего в памяти нет — в сеть без просьбы не лезем.
-
-    Поиск соседнего листа стоит выгрузки книги; раз в сутки не жалко, каждые
-    двадцать минут — расточительство.
-    """
+    """За неизвестным следующим листом обращаемся к сети только при полном поиске."""
     index(CURRENT)
 
     assert titles(si.resolve_window(MONDAY, 8, tmp_path)) == [CURRENT[0]]
@@ -110,8 +93,7 @@ def test_unknown_next_sheet_is_not_searched_without_deep(tmp_path, index):
 def test_deep_search_finds_the_next_sheet(tmp_path, index, monkeypatch, google):
     """А с `deep=True` — ищем и находим."""
     index(CURRENT)
-    # Спрашивают про воскресенье 13-го — его нет ни в одном листе, и поиск
-    # возвращает ближайший будущий. Это не обход правил, это как он и устроен.
+    # Воскресенья 13-го нет ни в одном листе, поэтому поиск возвращает ближайший будущий лист.
     setup_lookup(monkeypatch, google, visible(CURRENT[0], NEXT[0]), {
         CURRENT[0]: CURRENT[1:], NEXT[0]: NEXT[1:],
     })
@@ -123,10 +105,7 @@ def test_deep_search_finds_the_next_sheet(tmp_path, index, monkeypatch, google):
 
 
 def test_deep_search_that_finds_nothing_keeps_what_it_has(tmp_path, index, monkeypatch, google):
-    """Следующий лист ещё не опубликован — отдаём что есть, а не падаем.
-
-    Между листами приложение должно показывать текущую неделю, а не пустоту.
-    """
+    """До публикации следующей недели текущая остаётся доступной."""
     index(CURRENT)
     setup_lookup(monkeypatch, google, [], {})
 
@@ -134,10 +113,7 @@ def test_deep_search_that_finds_nothing_keeps_what_it_has(tmp_path, index, monke
 
 
 def test_the_same_sheet_is_not_added_twice(tmp_path, index, monkeypatch, google):
-    """Поиск вернул тот же лист — в наборе он остаётся один.
-
-    Иначе снимок склеивался бы сам с собой.
-    """
+    """Даже если поиск дважды вернул один лист, в снимок он попадает один раз."""
     index(CURRENT)
     setup_lookup(monkeypatch, google, visible(CURRENT[0]), {CURRENT[0]: CURRENT[1:]})
 
@@ -145,11 +121,7 @@ def test_the_same_sheet_is_not_added_twice(tmp_path, index, monkeypatch, google)
 
 
 def test_manual_override_stops_any_search(tmp_path, index, monkeypatch):
-    """Аварийная настройка перебивает всё: ни памяти, ни сети.
-
-    Её ставят руками, когда поиск сломался, а расписание нужно сегодня, —
-    и лезть после этого в книгу было бы прямым непослушанием.
-    """
+    """Ручной выбор листа имеет приоритет над сохранёнными данными и сетевым поиском."""
     monkeypatch.setattr(si.settings, "sheet_gid", "656498718")
     index(CURRENT, NEXT)
 
@@ -157,11 +129,7 @@ def test_manual_override_stops_any_search(tmp_path, index, monkeypatch):
 
 
 def test_sunday_between_sheets_is_not_a_gap_in_the_window(tmp_path, index):
-    """Воскресенье между листами не мешает собрать окно из двух.
-
-    День после конца текущего листа — всегда воскресенье, и спрашивать про
-    него бесполезно.
-    """
+    """Из-за воскресенья между листами поиск только по первому дню после текущего листа ненадёжен."""
     memory = index(CURRENT, NEXT)
     sunday = dt.date(2026, 9, 13)
 

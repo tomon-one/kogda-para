@@ -8,10 +8,7 @@ import ru.whensclass.data.DayState
 import ru.whensclass.data.LessonDto
 import ru.whensclass.data.UnreadDay
 
-/**
- * Календарный график в виджетах: у пустого дня вместо «пар нет», у дня с парами — тихой
- * меткой, не вытесняя сами пары.
- */
+/** Статус дня заменяет «Пар нет» в пустом дне и дополняет список занятий в непустом. */
 class WidgetDayStateTest {
 
     private val bells = mapOf(
@@ -40,7 +37,7 @@ class WidgetDayStateTest {
 
     @Test
     fun `свёрнутый пустой день в каникулы говорит «каникулы», а не «пар нет»`() {
-        // Тот же день, развёрнутый, уже говорил «каникулы» (EmptyLine); сводка расходилась с ним.
+        // Подпись сводки должна совпадать с текстом развёрнутого дня в EmptyLine.
         assertEquals("каникулы", summaryText(day(state = DayState.HOLIDAYS), bells))
         assertEquals("сессия", summaryText(day(state = DayState.SESSION), bells))
         assertEquals("практика", summaryText(day(state = DayState.PRACTICE), bells))
@@ -69,7 +66,7 @@ class WidgetDayStateTest {
     @Test
     fun `метка графика — только у дня с парами`() {
         assertEquals("сессия", stateNote(DayState.SESSION, hasLessons = true))
-        // У пустого дня график говорит сама строка дня — второй раз не надо.
+        // Если у дня нет пар, статус уже есть в основной строке.
         assertNull(stateNote(DayState.SESSION, hasLessons = false))
         assertNull(stateNote(null, hasLessons = true))
     }

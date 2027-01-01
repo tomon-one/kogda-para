@@ -7,15 +7,10 @@ import ru.whensclass.data.DayDto
 import ru.whensclass.data.LessonDto
 import ru.whensclass.data.ScheduleDto
 
-/**
- * О чём вообще стоит напоминать: о том, к чему надо прийти, — о первой паре
- * дня и о паре после окна, а не о каждой подряд.
- */
+/** Напоминание нужно перед первой парой и после окна, но не во время предыдущей пары. */
 class LessonPlanTest {
 
-    // Настоящая сетка колледжа: перемены по 10 и 20 минут. Придуманная ровная
-    // сетка спрятала бы как раз пограничный случай — напоминание за 20 минут
-    // при двадцатиминутной перемене.
+    // При перемене в 20 минут напоминание за 20 минут совпадает с концом предыдущей пары.
     private val bells = mapOf(
         "1" to listOf("09:00", "10:30"),
         "2" to listOf("10:40", "12:10"),
@@ -45,8 +40,7 @@ class LessonPlanTest {
 
     @Test
     fun `пара после окна напоминает о себе отдельно`() {
-        // Второй пары нет вовсе: между первой и третьей полтора часа улицы,
-        // и вернуться к третьей — как прийти к первой.
+        // Окно вместо второй пары оставляет время на напоминание перед третьей.
         val plan = LessonAlarms.plan(day(lesson(1), lesson(3), lesson(4)), minutes = 20, now = night)
 
         assertEquals(listOf(1, 3), plan.map { it.lesson.number })
@@ -60,15 +54,13 @@ class LessonPlanTest {
             now = night,
         )
 
-        // Вторую отменили — на третью человек приходит с улицы, и сказать ему
-        // об этом надо.
+        // Отмена второй пары тоже создаёт окно перед третьей.
         assertEquals(listOf(1, 3), plan.map { it.lesson.number })
     }
 
     @Test
     fun `короткое напоминание попадает в перемену и остаётся`() {
-        // Перемена десять минут. Напоминание за пять приходит на перемене —
-        // человек как раз решает, куда идти, и это ему полезно.
+        // Напоминание за пять минут попадает в десятиминутную перемену.
         val plan = LessonAlarms.plan(day(lesson(1), lesson(2)), minutes = 5, now = night)
 
         assertEquals(listOf(1, 2), plan.map { it.lesson.number })
@@ -83,8 +75,7 @@ class LessonPlanTest {
 
     @Test
     fun `без времени окончания напоминание остаётся`() {
-        // Сетка звонков приходит с сервера и может оказаться неполной.
-        // Промолчать из-за неполноты хуже, чем напомнить лишний раз.
+        // Если время окончания предыдущей пары неизвестно, напоминание сохраняется.
         val half = mapOf("1" to listOf("09:00"), "2" to listOf("10:40", "12:10"))
         val schedule = ScheduleDto(
             groupId = "isp-924-1",
@@ -99,15 +90,14 @@ class LessonPlanTest {
         assertEquals(listOf(1, 2), plan.map { it.lesson.number })
     }
 
-    // --- Соседняя подгруппа --------------------------------------------------
+    // Соседняя подгруппа
 
     private fun neighbour(number: Int) =
         LessonDto(number = number, subject = "Соседская $number", groups = "ИСП-924/2")
 
     @Test
     fun `пара соседки не глушит напоминание о своей первой и сама не напоминает`() {
-        // У соседки 1–2, у своей группы только 3: напоминание — о своей 3-й,
-        // а не о чужой первой.
+        // Первая пара своей группы стоит третьей, первые две относятся к другой подгруппе.
         val plan = LessonAlarms.plan(
             day(neighbour(1), neighbour(2), lesson(3)), minutes = 20, now = night,
         )
@@ -116,8 +106,7 @@ class LessonPlanTest {
 
     @Test
     fun `своя пара на общем номере подписана своим именем — и напоминает`() {
-        // Склейка подписывает свою пару, когда у соседки на том же номере
-        // другое: «своя = без подписи» заглушила бы напоминание о ней.
+        // При совпадении номеров у своей пары тоже может быть подпись группы.
         val own = LessonDto(number = 1, subject = "Физика", groups = "ИСП-924/1")
         val plan = LessonAlarms.plan(day(own, neighbour(1), lesson(2)), minutes = 20, now = night)
         assertEquals(listOf("Физика"), plan.map { it.lesson.subject })
@@ -134,22 +123,20 @@ class LessonPlanTest {
 
     @Test
     fun `посреди дня прошедшее не напоминает, а пара после окна — да`() {
-        // 11:00, идёт вторая пара: в 06:00 не видно, где стоит отсев прошедших.
+        // На момент расчёта вторая пара уже началась.
         val noon = LocalDateTime.of(2026, 9, 8, 11, 0)
-        // 1-я и 2-я — в прошлом; 4-я — после окна в третьей, напоминание в 14:00.
+        // Время первых двух напоминаний прошло. После окна остаётся напоминание в 14:00.
         val plan = LessonAlarms.plan(day(lesson(1), lesson(2), lesson(4)), minutes = 20, now = noon)
         assertEquals(listOf(4), plan.map { it.lesson.number })
-        // 3-я идёт сразу за 2-й: её напоминание в 12:10 ещё впереди, но
-        // пришло бы посреди пары. Отсев прошедших стоит после учёта занятости:
-        // стоял бы раньше — прошедшие пары не помечали бы занятость, и
-        // напоминание посреди пары вернулось бы.
+        // Занятость нужно учесть до отсева прошедших напоминаний.
+        // Иначе появится напоминание о третьей паре в момент окончания второй.
         val during = LessonAlarms.plan(day(lesson(1), lesson(2), lesson(3)), minutes = 20, now = noon)
         assertEquals(emptyList<Int>(), during.map { it.lesson.number })
     }
 
     @Test
     fun `напоминание о паре, которую отменили, снимается, о прежней — нет`() {
-        // Рядом с «отменили 2 пару» не должно висеть напоминание о ней.
+        // Отмена пары снимает и напоминание о ней.
         val key = "2026-09-08T10:40|Пара 2"
         assertEquals(true, LessonAlarms.stillOn(day(lesson(1), lesson(2)), key))
         assertEquals(false, LessonAlarms.stillOn(day(lesson(1), lesson(2, cancelled = true)), key))
@@ -163,10 +150,10 @@ class LessonPlanTest {
     fun `кнопка «Войти» — только по ссылке известного сервиса вебинаров`() {
         val online = LessonDto(number = 2, subject = "Пара 2", url = "https://my.mts-link.ru/j/1/2")
         assertEquals("https://my.mts-link.ru/j/1/2", LessonAlarms.joinUrl(listOf(online)))
-        // Чужая ссылка в таблице — ошибка или подмена: одним касанием из шторки её не открываем.
+        // Ссылки на посторонние домены нельзя открывать из уведомления в одно касание.
         assertEquals(null, LessonAlarms.joinUrl(listOf(online.copy(url = "https://example.com/x"))))
         assertEquals(null, LessonAlarms.joinUrl(listOf(lesson(2))))
-        // Ссылку дописали после напоминания — пара находится по ключу, ссылка у неё уже есть.
+        // По ключу напоминания можно найти ссылку, добавленную после его отправки.
         val key = "2026-09-08T10:40|Пара 2"
         assertEquals("https://my.mts-link.ru/j/1/2", LessonAlarms.joinUrl(LessonAlarms.lessonsOf(day(lesson(1), online), key)))
     }
@@ -180,11 +167,11 @@ class LessonPlanTest {
         assertEquals(1, plan.size)
         assertEquals(listOf("Немецкий", "Английский"), plan.single().lessons.map { it.subject })
         assertEquals("Немецкий / Английский", plan.single().subject)
-        // Общая часть названий — один раз: однострочный заголовок не теряет второе.
+        // Общий префикс пишется один раз, чтобы в заголовке поместились оба языка.
         assertEquals("Иностранный язык: немецкий / английский",
             ru.whensclass.widget.joinSubjects(listOf("Иностранный язык, немецкий", "Иностранный язык, английский")))
         assertEquals("Физика", ru.whensclass.widget.joinSubjects(listOf("Физика")))
-        // Отменили одну из двух — напоминание о второй не снимается.
+        // Если одну из двух пар отменили, напоминание о второй остаётся.
         val key = "2026-09-08T14:20|Немецкий\u001fАнглийский"
         assertEquals(true, LessonAlarms.stillOn(day(german.copy(cancelled = 1), english), key))
         assertEquals(false, LessonAlarms.stillOn(day(german.copy(cancelled = 1), english.copy(cancelled = 1)), key))

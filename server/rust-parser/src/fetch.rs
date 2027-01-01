@@ -324,7 +324,7 @@ fn report(req: &Request, error: Failure) -> Value {
     if !matches!(error, Failure::Http { status: 429 }) {
         return json!(error);
     }
-    // Даже без записи на диск текущий процесс выдержит паузу.
+    // Срок повторной попытки возвращается даже при ошибке записи на диск.
     let until =
         chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).timestamp_millis() + PAUSE_MS;
     let saved = req
@@ -334,8 +334,7 @@ fn report(req: &Request, error: Failure) -> Value {
     json!({"error":"http","status":429,"retry_ms":PAUSE_MS,"saved":saved})
 }
 
-// До последнего листа нельзя выбросить даже совпавший CSV: при правке
-// соседней недели разбору нужны обе версии из одного захода.
+// Если изменится соседняя неделя, для разбора понадобятся оба CSV из одной загрузки.
 async fn window(
     req: &mut Request,
     client: &Client,
@@ -361,7 +360,7 @@ async fn window(
             continue;
         };
         req.gid = Some(gid);
-        // Между запросами канарейка могла первой получить 429.
+        // Между запросами фоновая проверка могла получить 429.
         if !items.is_empty()
             && let Some(pause) = pause(req)
         {

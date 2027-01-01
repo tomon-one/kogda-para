@@ -8,18 +8,14 @@ import android.widget.Toast
 import ru.whensclass.data.isKnownWebinar
 import ru.whensclass.ui.copyToClipboard
 
-/**
- * Невидимое окно, кладущее ссылку на занятие в буфер. С Android 10 писать в буфер может только
- * приложение на переднем плане, а виджет им не считается — система молча отбрасывает вызов. Окно на
- * мгновение получает фокус, копирует и закрывается.
- */
+/** Временная Activity получает фокус для копирования ссылки из виджета и сразу закрывается. */
 class CopyLinkActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         copy(intent?.getStringExtra(EXTRA_URL))
         finish()
-        // Без анимации: человек не должен заметить, что что-то открывалось.
+        // Отключаем анимацию временного окна.
         if (android.os.Build.VERSION.SDK_INT >= 34) {
             overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
         } else {
@@ -30,7 +26,7 @@ class CopyLinkActivity : Activity() {
 
     private fun copy(url: String?) {
         if (url.isNullOrBlank()) return
-        // Виджеты чужой адрес сюда не шлют; если всё же пришёл — не копируем.
+        // Перед копированием повторно проверяем домен ссылки.
         if (!isKnownWebinar(url)) {
             Toast.makeText(this, "Ссылка на чужой адрес — откройте пару в приложении", Toast.LENGTH_LONG).show()
             return

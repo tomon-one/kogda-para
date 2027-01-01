@@ -6,7 +6,7 @@ import org.junit.Test
 import ru.whensclass.data.DayDto
 import ru.whensclass.data.DayState
 
-/** Календарный график: поле `st` в дне и слова для человека. */
+/** Как поле `st` влияет на подпись дня в расписании. */
 class DayStateTest {
 
     @Test
@@ -14,7 +14,7 @@ class DayStateTest {
         assertEquals(DayState.SESSION, DayDto(date = "2026-12-21", stateMark = "session").state)
         assertEquals(DayState.HOLIDAYS, DayDto(date = "2026-12-28", stateMark = "holidays").state)
         assertEquals(DayState.PRACTICE, DayDto(date = "2026-11-16", stateMark = "practice").state)
-        // Пусто и незнакомое — обычный учебный день: старые сборки службы поля не шлют.
+        // Если `st` отсутствует или неизвестно, день считается обычным учебным.
         assertNull(DayDto(date = "2026-11-17").state)
         assertNull(DayDto(date = "2026-11-17", stateMark = "что-то").state)
     }

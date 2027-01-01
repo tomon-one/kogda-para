@@ -12,16 +12,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import ru.whensclass.BuildConfig
 
-/**
- * Сервер ответил кодом, а не расписанием. Отдельный класс: 404 на группу — «группы в таблице больше
- * нет», а не отвалившаяся сеть.
- */
+/** Отдельная ошибка HTTP позволяет отличить отсутствие группы (404) от сбоя сети. */
 class HttpFailure(val code: Int, path: String) : IOException("сервер ответил $code на $path")
 
-/**
- * Номер сборки в основном счёте: у tested — номер основной, к которой она идёт (versionCode × 100 +
- * попытка, build.gradle.kts).
- */
+/** Сервер сверяет совместимость по номеру основной сборки. У tested отбрасываем номер попытки (build.gradle.kts). */
 internal fun appBuild(versionCode: Int, channel: String): Int =
     if (channel == "main") versionCode else versionCode / 100
 
@@ -42,10 +36,7 @@ private data class HomePage(
     val next: HomeContinuation? = null,
 )
 
-/**
- * Обращения к серверу. Условные запросы делает кэш OkHttp сам (ETag, If-None-Match, 304), поэтому
- * неизменное расписание почти ничего не стоит.
- */
+/** OkHttp сам проверяет ETag. Если расписание не менялось, сервер отвечает 304 без тела. */
 class ScheduleApi(
     cacheDir: java.io.File,
     private val baseUrl: String = BuildConfig.BASE_URL,
@@ -114,7 +105,7 @@ class ScheduleApi(
             }
             HomeAnswer(first.meta.copy(notice = first.notice), combined)
         } catch (error: HttpFailure) {
-            // Старая служба и запись, которую вторая версия не может отдать целиком.
+            // Переходим к раздельным запросам, если сервер не поддерживает /v2/home или не может вернуть весь снимок.
             if (error.code in setOf(404, 409, 413, 503)) null else throw error
         } catch (_: SerializationException) {
             null
@@ -124,10 +115,7 @@ class ScheduleApi(
     fun release(): ReleaseDto =
         get(if (channel == MAIN) "/v2/app" else "/v2/app?channel=$channel", useFallback = false)
 
-    /**
-     * Самая новая сборка среди выпусков на GitHub; null — ни в одном нет файла. У tested выпусков
-     * нет: на GitHub только основные, их файл — другое приложение.
-     */
+    /** На GitHub ищем только основные сборки. У tested другое имя пакета. */
     fun githubRelease(): ReleaseDto? {
         if (channel != MAIN) return null
         val request = Request.Builder()
@@ -175,14 +163,12 @@ class ScheduleApi(
     )
 
     /**
-     * Скачивает файл обновления в [target] и возвращает число записанных байт. Сами, а не системным
-     * загрузчиком: тот пишет в общую внешнюю память (на Android 8–10 туда может залезть любое
-     * приложение), не умеет сказать «файл не дошёл целиком» и сообщает серверу модель телефона.
-     * Больше [limit] байт не пишем: бесконечный поток тянул бы трафик и забивал память.
+     * APK загружается во внутреннюю память. Метод возвращает число записанных байт для проверки полноты.
+     * Лимит [limit] защищает от переполнения хранилища при ошибке сервера.
      */
     fun downloadTo(url: String, target: java.io.File, limit: Long): Long {
         val request = Request.Builder().url(url).build()
-        // Свой клиент без кэша и с долгими сроками: сборка на слабой связи идёт дольше, чем позволено обычному запросу.
+        // Для APK отключаем кэш и увеличиваем таймауты на случай медленного соединения.
         val downloader = client.newBuilder()
             .cache(null)
             .followRedirects(true)
@@ -191,7 +177,7 @@ class ScheduleApi(
             .readTimeout(java.time.Duration.ofMinutes(2))
             .build()
         downloader.newCall(request).execute().use { response ->
-            // HttpFailure, а не голый IOException: по коду 429 [updateFailure] скажет «сервер занят».
+            // Сохраняем код HTTP, чтобы [updateFailure] распознал перегрузку сервера (429).
             if (!response.isSuccessful) throw HttpFailure(response.code, "загрузку")
             val body = response.body
             if (body.contentLength() > limit) throw TooLarge(limit)
@@ -217,8 +203,7 @@ class ScheduleApi(
     fun isOurs(url: String): Boolean {
         val target = url.toHttpUrlOrNull() ?: return false
         val base = (if (baseUrl.trimEnd('/') == BuildConfig.API_ORIGIN) DOWNLOAD_SITE else baseUrl).toHttpUrlOrNull()
-        // Только файл сборки, а не любой путь: иначе захваченная служба отдала бы APK по адресу
-        // вроде /v2/что-угодно, а /download/ раздаёт nginx из каталога root.
+        // Разрешаем только прямые ссылки на APK. Путь /download/ обслуживает nginx отдельно от API.
         if (base != null && target.scheme == base.scheme && target.host == base.host && target.port == base.port) {
             return OUR_APK.matches(target.encodedPath)
         }
@@ -248,8 +233,7 @@ class ScheduleApi(
     }
 
     private fun fetch(url: String, path: String): String {
-        // Номер сборки — чтобы сервер мог сказать «обновите», когда эта перестанет его понимать
-        // (docs/api.md, README «Что уходит на сервер»).
+        // По номеру сборки сервер определяет, требуется ли обновление клиента (docs/api.md).
         val request = Request.Builder().url(url.trimEnd('/') + path)
             .header("X-App-Build", appBuild(BuildConfig.VERSION_CODE, channel).toString())
             .build()
@@ -267,7 +251,7 @@ class ScheduleApi(
         const val GITHUB_API = "https://api.github.com"
         const val REPO = "tomon-one/kogda-para"
         const val MAIN = "main"
-        // tested — файлы tested-сборок; чужой пакет всё равно отсечёт genuine().
+        // Подходят имена файлов обоих каналов. Принадлежность APK нужному пакету проверяет genuine().
         val OUR_APK = Regex("""/download/kogda-para-(tested-)?\d+\.apk""")
         val GITHUB_APK = Regex("""/$REPO/releases/download/[^/]+/kogda-para-\d+\.apk""")
     }

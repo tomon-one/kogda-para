@@ -63,7 +63,7 @@ impl Status {
             "since":self.since.map(stamp),"error":if status=="ok"{None}else{self.error.as_ref()}}),
         ) {
             eprintln!("не удалось записать {file}: {e}");
-            // Когда нет места даже для failing.json, убрать прежний ok без создания файла.
+            // Переименование скрывает устаревший статус ok, даже если на диске нет места для нового файла.
             if let Err(error) = std::fs::rename(dir.join(file), dir.join("refresh-status.failed")) {
                 eprintln!("не удалось пометить отказ записи статуса: {error}");
             }

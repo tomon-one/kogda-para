@@ -23,10 +23,8 @@ import kotlin.math.ceil
 // Стекло: размытый фон под полоской дней и шапкой.
 
 /**
- * Матовое стекло под полоской дней. Рисует его сам список поверх себя, в прямоугольнике полоски
- * ([window]): лист со светом того же места экрана (стекло не отделяется от фона и закрывает чёткие
- * строки) и свою копию, размытую. Копию, нарисованную полоской из чужого слоя, Android при листании
- * не обновлял: застывал первый кадр.
+ * Список сам рисует размытую копию в области [window] поверх фона с тем же освещением.
+ * Если передать слой полоске дней, Android может не обновлять его при прокрутке.
  */
 internal class GlassSource(
     val blur: androidx.compose.ui.graphics.layer.GraphicsLayer,
@@ -56,14 +54,11 @@ internal fun Modifier.glassSource(source: GlassSource, clearTop: () -> Float): M
             if (amount == 0f) return@drawWithContent
             source.moved()
             if (source.head != null) {
-                // Под неделей может быть ещё строка выбора групп. Размываем до нижней
-                // границы всей закреплённой области. Список и шапка едут вместе, поэтому
-                // в координатах списка эта область не меняется при смене вкладки.
-                // Чёткий список — только ниже: здесь размытая копия, а сквозь неё свет
-                // за экраном; закрывать список листом на всю шапку стоило рывка на каждом кадре.
+                // Размываем всю закреплённую область, включая строку выбора групп под неделей.
+                // При смене вкладки шапка и список сдвигаются вместе, поэтому границу задаём в координатах списка.
+                // Чёткие строки рисуем только ниже шапки, чтобы не перекрывать их дополнительным слоем.
                 val window = androidx.compose.ui.geometry.Rect(0f, 0f, size.width, top)
-                // Под шапкой плашки и подписи: список там смазан сильнее и проступает слабее, иначе
-                // текст поверх плохо читается.
+                // Усиливаем размытие и уменьшаем непрозрачность списка для читаемости подписей в шапке.
                 drawBlurred(source, window, 18.dp.toPx(), 0.45f * amount)
                 return@drawWithContent
             }
@@ -86,8 +81,7 @@ private fun androidx.compose.ui.graphics.drawscope.ContentDrawScope.drawBlurred(
     alpha: Float,
 ) {
     if (android.os.Build.VERSION.SDK_INT < 31 || window.isEmpty) return
-    // Радиус каждый раз чуть другой: иначе Android считает размытый слой прежним и при листании
-    // показывает старую картинку.
+    // Небольшое изменение радиуса заставляет Android обновлять размытый слой при прокрутке.
     source.flip = !source.flip
     // Уменьшаем копию до небольшого радиуса размытия. На экране радиус остаётся прежним.
     // Масштаб не должен меняться вместе с высотой шапки при переходе между вкладками.
@@ -96,7 +90,7 @@ private fun androidx.compose.ui.graphics.drawscope.ContentDrawScope.drawBlurred(
     val height = ceil(window.height * k).toInt()
     val r = radius * k + if (source.flip) 0.01f else 0f
     source.blur.alpha = alpha
-    // Размытие растекается за края слоя: без обрезки под полоской оставалась бы мутная полоса шириной в радиус.
+    // Обрезаем размытие по границе слоя, чтобы оно не выходило за пределы полоски.
     source.blur.clip = true
     source.blur.renderEffect = androidx.compose.ui.graphics.BlurEffect(r, r, androidx.compose.ui.graphics.TileMode.Clamp)
     source.blur.record(size = androidx.compose.ui.unit.IntSize(width, height)) {

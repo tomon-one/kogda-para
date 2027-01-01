@@ -59,7 +59,7 @@ internal fun TodayTopBar(
                     groupName,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
-                    // У преподавателя здесь ФИО целиком: без ограничения оно расползается на три строки.
+                    // Ограничиваем число строк для длинных имён преподавателей.
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     // Долгое нажатие по названию группы — счёт ответов,
@@ -113,9 +113,8 @@ internal fun TodayTopBar(
 }
 
 /**
- * Кнопка обновления. Крутится, пока идёт запрос, и доводит оборот до конца: замерший на полпути
- * значок выглядит зависшим. Закончив, показывает галочку, иначе «готово» не видно, когда расписание
- * не изменилось.
+ * После завершения запроса индикатор заканчивает оборот и показывает результат.
+ * Так виден и успех проверки без изменений в расписании.
  */
 @Composable
 private fun RefreshButton(refreshing: Boolean, brokenWhy: String?, onRefresh: () -> Unit) {
@@ -128,7 +127,7 @@ private fun RefreshButton(refreshing: Boolean, brokenWhy: String?, onRefresh: ()
         if (refreshing) spinning = true
     }
 
-    // Ключ — «крутимся», а не «идёт запрос»: иначе окончание запроса отменяло бы корутину, и значок замирал бы.
+    // Ключ эффекта привязан к вращению, чтобы завершение запроса не прервало последний оборот.
     LaunchedEffect(spinning) {
         if (!spinning) return@LaunchedEffect
         done = false
@@ -146,7 +145,7 @@ private fun RefreshButton(refreshing: Boolean, brokenWhy: String?, onRefresh: ()
     }
 
     IconButton(onClick = onRefresh, enabled = !refreshing) {
-        // Без Crossfade: он держит в дереве оба значка и заводит вторую анимацию — на непрогретом коде рывки.
+        // Без Crossfade не приходится одновременно отображать два значка и запускать вторую анимацию.
         if (done && brokenWhy != null) {
             // Запрос прошёл, но расписание прежнее: галочка обещала бы свежесть. Подробности — на плашке.
             Icon(Icons.Default.Close, contentDescription = brokenWhy)
@@ -156,8 +155,7 @@ private fun RefreshButton(refreshing: Boolean, brokenWhy: String?, onRefresh: ()
             Icon(
                 Icons.Default.Refresh,
                 contentDescription = "Обновить расписание",
-                // Поворот в фазе отрисовки: Modifier.rotate(angle.value) читает значение при сборке
-                // и пересобирает экран каждый кадр.
+                // Вращаем слой при отрисовке. Чтение angle.value в композиции вызывало бы рекомпозицию на каждом кадре.
                 modifier = Modifier.graphicsLayer { rotationZ = angle.value },
             )
         }

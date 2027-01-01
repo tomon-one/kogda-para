@@ -85,11 +85,10 @@ def home_response(
 
 
 def outward(snapshot, refresher, today: dt.date) -> tuple[str, dt.datetime | None, str | None]:
-    """Что видно наружу: (status, since, err).
+    """Статус для клиента (status, since, err).
 
-    Непрочитанные дни при здоровом обновлении — тоже stale: старые версии
-    приложения других пометок не знают, и сбой у них лучше, чем прежние пары
-    без знака. Новые читают `refresh` и `unread` в /v1/meta.
+    При успешном обновлении с непрочитанными днями старые клиенты видят stale.
+    Новые различают эти случаи по полям `refresh` и `unread` в /v1/meta.
     """
     affected = snapshot.unread_from(today) if snapshot is not None else set()
     if refresher.status != "ok" or not affected:

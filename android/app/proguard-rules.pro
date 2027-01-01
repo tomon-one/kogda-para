@@ -1,18 +1,9 @@
-# kotlinx.serialization: правила для @Serializable приходят с самой
-# библиотекой (kotlinx-serialization-common.pro). Свои дублировали их и
-# держали Companion у классов, которые не сериализуются.
+# Правила для @Serializable уже есть в kotlinx-serialization-common.pro.
+# Более широкие правила сохраняют лишние объекты Companion.
 
-# Обработчики нажатий в виджете.
-#
-# Glance создаёт их отражением:
-#   Class.forName(имя).getDeclaredConstructor().newInstance()
-# (см. RunCallbackAction$Companion в glance-appwidget).
-#
-# Правило, которое приходит с самой библиотекой, сохраняет только ИМЯ класса:
-#   -keep public class * extends androidx.glance.appwidget.action.ActionCallback
-# Конструктор при этом вырезается — в коде эти классы нигде не создаются явно,
-# и R8 считает его недостижимым. В результате в собранном приложении нажатия
-# на виджете молча не срабатывают: ни переключение дня, ни копирование ссылки.
+# Glance создаёт обработчики нажатий через рефлексию (RunCallbackAction).
+# Правило библиотеки сохраняет имя класса, но R8 может удалить конструктор без аргументов.
+# Без конструктора не работают переключение дня и ручное обновление виджета.
 -keep class * extends androidx.glance.appwidget.action.ActionCallback {
     <init>();
 }

@@ -1,10 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  По умолчанию — 3×2 клетки (~270×175): шапка, сводка дня и две пары целиком;
-  3×3 было слишком крупным. Нижняя граница: 250×170, при растягивании — 250×150.
-  Уже или ниже виджет начинает резать текст, поэтому оболочке это запрещено —
-  хотя Nova запрет и не соблюдает, о чём знает сам виджет.
--->
+<!-- В сетке 3×2 помещаются заголовок, сводка и две пары.
+     Виджет учитывает и меньшие размеры, поскольку Nova может игнорировать ограничения. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/widget_description"
     android:initialLayout="@layout/glance_default_loading_layout"

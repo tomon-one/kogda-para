@@ -42,8 +42,7 @@ def test_nothing_to_say_is_silence():
 
 
 def test_saturday_evening_is_silent():
-    # Сводка — вечером накануне учебного дня: в субботу молчим (воскресенье),
-    # в воскресенье и пятницу — приходит.
+    # Сводка приходит накануне учебного дня. В субботу её нет, в пятницу и воскресенье она нужна.
     assert digest.evening(dt.date(2026, 11, 14)) is False
     assert digest.evening(dt.date(2026, 11, 15)) is True
     assert digest.evening(dt.date(2026, 11, 13)) is True

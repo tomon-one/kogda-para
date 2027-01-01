@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Tested-сборка: названия с пометкой, чтобы на экране и в списке виджетов
-     её не спутать с основной. -->
+<!-- Пометка tested отличает приложение и его виджеты от основной версии. -->
 <resources>
     <string name="app_name">Когда пара? tested</string>
     <string name="widget_day_label">Когда пара? tested — День</string>

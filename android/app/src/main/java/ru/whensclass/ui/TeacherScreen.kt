@@ -40,10 +40,7 @@ import ru.whensclass.data.GroupDto
 import ru.whensclass.data.ScheduleDto
 import ru.whensclass.widget.plural
 
-/**
- * Расписание преподавателя. Сервер собирает его, переворачивая расписание групп, поэтому у каждой
- * пары написано, каким группам она читается.
- */
+/** Сервер собирает расписание преподавателя из расписаний групп, поэтому у каждой пары указаны группы. */
 @Composable
 fun TeacherScreen(
     teachers: List<GroupDto>?,
@@ -64,24 +61,23 @@ fun TeacherScreen(
     /** Открыть этого преподавателя ([openKey] — новое нажатие, а не поворот). */
     openId: String? = null,
     openKey: Int = 0,
-    /** Вкладку открыли нажатием на неё: открытый из «Пересдач» уступает тому, что было на ней. */
+    /** При явном выборе вкладки восстанавливаем её состояние до перехода из «Пересдач». */
     enterKey: Int = 0,
-    /** Открытого из «Пересдач» закрыли («К списку», «назад») — туда и вернуться, как на сайте. */
+    /** При закрытии расписания, открытого из «Пересдач», возвращаемся туда же. */
     onLeaveOpened: () -> Unit = {},
     /** Как показывать названия предметов: короткие от службы или свои. */
     subjects: ru.whensclass.data.SubjectNames = ru.whensclass.data.SubjectNames(),
     /** Компактный вид карточек дней (настройка). */
     compact: Boolean? = null,
-    /** Сервер больше не обслуживает эту сборку — «проверьте интернет» было бы неправдой. */
+    /** При неподдерживаемой версии предлагаем обновление приложения. */
     unsupported: Boolean = false,
     /**
-     * Плашки сбоя, когда шапке тесно (альбомная): строкой списка дней над днём открытия, а без
-     * списка — над экраном. Над вкладками они отняли бы у списка всё место.
+     * На низком экране размещаем сообщения о сбое над выбранным днём или над пояснением, если дней нет.
+     * Закреплённые над вкладками сообщения оставили бы слишком мало места для списка.
      */
     plates: (@Composable () -> Unit)? = null,
     othersTitle: String = "Другие преподаватели",
-    // Дно списка — без утверждений про колледж: листы преподавателей в книге есть, скрытые и с
-    // именами длиннее 31 символа, и сервер их не читает.
+    // Подпись относится только к списку приложения. Сервер составляет его по расписанию групп.
     endNote: (Int) -> String = { n ->
         "Всё. " +
             plural(n, "преподаватель", "преподавателя", "преподавателей") + "."
@@ -90,8 +86,7 @@ fun TeacherScreen(
     // В роли преподавателя своё расписание уже на телефоне — сразу, без сети; список остальных — по
     // кнопке. Выбор и поиск переживают поворот.
     var browsing by rememberSaveable { mutableStateOf(false) }
-    // Нажали на свой день виджета или своё уведомление — к своему расписанию, а не к открытому
-    // коллеге. Только на новое нажатие.
+    // Новое нажатие на виджет или уведомление возвращает к своему расписанию даже при просмотре чужого.
     var handledKey by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(startKey) }
     LaunchedEffect(startKey) {
         if (startKey != handledKey) {
@@ -101,11 +96,10 @@ fun TeacherScreen(
     }
     var pickedId by rememberSaveable { mutableStateOf<String?>(null) }
     var pickedName by rememberSaveable { mutableStateOf("") }
-    // С нуля, а не с нынешнего [openKey]: вкладку открывает само нажатие на имя, и ключ при первом
-    // входе уже новый — его надо исполнить.
+    // При первом открытии вкладки по имени преподавателя [openKey] уже изменился.
+    // Отсчёт с нуля позволяет обработать это нажатие.
     var handledOpen by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
-    // Открытый из «Пересдач» — не память вкладки: нажатие на саму вкладку возвращает то, что было
-    // на ней (как на сайте).
+    // Переход из «Пересдач» временный. Состояние вкладки сохраняем отдельно.
     var viaOpen by rememberSaveable { mutableStateOf(false) }
     var beforeId by rememberSaveable { mutableStateOf<String?>(null) }
     var beforeName by rememberSaveable { mutableStateOf("") }
@@ -168,20 +162,20 @@ fun TeacherScreen(
         pickedId = teacher?.id
         pickedName = teacher?.name.orEmpty()
     }
-    // Прочитанное переживает поворот и смену вкладки: без сети иначе вместо него «Расписание не загрузилось».
+    // Сохраняем загруженное расписание при повороте и смене вкладки, чтобы оно было доступно без сети.
     var schedule by rememberSaveable(stateSaver = ScheduleSaver) { mutableStateOf<ScheduleDto?>(null) }
-    // Чьё расписание в [schedule]: у другого открытого — не показывать.
+    // Показываем сохранённое расписание только для того id, по которому его загрузили.
     var loadedFor by rememberSaveable { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     // Чем ответил сервер на последнюю неудачу; null — не ответил.
     var failedCode by remember { mutableStateOf<Int?>(null) }
-    // ⟳ не дошёл до сервера — на экране прежнее, как на сайте.
+    // Если обновить расписание не удалось, сохраняем прежние данные.
     var reloadFailed by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     // Список уходит из композиции на всё время просмотра расписания.
     val listState = rememberLazyListState()
 
-    // Открытый из «Пересдач» закрывают — вкладка возвращает своё, а человек — в «Пересдачи».
+    // При возврате в «Пересдачи» восстанавливаем прежнее состояние вкладки.
     fun close() {
         schedule = null
         if (viaOpen) {
@@ -204,7 +198,7 @@ fun TeacherScreen(
         val answer = loadSchedule(teacher.id)
         val fresh = answer.body
         failedCode = answer.code
-        // Не загрузилось у того же — прежнее остаётся: человек его читал.
+        // При ошибке оставляем на экране снимок того же преподавателя.
         val same = loadedFor == teacher.id && schedule != null
         reloadFailed = fresh == null && same
         if (fresh != null || !same) {
@@ -259,8 +253,7 @@ fun TeacherScreen(
 
             else -> {
                 val found = remember(list, query) { list.search(query) }
-                // Закреплённые — отдельной группой сверху: видно, что закреплены, и при снятии не
-                // перелетают через весь список. Сам человек — отдельной строкой над всеми.
+                // Собственная строка преподавателя идёт первой, за ней отдельный раздел закреплённых.
                 val self = remember(found, selfId) { selfId?.let { id -> found.firstOrNull { it.id == id } } }
                 val (favourites, others) = remember(found, pinned, selfId) {
                     val candidates = if (self == null) found else found.filterNot { it.id == selfId }
@@ -308,7 +301,7 @@ fun TeacherScreen(
                         }
                     }
                     if (found.isEmpty()) {
-                        // Пустой экран после поиска читается как поломка.
+                        // При отсутствии совпадений поясняем, почему список пуст.
                         item(key = "пусто") {
                             Text(
                                 "Ничего не нашлось",
@@ -370,7 +363,7 @@ private fun TeacherRow(
         } else {
             Text(teacher.name, modifier = name, style = MaterialTheme.typography.bodyLarge)
         }
-        // Экранный чтец: что делает звёздочка и в каком она положении — символ «★» не объясняет.
+        // Экранному чтецу передаём действие и состояние кнопки закрепления.
         Text(
             if (pinned) "★" else "☆",
             style = MaterialTheme.typography.titleMedium,

@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Когда пара?</string>
-    <!-- Названия виджетов — те же, что в README и install.md: без них в
-         списке виджетов стояли три одинаковых «Когда пара?». -->
+    <!-- Разные названия помогают отличить виджеты в списке Android. -->
     <string name="widget_day_label">Когда пара? — День</string>
     <string name="widget_week_label">Когда пара? — Неделя</string>
     <string name="widget_next_label">Когда пара? — Ближайшая пара</string>

@@ -4,10 +4,7 @@ import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/**
- * Заголовок напоминания: время начала пары, а не «через 20 минут» — висящее
- * уведомление с относительным временем быстро врёт.
- */
+/** Время начала пары в заголовке остаётся точным, даже если уведомление прочитали позже. */
 class LessonAlarmsTest {
 
     private val start = LocalDateTime.of(2026, 9, 8, 12, 30)
